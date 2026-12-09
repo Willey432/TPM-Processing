@@ -1,0 +1,113 @@
+"""Where each survey is in the work: queued → point cloud → stockpiles → report → sent.
+
+Worked out from what is on disk (the survey's outputs, its piles, the files in its Report folder)
+plus the batch queue, so nothing has to be ticked off by hand except "sent to the customer"."""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+
+REPORT_DIR = "Report"
+SENT_FILE = ".sent.json"
+REPORT_EXT = (".pdf", ".xlsx", ".csv", ".png")
+
+QUEUED, PROCESSING, NEEDS_PROCESSING, NEEDS_PILES, NEEDS_REPORT, READY, SENT, NO_DATA = (
+    "queued", "processing", "needs_processing", "needs_piles", "needs_report", "ready", "sent", "no_data")
+
+LABEL = {
+    QUEUED: "In the queue", PROCESSING: "Processing", NEEDS_PROCESSING: "Not processed yet",
+    NEEDS_PILES: "Needs stockpiles", NEEDS_REPORT: "Needs report", READY: "Report ready to send",
+    SENT: "Sent", NO_DATA: "No photos yet",
+}
+# colour role per stage (keys of the theme's STATUS palette, or "accent"/"muted")
+TONE = {QUEUED: "muted", PROCESSING: "accent", NEEDS_PROCESSING: "warning", NEEDS_PILES: "warning",
+        NEEDS_REPORT: "serious", READY: "good", SENT: "muted", NO_DATA: "muted"}
+ORDER = [NO_DATA, NEEDS_PROCESSING, QUEUED, PROCESSING, NEEDS_PILES, NEEDS_REPORT, READY, SENT]
+
+
+def report_dir(survey_path: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(survey_path)), REPORT_DIR)
+
+
+def report_files(survey_path: str) -> list[str]:
+    """The survey's report files (newest first)."""
+    d = report_dir(survey_path)
+    try:
+        names = [os.path.join(d, n) for n in os.listdir(d)
+                 if n.lower().endswith(REPORT_EXT) and not n.startswith(".")]
+    except OSError:
+        return []
+    return sorted(names, key=lambda f: os.path.getmtime(f), reverse=True)
+
+
+def report_time(survey_path: str) -> float:
+    files = report_files(survey_path)
+    return os.path.getmtime(files[0]) if files else 0.0
+
+
+def sent_info(survey_path: str) -> dict:
+    try:
+        with open(os.path.join(report_dir(survey_path), SENT_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_sent(survey_path: str, sent: bool = True, note: str = ""):
+    """Tick (or untick) the survey's report as sent to the customer."""
+    p = os.path.join(report_dir(survey_path), SENT_FILE)
+    if not sent:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"sent_on": datetime.now().isoformat(timespec="minutes"), "report_time": report_time(survey_path),
+                   "note": note}, f)
+
+
+def is_sent(survey_path: str) -> bool:
+    """Sent, and no newer report has been made since."""
+    d = sent_info(survey_path)
+    if not d:
+        return False
+    return report_time(survey_path) <= float(d.get("report_time") or 0) + 1
+
+
+def stage(info, job_status: str = "") -> str:
+    """The stage of one library survey (a SurveyInfo); ``job_status`` is its batch-queue status, if any."""
+    if job_status in ("queued", "held"):
+        return QUEUED
+    if job_status in ("uploading", "processing", "downloading", "reporting"):
+        return PROCESSING
+    has_surface = bool(info.dsm_path and os.path.exists(info.dsm_path)) or bool(
+        info.cloud_path and os.path.exists(info.cloud_path))
+    if not has_surface:
+        return NEEDS_PROCESSING if info.n_images else NO_DATA
+    has_report = bool(report_time(info.path))
+    measured = any(p.get("m3") is not None for p in info.piles)
+    checked = getattr(info, "piles_checked", "")
+    if not has_report and (not measured or checked == "no"):
+        return NEEDS_PILES
+    if not has_report:
+        return NEEDS_REPORT
+    return SENT if is_sent(info.path) else READY
+
+
+def jobs_by_path(queue) -> dict:
+    """{normcased project path: status} of the batch queue's survey jobs (the latest per survey)."""
+    out = {}
+    if queue is None:
+        return out
+    for j in list(queue.jobs):
+        if j.project_path:
+            out[os.path.normcase(os.path.abspath(j.project_path))] = j.status
+    return out
+
+
+def job_status_for(jobs: dict, path: str) -> str:
+    return jobs.get(os.path.normcase(os.path.abspath(path)), "") if path else ""

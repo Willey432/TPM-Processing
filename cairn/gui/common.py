@@ -509,6 +509,13 @@ def nav_icon(kind: str, color: str, size: int = 40) -> QtGui.QIcon:
     elif kind == "survey":              # a calendar page
         p.drawRoundedRect(QtCore.QRectF(6, 9, 28, 26), 4, 4)
         p.drawLine(P(6, 17), P(34, 17)); p.drawLine(P(13, 5), P(13, 11)); p.drawLine(P(27, 5), P(27, 11))
+    elif kind == "status":              # a board of three columns
+        p.drawRoundedRect(QtCore.QRectF(5, 7, 30, 26), 4, 4)
+        p.drawLine(P(15, 7), P(15, 33)); p.drawLine(P(25, 7), P(25, 33))
+    elif kind == "reports":             # a sheet going out
+        p.drawRoundedRect(QtCore.QRectF(6, 5, 20, 27), 3, 3)
+        p.drawLine(P(11, 13), P(21, 13)); p.drawLine(P(11, 19), P(19, 19))
+        p.drawPolyline([P(24, 29), P(35, 29)]); p.drawPolyline([P(31, 25), P(35, 29), P(31, 33)])
     elif kind == "batch":
         for y in (10, 17, 24):
             p.drawRoundedRect(QtCore.QRectF(7, y, 26, 7), 2, 2)

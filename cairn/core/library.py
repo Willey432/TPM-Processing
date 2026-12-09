@@ -95,6 +95,7 @@ class SurveyInfo:
     previous_survey: str = ""
     error: str = ""
     section: str = ""
+    piles_checked: str = ""
     lat: float | None = None        # centre of the photos (for matching new photos to a site)
     lon: float | None = None
 
@@ -236,6 +237,7 @@ def read_survey(path: str) -> SurveyInfo:
         info.previous_survey = p.previous_survey
         info.section = section_of(p.report.section)
         info.lat, info.lon = photo_centre(p.images)
+        info.piles_checked = getattr(p.report, "piles_checked", "")
         for q in sorted(p.stockpiles, key=lambda q: q.id):
             m3 = q.result.cut_m3 if q.result else None
             kg = p.tonnage_kg(q) if q.result else None
@@ -504,7 +506,7 @@ class Library:
                     continue
                 key = os.path.normcase(os.path.abspath(p))
                 hit = idx.get(key)
-                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "lat" in hit:
+                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "piles_checked" in hit:
                     info = SurveyInfo(**{k_: v for k_, v in hit.items() if k_ in SurveyInfo.__dataclass_fields__})
                 else:
                     info = read_survey(p)

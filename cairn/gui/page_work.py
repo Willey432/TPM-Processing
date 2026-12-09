@@ -1,0 +1,410 @@
+"""Work in progress, so no survey is missed:
+
+* **Status** – every survey on a board by what it needs next: in the processing queue, point cloud done
+  (needs stockpiles), stockpiles done (needs report), report ready to send.
+* **Reports** – the recently finished reports, to send out to customers (tick each one off as sent)."""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..core import stages as G
+from .common import STATUS, T, h1, muted, nav_icon, open_path, theme_bus
+
+
+def _tone(stage: str) -> str:
+    t = G.TONE.get(stage, "muted")
+    if t == "accent":
+        return T["accent"]
+    if t == "muted":
+        return T["ink2"]
+    return STATUS.get(t, T["ink2"])
+
+
+def _rgba(hex_color: str, a: float) -> str:
+    c = QtGui.QColor(hex_color)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{a})"
+
+
+def stage_pill(stage: str) -> QtWidgets.QLabel:
+    tone = _tone(stage)
+    ink = QtGui.QColor(tone)
+    if QtGui.QColor(T["surface"]).lightness() > 128:
+        ink = ink.darker(150)
+    lab = QtWidgets.QLabel(G.LABEL.get(stage, stage))
+    lab.setStyleSheet(f"background:{_rgba(tone, 0.16)}; color:{ink.name()}; border-radius:9px; "
+                      "padding:1px 9px; font-weight:600;")
+    return lab
+
+
+class _WorkBase(QtWidgets.QWidget):
+    """Reads the survey library (Projects page) and the batch queue, and refreshes while shown."""
+
+    def __init__(self, state, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._auto)
+        self.timer.start(15_000)
+        theme_bus().changed.connect(self.refresh)
+
+    def _pages(self) -> dict:
+        return getattr(self.window(), "pages", {}) or {}
+
+    def surveys(self) -> list:
+        pr = self._pages().get("projects")
+        if pr is not None and not getattr(pr, "_scanned", True):
+            pr._scanned = True                     # the library is read when first needed
+            QtCore.QTimer.singleShot(0, pr.scan)
+        lib = getattr(pr, "lib", None)
+        return list(getattr(lib, "surveys", []) or [])
+
+    def staged(self) -> list[tuple[str, object, object]]:
+        """[(stage, SurveyInfo, batch job or None)] for every survey in the library."""
+        b = self._pages().get("batch")
+        q = getattr(b, "q", None)
+        jobs = {}
+        if q is not None:
+            for j in list(q.jobs):
+                if j.project_path:
+                    jobs[os.path.normcase(os.path.abspath(j.project_path))] = j
+        proc = self._pages().get("process")
+        local = None
+        if proc is not None and getattr(proc, "_run_info", None) and self.state.project.path:
+            local = os.path.normcase(os.path.abspath(self.state.project.path))
+        out = []
+        for s in self.surveys():
+            if s.error:
+                continue
+            key = os.path.normcase(os.path.abspath(s.path))
+            j = jobs.get(key)
+            st = G.stage(s, j.status if j else "")
+            if key == local:
+                st = G.PROCESSING
+            out.append((st, s, j))
+        return out
+
+    def open(self, path, page=None):
+        win = self.window()
+        if hasattr(win, "open_survey"):
+            win.open_survey(path, page=page)
+
+    def _auto(self):
+        if self.isVisible():
+            self.refresh()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QtCore.QTimer.singleShot(0, self.refresh)
+
+    def refresh(self):
+        raise NotImplementedError
+
+
+def _place(s) -> str:
+    return " › ".join(x for x in (s.customer, s.site) if x) or s.name
+
+
+class StatusPage(_WorkBase):
+    COLUMNS = [
+        ("queue", "In the queue", (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING), "process",
+         "Photos waiting to be made into point clouds"),
+        ("piles", "Needs stockpiles", (G.NEEDS_PILES,), "piles", "Point cloud done: measure the piles"),
+        ("report", "Needs report", (G.NEEDS_REPORT,), "report", "Piles measured: make the report"),
+        ("ready", "Ready to send", (G.READY,), "report", "Report made: send it to the customer"),
+    ]
+
+    def __init__(self, state, parent=None):
+        super().__init__(state, parent)
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 12)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(h1("Status"))
+        top.addSpacing(12)
+        self.summary = muted("")
+        top.addWidget(self.summary, 1)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText("Filter by customer or site…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(260)
+        self.search.textChanged.connect(self.refresh)
+        top.addWidget(self.search)
+        b = QtWidgets.QPushButton("Refresh")
+        b.clicked.connect(self._rescan)
+        top.addWidget(b)
+        root.addLayout(top)
+        root.addWidget(muted("Every survey, by what it needs next. Click one to open it on the page where the work "
+                             "is done. Sent reports drop off the board (they stay on the Reports page)."))
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(12)
+        self.cols = {}
+        for key, title, _st, _pg, tip in self.COLUMNS:
+            fr = QtWidgets.QFrame()
+            fr.setObjectName("boardcol")
+            fl = QtWidgets.QVBoxLayout(fr)
+            fl.setContentsMargins(10, 10, 10, 10)
+            fl.setSpacing(6)
+            hd = QtWidgets.QHBoxLayout()
+            t = QtWidgets.QLabel(title)
+            t.setStyleSheet("font-weight:600; font-size:15px; background:transparent")
+            t.setToolTip(tip)
+            hd.addWidget(t)
+            hd.addStretch(1)
+            n = QtWidgets.QLabel("0")
+            n.setStyleSheet("font-weight:600; background:transparent")
+            hd.addWidget(n)
+            fl.addLayout(hd)
+            sc = QtWidgets.QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sc.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+            box = QtWidgets.QWidget()
+            bl = QtWidgets.QVBoxLayout(box)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.setSpacing(6)
+            sc.setWidget(box)
+            fl.addWidget(sc, 1)
+            row.addWidget(fr, 1)
+            self.cols[key] = (fr, n, bl)
+        root.addLayout(row, 1)
+        self._sig = None
+
+    def _rescan(self):
+        pr = self._pages().get("projects")
+        if pr is not None and hasattr(pr, "scan"):
+            pr.scan(force=True)
+        self._sig = None
+        self.refresh()
+
+    def refresh(self):
+        if not hasattr(self, "cols"):
+            return
+        flt = self.search.text().strip().lower()
+        items = self.staged()
+        if flt:
+            items = [x for x in items if flt in f"{x[1].customer} {x[1].site} {x[1].name}".lower()]
+        groups = {k: [] for k, *_ in self.COLUMNS}
+        for st, s, j in items:
+            for key, _t, sts, _pg, _tip in self.COLUMNS:
+                if st in sts:
+                    groups[key].append((st, s, j))
+        sig = (T.get("surface"), tuple((k, tuple((st, s.path, s.mtime, int(j.progress) if j else -1)
+                                                for st, s, j in v)) for k, v in groups.items()))
+        if sig == self._sig:
+            return
+        self._sig = sig
+        for key, _t, _sts, page, _tip in self.COLUMNS:
+            fr, n, bl = self.cols[key]
+            fr.setStyleSheet(f"QFrame#boardcol {{ background:{T['surface']}; border:1px solid {T['border']}; "
+                             "border-radius:14px; }")
+            while bl.count():
+                it = bl.takeAt(0)
+                if it.widget():
+                    it.widget().hide()
+                    it.widget().deleteLater()
+            lst = sorted(groups[key], key=lambda x: (G.ORDER.index(x[0]), x[1].date or ""), reverse=key != "queue")
+            n.setText(str(len(lst)))
+            for st, s, j in lst:
+                bl.addWidget(self._card(st, s, j, page))
+            if not lst:
+                bl.addWidget(muted("Nothing here."))
+            bl.addStretch(1)
+        c = {k: len(v) for k, v in groups.items()}
+        self.summary.setText(f"{c['queue']} in the queue · {c['piles']} need stockpiles · {c['report']} need a "
+                             f"report · {c['ready']} to send")
+
+    def _card(self, st, s, j, page):
+        b = QtWidgets.QPushButton()
+        b.setObjectName("workcard")
+        b.setCursor(QtCore.Qt.PointingHandCursor)
+        b.setToolTip(s.path)
+        lay = QtWidgets.QVBoxLayout(b)
+        lay.setContentsMargins(12, 8, 12, 9)
+        lay.setSpacing(2)
+        t = QtWidgets.QLabel(_place(s))
+        t.setStyleSheet("font-weight:600; background:transparent")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        sub = f"{s.section_label} · {s.date or 'no date'}"
+        if st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING):
+            sub += f" · {s.n_images:,} photos"
+        elif s.piles:
+            sub += f" · {len(s.piles)} pile{'s' * (len(s.piles) != 1)}"
+        m = muted(sub)
+        m.setStyleSheet(m.styleSheet() + ";background:transparent")
+        lay.addWidget(m)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(stage_pill(st))
+        if j is not None and st == G.PROCESSING:
+            row.addWidget(muted(f"{j.progress:.0f}%"))
+        row.addStretch(1)
+        lay.addLayout(row)
+        b.setMinimumHeight(lay.sizeHint().height())
+        b.setStyleSheet(f"QPushButton#workcard {{ text-align:left; background:{T['surface2']}; "
+                        f"border:1px solid {T['border']}; border-radius:10px; padding:0; }}"
+                        f"QPushButton#workcard:hover {{ border-color:{T['accent']}; }}")
+        target = "process" if st in (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING) else page
+        if st == G.READY:
+            b.clicked.connect(lambda: self._pages().get("reports") and self.window().show_page("reports"))
+        else:
+            b.clicked.connect(lambda _=False, p=s.path, pg=target: self.open(p, pg))
+        return b
+
+
+class ReportsPage(_WorkBase):
+    """Recently finished reports, newest first, to send out to customers."""
+
+    COLS = ["", "Customer", "Site", "Section", "Survey date", "Report made", "Files", "Sent"]
+
+    def __init__(self, state, parent=None):
+        super().__init__(state, parent)
+        root = QtWidgets.QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 12)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(h1("Reports"))
+        top.addSpacing(12)
+        self.summary = muted("")
+        top.addWidget(self.summary, 1)
+        self.show_sent = QtWidgets.QPushButton("Show sent")
+        self.show_sent.setCheckable(True)
+        self.show_sent.setToolTip("Also list the reports already sent")
+        self.show_sent.toggled.connect(self.refresh)
+        top.addWidget(self.show_sent)
+        root.addLayout(top)
+        root.addWidget(muted("Reports made on the Report page are kept with their survey. Open one, send it to the "
+                             "customer, then tick it off as sent."))
+        self.table = QtWidgets.QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setShowGrid(False)
+        hh = self.table.horizontalHeader()
+        for i, w in enumerate((26, 170, 170, 120, 110, 140, 230, 90)):
+            self.table.setColumnWidth(i, w)
+        hh.setStretchLastSection(True)
+        self.table.doubleClicked.connect(lambda *_: self.open_pdf())
+        self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        root.addWidget(self.table, 1)
+        bar = QtWidgets.QHBoxLayout()
+        self.b_pdf = QtWidgets.QPushButton("Open report")
+        self.b_pdf.clicked.connect(self.open_pdf)
+        self.b_dir = QtWidgets.QPushButton("Open folder")
+        self.b_dir.clicked.connect(self.open_folder)
+        self.b_survey = QtWidgets.QPushButton("Open survey")
+        self.b_survey.clicked.connect(lambda: self.selected() and self.open(self.selected().path, "report"))
+        self.b_sent = QtWidgets.QPushButton("Mark as sent")
+        self.b_sent.setObjectName("primary")
+        self.b_sent.clicked.connect(self.toggle_sent)
+        for b in (self.b_pdf, self.b_dir, self.b_survey):
+            bar.addWidget(b)
+        bar.addStretch(1)
+        bar.addWidget(self.b_sent)
+        root.addLayout(bar)
+        self.table.itemSelectionChanged.connect(self._update_buttons)
+        self.rows: list = []
+        self._update_buttons()
+
+    def refresh(self):
+        if not hasattr(self, "table"):
+            return
+        sel = self.selected()
+        sel_path = sel.path if sel else None
+        rows = []
+        for st, s, _j in self.staged():
+            if st not in (G.READY, G.SENT):
+                continue
+            if st == G.SENT and not self.show_sent.isChecked():
+                continue
+            rows.append((G.report_time(s.path), st, s, G.report_files(s.path)))
+        rows.sort(key=lambda r: r[0], reverse=True)
+        self.rows = rows
+        self.table.setRowCount(len(rows))
+        for r, (t, st, s, files) in enumerate(rows):
+            made = datetime.fromtimestamp(t) if t else None
+            kinds = sorted({os.path.splitext(f)[1][1:].upper() for f in files})
+            vals = ["", s.customer, s.site, s.section_label, s.date,
+                    f"{made:%a %d %b %H:%M}" if made else "", ", ".join(kinds),
+                    "Sent" if st == G.SENT else "Not yet"]
+            for c, v in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(v)
+                if c == 0:
+                    it.setData(QtCore.Qt.UserRole, s.path)
+                    it.setText("●")
+                    it.setForeground(QtGui.QColor(_tone(st)))
+                if c == 7:
+                    it.setForeground(QtGui.QColor(STATUS["good"] if st == G.SENT else T["ink"]))
+                if st == G.SENT:
+                    f = it.font()
+                    it.setForeground(QtGui.QColor(T["ink2"])) if c not in (0, 7) else None
+                    it.setFont(f)
+                self.table.setItem(r, c, it)
+            if s.path == sel_path:
+                self.table.selectRow(r)
+        n_new = sum(1 for r in rows if r[1] == G.READY)
+        self.summary.setText(f"{n_new} report{'s' * (n_new != 1)} to send" if n_new else "All reports sent.")
+        self._update_buttons()
+
+    def selected(self):
+        r = self.table.currentRow()
+        if r < 0 or r >= len(self.rows) or not self.table.selectionModel().hasSelection():
+            return None
+        return self.rows[r][2]
+
+    def _row(self):
+        r = self.table.currentRow()
+        return self.rows[r] if 0 <= r < len(self.rows) else None
+
+    def _update_buttons(self):
+        s = self.selected()
+        for b in (self.b_pdf, self.b_dir, self.b_survey, self.b_sent):
+            b.setEnabled(s is not None)
+        row = self._row()
+        self.b_sent.setText("Mark as not sent" if row and row[1] == G.SENT and s else "Mark as sent")
+
+    def open_pdf(self):
+        row = self._row()
+        if not row:
+            return
+        files = row[3]
+        pdf = next((f for f in files if f.lower().endswith(".pdf")), files[0] if files else "")
+        if pdf:
+            open_path(pdf)
+
+    def open_folder(self):
+        s = self.selected()
+        if s:
+            open_path(G.report_dir(s.path))
+
+    def toggle_sent(self):
+        row = self._row()
+        if not row:
+            return
+        G.mark_sent(row[2].path, row[1] != G.SENT)
+        self.refresh()
+        for p in ("status", "projects"):
+            pg = self._pages().get(p)
+            if pg is not None and hasattr(pg, "refresh_stages"):
+                pg.refresh_stages()
+            elif pg is not None and hasattr(pg, "refresh") and pg is not self:
+                pg.refresh()
+
+    def _menu(self, pos):
+        r = self.table.rowAt(pos.y())
+        if r < 0:
+            return
+        self.table.selectRow(r)
+        row = self._row()
+        m = QtWidgets.QMenu(self)
+        for f in row[3]:
+            m.addAction(nav_icon("report", T["ink2"]), f"Open {os.path.basename(f)}", lambda f=f: open_path(f))
+        m.addSeparator()
+        m.addAction("Open folder", self.open_folder)
+        m.addAction("Open survey", lambda: self.open(row[2].path, "report"))
+        m.addSeparator()
+        m.addAction(self.b_sent.text(), self.toggle_sent)
+        m.exec(self.table.viewport().mapToGlobal(pos))

@@ -251,12 +251,14 @@ class ReportPage(QtWidgets.QWidget):
             return
         self._store()
         p = self.state.project
-        start = os.path.join(p.folder, "Report") if p.path else os.path.expanduser("~")
-        if p.path:
-            os.makedirs(start, exist_ok=True)       # (the survey's Report folder, as on the Projects page)
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Export report to folder", start)
-        if not d:
-            return
+        if not p.path:                           # file the survey first (Customer/Site/Section/date)
+            win = self.window()
+            if not (hasattr(win, "save_project") and win.save_project()) or not p.path:
+                return
+        p.report.piles_checked = "yes"      # a report is made from checked piles
+        # reports are kept with the survey (its Report folder), where the Projects page lists them
+        d = os.path.join(p.folder, "Report")
+        os.makedirs(d, exist_ok=True)
         opts = dict(csv_on=self.o_csv.isChecked(), xlsx_on=self.o_xlsx.isChecked(), pdf_on=self.o_pdf.isChecked(),
                     png_on=self.o_png.isChecked())
 
@@ -270,8 +272,13 @@ class ReportPage(QtWidgets.QWidget):
 
         def done(files):
             self.state.pilesChanged.emit()
-            QtWidgets.QMessageBox.information(self, "Report exported",
-                                              "Wrote:\n" + "\n".join(os.path.basename(f) for f in files))
+            self.state.status.emit(f"Report saved with the survey: {', '.join(os.path.basename(f) for f in files)}")
+            win = self.window()
+            pages = getattr(win, "pages", {})
+            if "projects" in pages and p.path:
+                pages["projects"].note_saved(p.path)
+            if "reports" in pages:
+                pages["reports"].refresh()
             open_path(d)
 
         self._jobs.append(run_task(self, job, done, "Exporting report"))

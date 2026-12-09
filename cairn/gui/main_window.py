@@ -12,6 +12,7 @@ from .common import (T, THEME_CHOICES, AppState, apply_theme, nav_icon, open_pat
                      theme_bus, theme_choice)
 from .dialogs import MaterialsDialog, ProjectSettingsDialog
 from .page_batch import BatchPage
+from .page_work import ReportsPage, StatusPage
 from .page_cutfill import CutFillPage
 from .page_piles import PilesPage
 from .page_process import ProcessPage
@@ -21,10 +22,10 @@ from .page_report import ReportPage
 from .page_timeline import TimelinePage
 
 # side bar: (key, label, icon); a header line goes before the keys in SECTIONS
-PAGES = [("projects", "Projects"), ("process", "Photos & processing"), ("piles", "Stockpiles"),
+PAGES = [("status", "Status"), ("projects", "Projects"), ("process", "Photos & processing"), ("piles", "Stockpiles"),
          ("cutfill", "Cut / fill"), ("report", "Report"), ("qa", "Check & export"),
-         ("timeline", "Month to month"), ("batch", "Batch queue")]
-SECTIONS = {"process": "SURVEY", "timeline": "OVER TIME", "batch": "MORE"}
+         ("timeline", "Month to month"), ("batch", "Processing queue"), ("reports", "Reports to send")]
+SECTIONS = {"process": "SURVEY", "timeline": "OVER TIME", "batch": "WORK"}
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -104,6 +105,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "cutfill": CutFillPage(s), "report": ReportPage(s), "qa": QAPage(s),
             "timeline": TimelinePage(s, library=lambda: self.pages["projects"].lib, open_survey=self.open_survey),
             "batch": BatchPage(s, self.open_from_batch),
+            "status": StatusPage(s), "reports": ReportsPage(s),
         }
         self._row_page = {}
         for key, _label in PAGES:
@@ -143,7 +145,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Save &as…", self.save_project_as, QtGui.QKeySequence.SaveAs)
         m.addSeparator()
         m.addAction("Open demo project (simulated quarry)", self.open_demo)
-        m.addAction("Batch queue", lambda: self.show_page("batch"), QtGui.QKeySequence("Ctrl+B"))
+        m.addAction("Processing queue", lambda: self.show_page("batch"), QtGui.QKeySequence("Ctrl+B"))
         m.addSeparator()
         m.addAction("E&xit", self.close, QtGui.QKeySequence.Quit)
         t = mb.addMenu("&Project")
@@ -543,7 +545,7 @@ def cli(argv) -> int | None:
         path = argv[2] if len(argv) >= 3 else os.path.join(documents_folder("Batch"), "queue.json")
         q = BatchQueue.load(path)
         if not any(n.enabled for n in q.nodes):
-            print(f"No processing servers in {path}. Add one on the Batch queue page.")
+            print(f"No processing servers in {path}. Add one on the Processing queue page.")
             return 1
         BatchRunner(q).run_until_idle()
         for j in q.jobs:

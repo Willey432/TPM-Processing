@@ -439,6 +439,9 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     # volumes & reports -----------------------------------------------------------
     files: list[str] = []
     report_dir = os.path.join(job.out_dir, "Report")
+    survey_job = bool(existing)      # a survey from Photos & processing: the piles still need checking by a
+    if survey_job:                   # person and the report is made on the Report page, so none is written
+        p.report.piles_checked = "no"
     if p.stockpiles:
         log(f"Computing {len(p.stockpiles)} stockpile volumes")
         p.apply_results(p.compute_piles(list(p.stockpiles)))
@@ -446,10 +449,11 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
         if warned:
             notes.append("Warnings on pile(s) " + ", ".join(f"{q.id}. {q.name}" for q in warned[:12]) +
                          (" …" if len(warned) > 12 else ""))
-        log("Writing stockpile report")
-        files += export_stockpile_report(p, report_dir, st.csv, st.xlsx, st.pdf, st.png)
+        if not survey_job:
+            log("Writing stockpile report")
+            files += export_stockpile_report(p, report_dir, st.csv, st.xlsx, st.pdf, st.png)
 
-    if (job.change_report and template is not None and template.dsm_path
+    if (not survey_job and job.change_report and template is not None and template.dsm_path
             and os.path.exists(template.dsm_path) and (same_crs or template.dsm() is None)):
         from .cutfill import compute_cutfill
         log("Comparing with the previous survey")

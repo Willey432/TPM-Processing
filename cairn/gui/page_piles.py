@@ -370,6 +370,12 @@ class PilesPage(QtWidgets.QWidget):
         self.btn_all = QtWidgets.QPushButton("Recompute all")
         self.btn_all.clicked.connect(self.compute_all)
         top.addWidget(self.btn_all)
+        self.btn_done = QtWidgets.QPushButton("Stockpiles done")
+        self.btn_done.setCheckable(True)
+        self.btn_done.setToolTip("Tick once every pile is checked: the survey then moves to \u201cNeeds report\u201d "
+                                 "on the Status page")
+        self.btn_done.toggled.connect(self._done_toggled)
+        top.addWidget(self.btn_done)
         sl.addLayout(top)
         self.totals = muted("")
         sl.addWidget(self.totals)
@@ -507,6 +513,7 @@ class PilesPage(QtWidgets.QWidget):
         self._changes_timer.timeout.connect(self.refresh_changes)
         state.projectLoaded.connect(lambda: self.map.canvas.clear_overlays())   # before reload redraws
         state.projectLoaded.connect(self._project_loaded)
+        state.projectLoaded.connect(self._sync_done)
         state.surfacesChanged.connect(self.reload)
         state.unitsChanged.connect(self.refresh_all)
         state.pilesChanged.connect(self.refresh_all)
@@ -568,6 +575,23 @@ class PilesPage(QtWidgets.QWidget):
         return next((k for k, a in self.view_acts.items() if a.isChecked()), "2d")
 
     # ------------------------------------------------------------- loading
+    def _sync_done(self):
+        on = getattr(self.state.project.report, "piles_checked", "") == "yes"
+        self.btn_done.blockSignals(True)
+        self.btn_done.setChecked(on)
+        self.btn_done.setText("✓ Stockpiles done" if on else "Stockpiles done")
+        self.btn_done.blockSignals(False)
+
+    def _done_toggled(self, on):
+        p = self.state.project
+        p.report.piles_checked = "yes" if on else "no"
+        self._sync_done()
+        self.state.mark_dirty()
+        if p.path:                      # saved at once, so the Status page sees it
+            win = self.window()
+            if hasattr(win, "save_project"):
+                win.save_project()
+
     def _project_loaded(self):
         self._prev_cache = (None, None, None)
         self._banner_dismissed = None

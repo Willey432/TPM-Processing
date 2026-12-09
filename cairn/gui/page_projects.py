@@ -12,11 +12,13 @@ from datetime import date, datetime
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import APP_NAME, PROJECT_EXT
+from ..core import stages as G
 from ..core import library as L
 from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
 from .common import T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
+from .page_work import stage_pill
 
 ROLE = QtCore.Qt.UserRole
 KIND_ICON = {"photos": "📷", "cloud": "☁", "dsm": "⛰", "ortho": "🗺", "report": "📄"}
@@ -292,7 +294,7 @@ class NewSurveyDialog(QtWidgets.QDialog):
         if self.servers:
             self.where_server.setChecked(settings().value("new_survey_on_server", "true") == "true")
         else:
-            self.server.addItem("a processing server: add one on the Batch queue page")
+            self.server.addItem("a processing server: add one on the Processing queue page")
             self.where_server.setEnabled(False)
             self.server.setEnabled(False)
         if not self.where_server.isChecked():
@@ -701,6 +703,15 @@ class ProjectsPage(QtWidgets.QWidget):
                                 f"{'s' * (len(roots) != 1)}")
         self.scan_state.setToolTip("\n".join(roots))
         self._fill_tree()
+        self.refresh_stages()
+
+    def refresh_stages(self):
+        """The Status and Reports pages read the library: tell them it changed."""
+        pages = getattr(self.window(), "pages", {}) or {}
+        for k in ("status", "reports"):
+            pg = pages.get(k)
+            if pg is not None and pg.isVisible():
+                pg.refresh()
 
     def note_saved(self, path: str):
         """A project was saved: update its entry (and show it if it is new)."""
@@ -714,6 +725,7 @@ class ProjectsPage(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             return
         self._fill_tree()
+        self.refresh_stages()
 
     def choose_projects_folder(self):
         """Where surveys are saved: <folder>/<Customer>/<Site>/<Section>/<date>/."""
@@ -1002,6 +1014,16 @@ class ProjectsPage(QtWidgets.QWidget):
             m.addAction("Open survey", lambda: self.open_survey(key[1]))
             m.addAction("Open in 3D", lambda: self.open_survey(key[1], "piles", view3d=True))
             m.addAction("Open folder", lambda: open_path(os.path.dirname(key[1])))
+            reps = G.report_files(key[1])
+            if reps:
+                m.addSeparator()
+                for f in reps[:8]:
+                    m.addAction(nav_icon("report", T["ink2"]), f"Open report: {os.path.basename(f)}",
+                                lambda f=f: open_path(f))
+                m.addAction("Open report folder", lambda: open_path(G.report_dir(key[1])))
+                sent = G.is_sent(key[1])
+                m.addAction("Mark report as not sent" if sent else "Mark report as sent",
+                            lambda: (G.mark_sent(key[1], not sent), self._fill_tree(), self.refresh_stages()))
             m.addSeparator()
             m.addAction("Delete survey…", lambda: self.delete_item(key))
         elif key[0] == "site":
@@ -1568,19 +1590,40 @@ class ProjectsPage(QtWidgets.QWidget):
         head.addWidget(muted(f"{len(lst)} survey{'s' * (len(lst) != 1)}" if lst else "none yet"))
         head.addStretch(1)
         lay.addLayout(head)
+        q_ = getattr(self.batch(), "q", None)
+        jobs_ = G.jobs_by_path(q_)
         if lst:
             flow = QtWidgets.QGridLayout()
             flow.setSpacing(8)
             for i, s_ in enumerate(lst):
                 what_ = (f"{len(s_.piles)} pile{'s' * (len(s_.piles) != 1)} · {u.fmt_volume(s_.total_m3)}"
                          if s_.piles else (f"{s_.n_images:,} photos" if s_.n_images else "no data yet"))
-                b = QtWidgets.QPushButton(f"{month_label(s_.date)}\n{s_.date}  ·  {what_}")
+                b = QtWidgets.QPushButton()
                 b.setObjectName("datechip")
                 b.setCursor(QtCore.Qt.PointingHandCursor)
                 b.setToolTip(s_.path)
-                if _same(s_.path, self.state.project.path):
-                    b.setText(b.text() + "  ·  open now")
-                b.setStyleSheet(f"QPushButton#datechip {{ text-align:left; padding:8px 12px; border-radius:10px; "
+                bl_ = QtWidgets.QVBoxLayout(b)
+                bl_.setContentsMargins(12, 8, 12, 9)
+                bl_.setSpacing(2)
+                t_ = QtWidgets.QLabel(month_label(s_.date))
+                t_.setStyleSheet("font-weight:600; background:transparent")
+                bl_.addWidget(t_)
+                now_ = "  ·  open now" if _same(s_.path, self.state.project.path) else ""
+                m_ = muted(f"{s_.date}  ·  {what_}{now_}")
+                m_.setWordWrap(True)
+                bl_.addWidget(m_)
+                st_ = G.stage(s_, G.job_status_for(jobs_, s_.path))
+                row_ = QtWidgets.QHBoxLayout()
+                row_.addWidget(stage_pill(st_))
+                reps_ = G.report_files(s_.path)
+                if reps_:
+                    r_ = muted(f"{len(reps_)} report file{'s' * (len(reps_) != 1)}")
+                    r_.setToolTip("Right-click to open a report\n" + "\n".join(os.path.basename(f) for f in reps_))
+                    row_.addWidget(r_)
+                row_.addStretch(1)
+                bl_.addLayout(row_)
+                b.setMinimumHeight(bl_.sizeHint().height())
+                b.setStyleSheet(f"QPushButton#datechip {{ text-align:left; padding:0; border-radius:10px; "
                                 f"background:{T['surface2']}; border:1px solid {T['border']}; }}"
                                 f"QPushButton#datechip:hover {{ border-color:{T['accent']}; }}")
                 b.clicked.connect(lambda _=False, p_=s_.path: self._select_path(p_))

@@ -649,9 +649,9 @@ class ProcessPage(QtWidgets.QWidget):
         self.log.clear()
         self._log(f"Sent to {d.name} through the batch queue ({job.image_count or len(p.images):,} photos"
                   + (", with GCPs" if opt.gcp_file else "") + ").")
-        self._log("The photos upload in the background. You can follow it on the Batch queue page, or close "
+        self._log("The photos upload in the background. You can follow it on the Processing queue page, or close "
                   f"{APP_NAME} once the upload is done: the results come back into this survey.")
-        self.stage.setText(f"Sent to {d.name} · see the Batch queue page")
+        self.stage.setText(f"Sent to {d.name} · see the Processing queue page")
         self.state.status.emit(f"{job.site}: sending the photos to {d.name}…")
         QtCore.QTimer.singleShot(500, self.devices.refresh)
 

@@ -495,10 +495,10 @@ def test_survey_processed_on_the_chosen_server(tmp_path):
             assert {"Sand A", "North 57", "Screenings"} <= {s.name for s in p.stockpiles}
             assert all(s.result is not None for s in p.stockpiles)
             assert p.report.customer == "Granite Co" and p.report.survey_date == "2026-11-29"
+            assert p.report.piles_checked == "no"       # found by the server: still to be checked
         finally:
             p.close()
-        assert any(f.endswith("_Stockpiles.pdf") for f in jj.report_files)
-        assert all(os.path.dirname(f) == os.path.join(folder, "Report") for f in jj.report_files)
+        assert jj.report_files == []                    # the report is made on the Report page
     finally:
         office.close()
         desktop.close()

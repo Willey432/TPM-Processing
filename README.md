@@ -30,7 +30,7 @@ one such as a desktop at the office), then does all the volumetrics, mapping and
 | **Base methods** | Toe TIN (triangulated toe) · best-fit toe plane · lowest toe point · highest toe point · fixed elevation · reference surface (prior survey of the empty pad or the DTM). Equipment parked on the toe line is rejected automatically. |
 | **Cut / fill** | Survey vs **LandXML design TIN** (with optional re-projection from e.g. State Plane), vs a **flat design grade**, or vs an **earlier survey** (monthly change). Boundary, grid cell, on-grade tolerance, per-stockpile regions. Red/blue depth map, depth GeoTIFF export. |
 | **Reports** | One click → **CSV** (opens cleanly in Excel, with header block, totals and inventory by material), formatted **Excel** workbook with the map embedded, customer **PDF** (summary tiles, color-coded map, table, method & accuracy notes, your logo), and a standalone **PNG map**. US (ft, yd³, tons) or metric. Optional $ inventory value. |
-| **Batch queue** | Load a folder of flights (one sub-folder per site) and leave it running. Sites are uploaded to one or more **processing servers** (NodeODM / ClusterODM), processed, downloaded and turned into a project and report automatically: pile toes, materials and customer details come from the site's **previous survey** (or piles are **auto-detected**), plus a **change report** against that survey. Large sites are split into sub-models automatically. Each site shows an **estimated time** (to take, left, or taken), learnt from the server's finished runs. Survives restarts and lost connections. Each site stops at *Ready for review* with a list of things to check, then *Approve & deliver* copies the report into a per-customer delivery folder. |
+| **Processing queue** | Surveys sent from Photos & processing wait in a column per device (NodeODM / ClusterODM servers), in the order they will run, each with an **estimated finish time** that adds up everything ahead of it, learnt from each server's finished runs. Reorder with ▲/▼ or move a survey to another device. Survives restarts and lost connections. Finished surveys land in Projects and on the **Status** board. |
 | **Check & export** | Checkpoint comparison (PNEZD/PENZD/NEZ/ENZ files) with RMSE/mean/std; **contour maps** (PDF/PNG: lines at a regular step, bold index lines with their elevations, drawn from the bare ground, for quarries and pits); contours to DXF/GeoJSON; pile boundaries to DXF (3D toe lines), GeoJSON and KML. |
 
 Sample deliverables generated from the demo project are in [`sample_output/`](sample_output).
@@ -81,6 +81,17 @@ The program used to be called Cairn. After updating:
 500 images on a modern 8-core CPU. These are planning estimates: time a real site on your hardware.
 
 ---
+
+## Status and reports to send (nothing missed)
+
+* **Status** (first page) puts every survey on a board by what it needs next: *In the queue* (photos not
+  processed yet, waiting, or processing), *Needs stockpiles* (point cloud done), *Needs report* (piles
+  checked), *Ready to send*. Click a survey to open it on the page where that work is done.
+* On **Stockpiles**, press **Stockpiles done** once every pile is checked. Piles the processing server found
+  by itself count as not checked until then.
+* **Report ▸ Export** saves the report into the survey's own *Report* folder (no folder to pick). The
+  survey's date card on Projects shows its stage and report files (right-click to open them).
+* **Reports to send** lists finished reports, newest first: open one, send it, then **Mark as sent**.
 
 ## Projects: customers, sites and sections
 
@@ -338,30 +349,24 @@ If processing fails on a new graphics card, start the server without the GPU: `p
 
 ## Processing many sites (batch queue)
 
-**Queue order and finish times.** The *Done* column and the **Server queues** cards show when each site
-should be finished on its server, adding up everything ahead of it (running sites by their time left,
-waiting sites by photo count, quality and that server's learnt speed). Drag a row, use ▲/▼, *Process next*,
-or right-click ▸ *Run on* to pick a server. On Photos & processing, each device card shows this survey's
-time and when it would be done after the work already queued there, and updates when you change the
-quality. *Start processing* saves the survey into its Customer/Site/Section/date folder by itself.
+**Processing queue.** Each device has its own column: what it is running and what waits for it, in order,
+with when each survey should be done (adding up everything ahead of it). Use the ▲/▼ arrows to change the
+order on a device, **Move to** to send a survey to another device, or ⋯ for hold, cancel, retry and the log.
+Servers are added under *Devices and servers*. A finished survey goes into Projects under Customer › Site ›
+Section › date, at *Needs stockpiles*. On Photos & processing, each device card shows this survey's time and
+when it would be done, and *Start processing* saves the survey into its folder by itself.
 
 1. On each processing PC, start a processing server once (see above: `processing_server.bat`, or on Linux
    `docker run -d --restart unless-stopped -p 3000:3000 opendronemap/nodeodm`; NVIDIA GPU:
    `docker run -d --restart unless-stopped --gpus all -p 3000:3000 opendronemap/nodeodm:gpu`).
    With several PCs you can put [ClusterODM](https://github.com/OpenDroneMap/ClusterODM) in front of them and
    add only its address, or add each PC separately.
-2. Open **Batch queue** (Ctrl+B), *Add…* each server, and set *Jobs* (sites at once per server; 1 per 128 GB
-   of RAM is a safe start).
-3. *Settings…* - default quality, where site folders go, the **delivery folder** (e.g. a OneDrive/Dropbox
-   folder shared with customers), report files, your company header.
-4. *Add folder of sites…* - pick a folder with one sub-folder of images per site (the sub-folder name becomes
-   the site name), or *Add site…* for one site with its own options. A site name used before brings back its
-   customer and its **previous survey** automatically.
-5. *Start queue* and leave it. Each site goes: uploading → processing → downloading → building report →
-   **Ready for review**.
-6. For each finished site: *Open project*, check the toes, materials and the items listed under
-   *Check before delivering*, save, then **Approve & deliver**. The report is re-exported from the saved
-   project and copied to `<delivery folder>\<customer>\<site>_<date>\`.
+2. Open **Processing queue** (Ctrl+B), open *Devices and servers*, *Add…* each server, and set *Jobs*
+   (surveys at once per server; 1 per 128 GB of RAM is a safe start).
+3. On **Photos & processing**, add a flight's photos, pick the device under *Process on* and press
+   *Start processing*. The survey joins that device's queue.
+4. *Start queue* and leave it. Each survey goes: uploading → processing → downloading, then into Projects
+   at **Needs stockpiles** (see the Status page).
 
 Notes:
 * Closing the program pauses the queue. Sites already on a server keep processing there and are picked up

@@ -167,7 +167,7 @@ class DevicePicker(QtWidgets.QGroupBox):
         b.clicked.connect(self.refresh)
         row.addWidget(b)
         b2 = QtWidgets.QPushButton("Servers…")
-        b2.setToolTip("Add or change processing servers (on the Batch queue page)")
+        b2.setToolTip("Add or change processing servers (on the Processing queue page)")
         b2.clicked.connect(lambda: getattr(self.window(), "show_page", lambda _k: None)("batch"))
         row.addWidget(b2)
         lay.addLayout(row)
