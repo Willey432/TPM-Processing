@@ -82,26 +82,41 @@ The program used to be called Cairn. After updating:
 
 ---
 
-## Projects: customers, sites and months
+## Projects: customers, sites and sections
 
-The **Projects** page lists every survey in your library folders, grouped by customer, then site, then
-month. Open a month to see its photos, point cloud, surfaces and reports; double-click a file to open it.
+The **Projects** page lists every survey in your library folders like this:
 
-New surveys are filed like this (surveys saved elsewhere under a library folder are found too):
+**Customer › Site › Stockpiles / Site Maps / Other Projects › date**
+
+Click any level to see what's in it. The links above the title (*All customers › Granite Co › North Yard*)
+take you back up. Right-click for the actions:
+
+* **New customer…** (top of the page) and **Add a site…** (right-click a customer) make their folders at
+  once, so they're listed before they have any surveys. A new site gets its three section folders.
+* **Delete…** (right-click a customer, site, section or survey) sends its folder, with its photos, point
+  clouds and reports, to the **Recycle Bin** after asking. Only folders inside your library folders can
+  be deleted, and not the survey that's open now.
+
+New surveys are filed like this, and the folder and **file name are made for you** from the site, section
+and flight date:
 
 ```
-<library>\<Customer>\<Site>\<YYYY-MM-DD>\
-    <Site> <YYYY-MM-DD>.tpm      the project
+<library>\<Customer>\<Site>\<Section>\<YYYY-MM-DD>\
+    <Site> <YYYY-MM-DD>.tpm      the project (Site Maps / Other Projects: <Site> <Section> <date>.tpm)
     Images\                      the flight's photos (when copied in)
     processing\                  OpenDroneMap's working folder and results
     Results\                     a point cloud / DSM / orthomosaic processed before
     Report\                      reports for the customer
 ```
 
+Surveys filed before sections existed (`<Customer>\<Site>\<date>`) are listed under **Stockpiles**.
+When photos are loaded into a new survey, it's named from its site and flight date. Saving a survey
+that has a customer and a site files it in the library without asking where.
+
 The default library is `Documents\TPM Processing Surveys`; *Library folders…* adds others (e.g. a shared
 drive).
 
-**New survey…** asks for the customer, site and date, and what you have:
+**New survey…** asks for the customer, site, section and date, and what you have:
 
 * **Flight photos** – copied into the survey's `Images` folder, then processed on this computer (Photos &
   processing page) or **on your processing server** (see below).
@@ -183,6 +198,11 @@ month** in the sidebar: two months of the site in 3D with a split you slide betw
    the photo, shaded relief or plain; Letter or Tabloid pages.
 
 ### Detecting piles
+
+**Auto-detect** (*Find piles*) searches the whole site, then shows every pile it found, one at a time over
+the photo, before anything is added. For each one choose **Add** (A), **Skip** (S), or **Not a pile** (N),
+which also leaves that spot out of later searches. *Add all* / *Skip all* set them all at once. Nothing
+is added until you press **Add N piles**.
 
 **🎯 Detect** (Stockpiles toolbar, second row, or the **A** key) finds only the piles you point to:
 

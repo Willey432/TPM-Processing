@@ -255,8 +255,21 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, APP_NAME, "These files were not found (moved?):\n" + "\n".join(missing))
 
     def save_project(self) -> bool:
-        if not self.state.project.path:
-            return self.save_project_as()
+        p = self.state.project
+        if not p.path:
+            cust, site = p.report.customer.strip(), p.report.site.strip()
+            if not (cust and site):
+                return self.save_project_as()
+            # filed by itself: <library>/<Customer>/<Site>/<Section>/<date>/<Site> <date>.tpm
+            from ..core import library as L
+            from .page_projects import library_roots
+            try:
+                L.add_site(library_roots()[0], cust, site)
+            except OSError:
+                return self.save_project_as()
+            path = self.pages["projects"].default_save_path(p)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            p.path = os.path.abspath(path)
         if self.state.changed_on_disk():
             r = QtWidgets.QMessageBox.warning(
                 self, APP_NAME, f"{os.path.basename(self.state.project.path)} was changed by something else since "

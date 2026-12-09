@@ -1,6 +1,7 @@
 """Survey library: customer -> site -> survey, previous-survey lookup, importing results."""
 import os
 
+import pytest
 import numpy as np
 
 from cairn.core import library as L
@@ -24,7 +25,7 @@ def test_layout_grouping_and_previous(tmp_path):
     _survey(root, "Granite Co", "South Yard", "2026-11-02")
     _survey(root, "Bluestone LLC", "Main", "2026-11-15")
     # standard folders
-    assert a2 == os.path.join(root, "Granite Co", "North Pit", "2026-10-30", "North Pit 2026-10-30.tpm")
+    assert a2 == os.path.join(root, "Granite Co", "North Pit", "Stockpiles", "2026-10-30", "North Pit 2026-10-30.tpm")
     # the new survey inherits the site's materials, colours and report details, and links back
     p2 = Project.load(a2)
     assert p2.previous_survey == os.path.abspath(a1) and p2.report.company == "Acme Aerial"
@@ -116,7 +117,7 @@ def test_files_and_folders_from_before_the_rename(tmp_path, monkeypatch):
     assert [os.path.basename(s.path) for s in yard.surveys] == ["Yard 2026-11-29.tpm", "Yard 2026-10-30.cairn"]
     assert Project.load(new).previous_survey == os.path.abspath(legacy)
     # a second survey the same day goes in its own folder, whichever kind of project file is there
-    assert os.path.dirname(L.survey_dir(root, "Granite Co", "Yard", "2026-10-30")).endswith("Yard")
+    assert os.path.dirname(L.survey_dir(root, "Granite Co", "Yard", "2026-10-30")).endswith(os.path.join("Yard", "Stockpiles"))
     assert L.survey_dir(root, "Granite Co", "Yard", "2026-10-30").endswith("2026-10-30 (2)")
     # Documents/Cairn Surveys is kept while there is no TPM Processing Surveys folder
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -185,3 +186,41 @@ def test_point_cloud_left_in_place_and_cached(tmp_path):
     b = load_cloud_cached(src, 10000, cache)                   # second time: from the cache
     assert b.count == a.count and np.allclose(np.sort(a.xyz[:, 2]), np.sort(b.xyz[:, 2]), atol=1e-3)
     assert abs(b.xyz[:, 0].min() - a.xyz[:, 0].min()) < 1e-3   # real coordinates, not offsets
+
+
+def test_sections_new_customers_sites_and_delete(tmp_path):
+    """Customer > Site > Stockpiles / Site Maps / Other Projects > date; customers and sites can be
+    added before they have surveys, and deleted (only inside the library)."""
+    root = str(tmp_path / "lib")
+    a = L.create_survey(root, "Granite Co", "North Pit", "2026-10-30").path
+    b = L.create_survey(root, "Granite Co", "North Pit", "2026-11-02", section="Site Maps").path
+    assert b == os.path.join(root, "Granite Co", "North Pit", "Site Maps", "2026-11-02",
+                             "North Pit Site Maps 2026-11-02.tpm")
+    L.add_customer(root, "Bluestone LLC")
+    L.add_site(root, "Bluestone LLC", "Main Yard")
+    assert all(os.path.isdir(os.path.join(root, "Bluestone LLC", "Main Yard", s)) for s in L.SECTIONS)
+    lib = L.Library([root], index_path=str(tmp_path / "idx.json"))
+    lib.scan()
+    groups = {c.name: c for c in lib.groups()}
+    assert set(groups) == {"Granite Co", "Bluestone LLC"}
+    blue = groups["Bluestone LLC"]
+    assert [g.site for g in blue.sites] == ["Main Yard"] and blue.sites[0].latest is None
+    pit = groups["Granite Co"].sites[0]
+    assert [s.path for s in pit.in_section("Stockpiles")] == [a]
+    assert [s.path for s in pit.in_section("Site Maps")] == [b]
+    assert lib.previous_of("Granite Co", "North Pit", "2026-12-01", section="Stockpiles").path == a
+    # a survey filed before sections existed counts as Stockpiles
+    old = os.path.join(root, "Granite Co", "North Pit", "2026-09-01")
+    os.makedirs(old)
+    p = Project(name="old")
+    p.path = os.path.join(old, "old.tpm")
+    p.report.customer, p.report.site = "Granite Co", "North Pit"
+    p.save()
+    lib.scan()
+    assert next(s for s in lib.surveys if s.path == p.path).section_label == "Stockpiles"
+    # delete: only inside a library folder
+    with pytest.raises(ValueError):
+        L.delete_folder(root, [root])
+    L.delete_folder(os.path.join(root, "Bluestone LLC"), [root])
+    lib.scan()
+    assert [c.name for c in lib.groups()] == ["Granite Co"]

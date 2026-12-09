@@ -303,8 +303,25 @@ class ProcessPage(QtWidgets.QWidget):
 
     def _images_changed(self):
         self._load_date()
+        self._auto_name()
         self._update_next_hint()
         self.devices._fill()
+
+    def _auto_name(self):
+        """Name the survey (and so its file) from the site, section and flight date once photos are in,
+        unless it was named by hand."""
+        from ..core import library as L
+        p = self.state.project
+        if not p.images or p.name not in ("Untitled survey", getattr(p, "_auto_name", None)):
+            return
+        site = p.report.site.strip()
+        day = p.survey_date()
+        name = L.survey_name(site, day, p.report.section) if site else f"Survey {day}"
+        if name != p.name:
+            p.name = name
+            p._auto_name = name
+            self.state.mark_dirty()
+            self.state.detailsChanged.emit()
 
     # ------------------------------------------------------------ devices
     def job_size(self) -> tuple[int, str]:

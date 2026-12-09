@@ -171,6 +171,11 @@ QFrame#toolgroup QToolButton {{ margin: 1px; }}
 QTableWidget, QTableView, QTreeWidget, QTreeView, QListWidget, QListView {{ background: {c['surface']}; border: 1px solid {c['border']};
     border-radius: {RADIUS}px; gridline-color: {c['grid']}; alternate-background-color: {c['surface2']};
     selection-background-color: {c['selection']}; selection-color: {c['ink']}; outline: 0; }}
+QTreeWidget#libtree {{ padding: 6px; }}
+QTreeWidget#libtree::item {{ min-height: 34px; padding: 0 6px; border-radius: 0; margin: 0; }}
+QTreeWidget#libtree::item:hover {{ background: {c['hover']}; }}
+QTreeWidget#libtree::item:selected {{ background: {c['selection']}; color: {c['ink']}; }}
+QTreeWidget#libtree::branch {{ background: transparent; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: {c['surface']}; color: {c['ink2']}; padding: 6px 8px; border: none;
     border-bottom: 1px solid {c['grid']}; font-weight: 600; }}
@@ -244,9 +249,32 @@ def _check_image() -> str:
     return path.replace("\\", "/")
 
 
+def _chevron_image(down: bool, color: str) -> str:
+    """A small chevron (tree expand arrows), drawn at run time in the theme's colour."""
+    import tempfile
+    d = os.path.join(tempfile.gettempdir(), "cairn_theme")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"chev_{'d' if down else 'r'}_{color.strip('#')}.png")
+    pm = QtGui.QPixmap(32, 32)
+    pm.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    p.setPen(QtGui.QPen(QtGui.QColor(color), 3.5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+    P = QtCore.QPointF
+    p.drawPolyline([P(10, 13), P(16, 19), P(22, 13)] if down else [P(13, 10), P(19, 16), P(13, 22)])
+    p.end()
+    pm.save(path, "PNG")
+    return path.replace("\\", "/")
+
+
 def _indicator_style() -> str:
     img = _check_image()
+    cr, cd = _chevron_image(False, T["ink2"]), _chevron_image(True, T["ink2"])
     return f"""
+QTreeWidget#libtree::branch:has-children:closed {{ image: url({cr}); }}
+QTreeWidget#libtree::branch:has-children:open {{ image: url({cd}); }}
+QTreeWidget#libtree::branch:selected {{ background: {T['selection']}; border-top-left-radius: 8px;
+    border-bottom-left-radius: 8px; }}
 QCheckBox::indicator, QGroupBox::indicator {{ width: 15px; height: 15px; border: 1px solid {T['border2']};
     border-radius: 4px; background: {T['surface2']}; }}
 QCheckBox::indicator:hover {{ border-color: {T['accent']}; }}
@@ -460,6 +488,23 @@ def nav_icon(kind: str, color: str, size: int = 40) -> QtGui.QIcon:
             p.drawLine(P(14, y), P(26, y))
     elif kind == "qa":
         p.drawEllipse(QtCore.QRectF(6, 6, 28, 28)); p.drawPolyline([P(13, 20), P(18, 25), P(27, 15)])
+    elif kind == "customer":            # a building
+        p.drawRoundedRect(QtCore.QRectF(8, 6, 24, 29), 2, 2)
+        for x in (14, 23):
+            for y in (12, 19):
+                p.drawLine(P(x, y), P(x + 3, y))
+        p.drawLine(P(17, 35), P(17, 28)); p.drawLine(P(23, 35), P(23, 28))
+    elif kind == "site":                # a map pin
+        path = QtGui.QPainterPath(P(20, 36))
+        path.cubicTo(12, 26, 8, 21, 8, 16); path.arcTo(QtCore.QRectF(8, 4, 24, 24), 180, -180)
+        path.cubicTo(32, 21, 28, 26, 20, 36); p.drawPath(path)
+        p.drawEllipse(P(20, 16), 4, 4)
+    elif kind == "section":             # a stack of sheets (a section of the site's work)
+        p.drawRoundedRect(QtCore.QRectF(6, 14, 28, 20), 3, 3)
+        p.drawLine(P(10, 9), P(30, 9))
+    elif kind == "survey":              # a calendar page
+        p.drawRoundedRect(QtCore.QRectF(6, 9, 28, 26), 4, 4)
+        p.drawLine(P(6, 17), P(34, 17)); p.drawLine(P(13, 5), P(13, 11)); p.drawLine(P(27, 5), P(27, 11))
     elif kind == "batch":
         for y in (10, 17, 24):
             p.drawRoundedRect(QtCore.QRectF(7, y, 26, 7), 2, 2)

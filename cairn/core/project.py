@@ -144,6 +144,7 @@ class ReportInfo:
     site: str = ""
     location: str = ""
     survey_date: str = ""        # ISO date
+    section: str = ""            # library section: Stockpiles, Site Maps or Other Projects
     prepared_by: str = ""
     notes: str = ""
     logo_path: str = ""

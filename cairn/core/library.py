@@ -3,8 +3,12 @@
 New surveys are filed like this (projects saved anywhere else under a library
 folder are found too, whatever their folders are called):
 
-    <library>/<Customer>/<Site>/<YYYY-MM-DD>/
+    <library>/<Customer>/<Site>/<Section>/<YYYY-MM-DD>/
         <Site> <YYYY-MM-DD>.tpm       the project (.cairn: made under the earlier name)
+
+Sections: Stockpiles, Site Maps, Other Projects. Surveys filed before sections
+existed (<Customer>/<Site>/<date>) count as Stockpiles. A customer or site can
+be added before it has any survey: its folder carries a small marker file.
         Images/                       the flight's photos (when copied in)
         processing/                   OpenDroneMap's working folder
         Results/                      imported point cloud / DSM / orthomosaic
@@ -33,7 +37,16 @@ SKIP_DIRS = {"processing", "opensfm", "odm_meshing", "odm_texturing", "odm_geore
              "entwine_pointcloud", "3d_tiles", "images", "dcim", "results", "report", "reports",
              "surfaces", ".git", "__pycache__", ".cairn_cache", "node_modules"}
 REPORT_EXTS = {".pdf", ".csv", ".xlsx", ".png", ".kml", ".kmz", ".dxf", ".geojson", ".xml"}
-MAX_DEPTH = 7
+MAX_DEPTH = 8
+SECTIONS = ["Stockpiles", "Site Maps", "Other Projects"]
+DEFAULT_SECTION = SECTIONS[0]
+CUSTOMER_MARK, SITE_MARK = ".tpm-customer", ".tpm-site"
+
+
+def section_of(name: str) -> str:
+    """The section a name stands for ('site maps' -> 'Site Maps'), or ''."""
+    n = " ".join((name or "").casefold().split())
+    return next((x for x in SECTIONS if x.casefold() == n), "")
 
 
 def app_data_dir() -> str:
@@ -81,6 +94,16 @@ class SurveyInfo:
     total_kg: float = 0.0
     previous_survey: str = ""
     error: str = ""
+    section: str = ""
+
+    @property
+    def section_label(self) -> str:
+        """Its section: as saved, else the folder it is filed in, else Stockpiles."""
+        sec = section_of(self.section)
+        if not sec:
+            parts = os.path.normpath(self.folder).split(os.sep)
+            sec = next((section_of(x) for x in reversed(parts[-3:]) if section_of(x)), "")
+        return sec or DEFAULT_SECTION
 
     @property
     def folder(self) -> str:
@@ -167,6 +190,7 @@ def read_survey(path: str) -> SurveyInfo:
         info.dsm_path, info.ortho_path = p.dsm_path, p.ortho_path
         info.units = p.units
         info.previous_survey = p.previous_survey
+        info.section = section_of(p.report.section)
         for q in sorted(p.stockpiles, key=lambda q: q.id):
             m3 = q.result.cut_m3 if q.result else None
             kg = p.tonnage_kg(q) if q.result else None
@@ -198,9 +222,14 @@ class SiteGroup:
     site: str
     surveys: list               # newest first
 
+    folder: str = ""            # its folder when added before it had surveys
+
     @property
-    def latest(self) -> SurveyInfo:
-        return self.surveys[0]
+    def latest(self) -> SurveyInfo | None:
+        return self.surveys[0] if self.surveys else None
+
+    def in_section(self, section: str) -> list:
+        return [s for s in self.surveys if s.section_label == section]
 
     @property
     def measured(self) -> SurveyInfo | None:
@@ -212,6 +241,7 @@ class SiteGroup:
 class CustomerGroup:
     name: str
     sites: list
+    folder: str = ""
 
     @property
     def n_surveys(self) -> int:
@@ -226,7 +256,8 @@ def _spelling(names) -> str:
     return max(counts, key=lambda n: (counts[n], -list(counts).index(n)))
 
 
-def group(surveys) -> list[CustomerGroup]:
+def group(surveys, places=()) -> list[CustomerGroup]:
+    """places: [(customer, site or "", folder)] added (folders) before they had surveys."""
     custs: dict = {}
     for s in surveys:
         c = custs.setdefault(norm(s.customer_label), {})
@@ -238,12 +269,46 @@ def group(surveys) -> list[CustomerGroup]:
             lst.sort(key=lambda s: (s.date, s.mtime), reverse=True)
             groups.append(SiteGroup(_spelling(s.customer_label for s in lst),
                                     _spelling(s.site_label for s in lst), lst))
-        groups.sort(key=lambda g: norm(g.site))
         name = _spelling(s.customer_label for g in groups for s in g.surveys)
         for g in groups:
             g.customer = name
         out.append(CustomerGroup(name, groups))
+    by = {norm(c.name): c for c in out}
+    for cust, site, folder in sorted(places, key=lambda t: bool(t[1])):     # customers first
+        c = by.get(norm(cust))
+        if c is None:
+            c = by[norm(cust)] = CustomerGroup(cust, [])
+            out.append(c)
+        if not site:
+            c.folder = c.folder or folder
+            continue
+        g = next((g for g in c.sites if norm(g.site) == norm(site)), None)
+        if g is None:
+            c.sites.append(SiteGroup(c.name, site, [], folder))
+        elif not g.folder:
+            g.folder = folder
+    for c in out:
+        c.sites.sort(key=lambda g: norm(g.site))
     out.sort(key=lambda c: (c.name == "No customer", norm(c.name)))
+    return out
+
+
+def find_places(root: str) -> list[tuple]:
+    """Customers and sites added in the library folder: [(customer, site or "", folder)]."""
+    out = []
+    try:
+        custs = [e for e in os.scandir(root) if e.is_dir() and not e.name.startswith(".")]
+    except OSError:
+        return out
+    for c in custs:
+        if os.path.exists(os.path.join(c.path, CUSTOMER_MARK)):
+            out.append((c.name, "", c.path))
+        try:
+            for st in os.scandir(c.path):
+                if st.is_dir() and os.path.exists(os.path.join(st.path, SITE_MARK)):
+                    out.append((c.name, st.name, st.path))
+        except OSError:
+            pass
     return out
 
 
@@ -325,8 +390,9 @@ def site_history(surveys, max_surveys: int = 12) -> tuple[list, list, int | None
     return seq, tracks, (follows(len(seq) - 1) if seq else None)
 
 
-def find_previous(surveys, customer: str, site: str, day: str, exclude: str = "") -> SurveyInfo | None:
-    """The same site's latest survey before ``day``."""
+def find_previous(surveys, customer: str, site: str, day: str, exclude: str = "",
+                  section: str = "") -> SurveyInfo | None:
+    """The same site's latest survey before ``day`` (in ``section``, when given)."""
     ck, sk = norm(customer), norm(site)
     ex = os.path.normcase(os.path.abspath(exclude)) if exclude else ""
     best = None
@@ -334,6 +400,8 @@ def find_previous(surveys, customer: str, site: str, day: str, exclude: str = ""
         if norm(s.site_label) != sk or (ck and norm(s.customer) and norm(s.customer) != ck):
             continue
         if ex and os.path.normcase(s.path) == ex:
+            continue
+        if section and s.section_label != section:
             continue
         if s.date and day and s.date >= day:
             continue
@@ -350,6 +418,7 @@ class Library:
         self.roots = [os.path.abspath(r) for r in roots if r]
         self.index_path = index_path or os.path.join(app_data_dir(), "library_index.json")
         self.surveys: list[SurveyInfo] = []
+        self.places: list[tuple] = []          # customers and sites added before they had surveys
         self._lock = threading.Lock()
 
     def _load_index(self) -> dict:
@@ -403,6 +472,7 @@ class Library:
                 k_.startswith(os.path.normcase(r)) for r in self.roots)}
             self._save_index(idx)
             self.surveys = out
+            self.places = [pl for r in self.roots if os.path.isdir(r) for pl in find_places(r)]
             return out
 
     def refresh_one(self, path: str) -> SurveyInfo | None:
@@ -419,10 +489,17 @@ class Library:
         return info
 
     def groups(self) -> list[CustomerGroup]:
-        return group(self.surveys)
+        return group(self.surveys, self.places)
 
-    def previous_of(self, customer: str, site: str, day: str, exclude: str = "") -> SurveyInfo | None:
-        return find_previous(self.surveys, customer, site, day, exclude)
+    def previous_of(self, customer: str, site: str, day: str, exclude: str = "",
+                    section: str = "") -> SurveyInfo | None:
+        return find_previous(self.surveys, customer, site, day, exclude, section)
+
+    def forget_under(self, folder: str):
+        """A folder was deleted: drop what was in it."""
+        f = os.path.normcase(os.path.abspath(folder)) + os.sep
+        self.surveys = [s for s in self.surveys if not os.path.normcase(s.path).startswith(f)]
+        self.places = [pl for pl in self.places if not (os.path.normcase(pl[2]) + os.sep).startswith(f)]
 
     def customers(self) -> list[str]:
         return [c.name for c in self.groups() if c.name != "No customer"]
@@ -447,10 +524,43 @@ def _existing(parent: str, name: str) -> str:
     return name
 
 
-def survey_dir(root: str, customer: str, site: str, day: str) -> str:
-    cdir = _existing(root, folder_name(customer, "No customer"))
-    sdir = _existing(os.path.join(root, cdir), folder_name(site, "Site"))
-    base = os.path.join(root, cdir, sdir, day)
+def customer_dir(root: str, customer: str) -> str:
+    return os.path.join(root, _existing(root, folder_name(customer, "No customer")))
+
+
+def site_dir(root: str, customer: str, site: str) -> str:
+    c = customer_dir(root, customer)
+    return os.path.join(c, _existing(c, folder_name(site, "Site")))
+
+
+def add_customer(root: str, customer: str) -> str:
+    """Make a customer's folder (shown in the library before it has surveys)."""
+    d = customer_dir(root, customer)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, CUSTOMER_MARK), "a").close()
+    return d
+
+
+def add_site(root: str, customer: str, site: str) -> str:
+    """Make a site's folder with its sections (shown in the library before it has surveys)."""
+    add_customer(root, customer)
+    d = site_dir(root, customer, site)
+    for sec in SECTIONS:
+        os.makedirs(os.path.join(d, sec), exist_ok=True)
+    open(os.path.join(d, SITE_MARK), "a").close()
+    return d
+
+
+def survey_name(site: str, day: str, section: str = DEFAULT_SECTION) -> str:
+    """The automatic name of a survey (and of its project file)."""
+    sec = section_of(section) or DEFAULT_SECTION
+    return f"{site} {day}" if sec == DEFAULT_SECTION else f"{site} {sec} {day}"
+
+
+def survey_dir(root: str, customer: str, site: str, day: str, section: str = DEFAULT_SECTION) -> str:
+    sdir = site_dir(root, customer, site)
+    sec = section_of(section) or DEFAULT_SECTION
+    base = os.path.join(sdir, _existing(sdir, sec), day)
     out, n = base, 2
     while os.path.exists(out) and any(is_project_file(f) for f in os.listdir(out)):
         out = f"{base} ({n})"
@@ -458,15 +568,23 @@ def survey_dir(root: str, customer: str, site: str, day: str) -> str:
     return out
 
 
+def survey_path(root: str, customer: str, site: str, day: str, section: str = DEFAULT_SECTION) -> str:
+    """Where a new survey's project file goes: <library>/<Customer>/<Site>/<Section>/<date>/<name>.tpm"""
+    folder = survey_dir(root, customer, site, day, section)
+    return os.path.join(folder, folder_name(survey_name(site, day, section), "Survey") + PROJECT_EXT)
+
+
 def create_survey(root: str, customer: str, site: str, day: str, previous_path: str = "",
-                  units: str = "us"):
+                  units: str = "us", section: str = DEFAULT_SECTION):
     """Make the survey's folder and project (saved). Standing settings (materials,
     densities, colours, report details) come from the site's previous survey."""
     from .project import Project
-    folder = survey_dir(root, customer, site, day)
-    os.makedirs(folder, exist_ok=True)
-    p = Project(name=f"{site} {day}", units=units)
-    p.path = os.path.join(folder, f"{folder_name(site, 'Site')} {day}{PROJECT_EXT}")
+    section = section_of(section) or DEFAULT_SECTION
+    add_site(root, customer, site)
+    path = survey_path(root, customer, site, day, section)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    p = Project(name=survey_name(site, day, section), units=units)
+    p.path = path
     if previous_path and os.path.exists(previous_path):
         prev = Project.load(previous_path)
         try:
@@ -475,8 +593,31 @@ def create_survey(root: str, customer: str, site: str, day: str, previous_path: 
             prev.close()
         p.previous_survey = os.path.abspath(previous_path)
     p.report.customer, p.report.site, p.report.survey_date = customer, site, day
+    p.report.section = section
     p.save()
     return p
+
+
+def inside(path: str, roots) -> bool:
+    """Is ``path`` strictly inside one of the library folders (never a library folder itself)?"""
+    p = os.path.normcase(os.path.abspath(path))
+    for r in roots:
+        r = os.path.normcase(os.path.abspath(r))
+        if p != r and p.startswith(r.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def delete_folder(path: str, roots, trash=None) -> None:
+    """Delete a customer's, site's, section's or survey's folder (to the recycle bin when
+    ``trash(path) -> bool`` manages it). Only inside a library folder."""
+    if not inside(path, roots):
+        raise ValueError("Only folders inside a library folder can be deleted here.")
+    if not os.path.isdir(path):
+        return
+    if trash is not None and trash(path):
+        return
+    shutil.rmtree(path)
 
 
 def copy_images(src: str, dst: str, progress=None, cancelled=lambda: False) -> int:

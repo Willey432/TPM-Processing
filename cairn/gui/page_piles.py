@@ -1105,17 +1105,33 @@ class PilesPage(QtWidgets.QWidget):
             dsm = Surface(proj.dsm_path)
             try:
                 cands = detect_site(dsm, proj.ortho_path or None,
-                                    progress=lambda v: progress(int(v * (0.6 if ask else 1)), "Finding the piles"))
+                                    progress=lambda v: progress(int(v * (0.55 if ask else 0.8)), "Finding the piles"))
                 # leave out what was marked Not a pile, and the piles already outlined
-                cands = [c for c in cands if not is_ignored(ignored, c.polygon)
-                         and not (c.is_pile and is_ignored(outlined, c.polygon, 0.3))]
-                return self._check_found(dsm, proj.ortho_path or None, method, cands, progress, 60) if ask \
-                    else cands
+                cands = [c for c in cands if c.is_pile and not is_ignored(ignored, c.polygon)
+                         and not is_ignored(outlined, c.polygon, 0.3)]
+                found = self._check_found(dsm, proj.ortho_path or None, method, cands, progress, 55, 80) if ask \
+                    else [(c, None) for c in cands]
+                return found, self._previews(dsm, proj.ortho_path or None, method, [c for c, _d in found],
+                                             progress, 80)
             finally:
                 dsm.close()
 
-        def done(found):
-            cands = self._resolve(found) if ask else found
+        def done(res):
+            found, previews = res
+            if not found:
+                QtWidgets.QMessageBox.information(
+                    self, "Auto-detect", "No new stockpiles found.\n\nIf a pile was missed, click it with "
+                    "🎯 Detect (A) or draw it with Draw pile (D).")
+                return
+            from .review_found import ADD, IGNORE, FoundPilesDialog
+            d = FoundPilesDialog(previews, self)
+            if d.exec() != QtWidgets.QDialog.Accepted:
+                return
+            for (c, _dbt), st in zip(found, d.states):
+                if st == IGNORE:
+                    self._ignore(c.polygon)
+            approved = [fd for fd, st in zip(found, d.states) if st == ADD]
+            cands = self._resolve(approved)
             if cands is None:
                 return
             from ..core.project import is_ignored
@@ -1131,15 +1147,14 @@ class PilesPage(QtWidgets.QWidget):
                 proj.stockpiles.append(pile)
                 added.append(pile)
             self.state.mark_dirty()
+            self._update_ignored_action()
             self._drop_overlays([it for _q, items in self._aside for it in items])
             self._aside = []
             self.refresh_all()
-            msg = f"Found {len(polys)} stockpiles, added {len(added)}."
-            msg += ("\n\nIf a pile was missed, click it with 🎯 Detect (A) or draw it with Draw pile (D). "
-                    "If something that isn't a pile was kept, select it and press Delete.")
-            msg += "\n\nNext: check each outline, then rename the piles and set their materials."
-            QtWidgets.QMessageBox.information(self, "Auto-detect", msg)
-            self.compute(added)
+            if added:
+                self._tell(f"Added {len(added)} pile{'s' * (len(added) != 1)}. Next: rename them and set their "
+                           "materials.")
+                self.compute(added)
 
         run_task(self, job, done, "Auto-detect stockpiles")
 
@@ -1297,7 +1312,7 @@ class PilesPage(QtWidgets.QWidget):
         return last.base_method if last and last.base_method != "fixed" else "tin"
 
     @staticmethod
-    def _check_found(dsm, ortho, method, cands, progress, lo):
+    def _check_found(dsm, ortho, method, cands, progress, lo, hi=100):
         """(Worker) double-check the outlines of the piles found: [(candidate, doubt or None)]."""
         from shapely.geometry import Polygon
         piles = [c for c in cands if c.kind == "pile"][:MAX_CHECKED]
@@ -1305,9 +1320,33 @@ class PilesPage(QtWidgets.QWidget):
         for c in piles:
             pt = Polygon(c.polygon).buffer(0).representative_point()
             todo.append(((pt.x, pt.y), c))
-        checked = _doubts(dsm, ortho, method, todo, progress, lo, 100)
+        checked = _doubts(dsm, ortho, method, todo, progress, lo, hi)
         done = {id(c) for _pt, c in todo}
         return checked + [(c, None) for c in cands if id(c) not in done]
+
+    def _previews(self, dsm, ortho, method, cands, progress, lo):
+        """(Worker) a picture, area and volume for each pile found, for the review."""
+        from ..core.volumes import compute_volume
+        from .outline_choice import option_background
+        u = self._u()
+        out = []
+        for i, c in enumerate(cands):
+            progress(lo + int((100 - lo) * i / max(len(cands), 1)), "Getting the piles ready to review")
+            rgb, extent = option_background(dsm, ortho, [c.polygon], max_px=700)
+            lines = []
+            try:
+                lines.append(f"Volume {u.fmt_volume(compute_volume(dsm, c.polygon, method).cut_m3)}")
+            except Exception:  # noqa: BLE001
+                pass
+            lines.append(f"Area {u.fmt_area(c.area_m2)}")
+            note = c.metrics.get("note", "")
+            if note:
+                lines.append(self._in_units(note[0].upper() + note[1:]))
+            x0, y0, x1, y1 = extent
+            others = [o.polygon for o in cands if o is not c and any(
+                x0 <= x <= x1 and y0 <= y <= y1 for x, y in o.polygon)]
+            out.append({"polygon": c.polygon, "rgb": rgb, "extent": extent, "lines": lines, "others": others})
+        return out
 
     def _option_lines(self, doubt):
         u = self._u()
