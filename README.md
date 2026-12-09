@@ -265,6 +265,22 @@ saved with the project and used on the Cut / fill map too.
 
 ---
 
+## Sharing projects between computers (the server as your cloud)
+
+Keep the **projects folder on your processing server** so every computer works on the same surveys:
+point clouds, piles, reports and all.
+
+1. On the server, right-click `processing_server.bat` ▸ *Run as administrator* with the word `projects`
+   (from a Command Prompt run as administrator: `processing_server.bat projects`). It makes
+   `C:\TPM Projects`, shares it as **TPM Projects** and shows its address, e.g. `\\DESKTOP\TPM Projects`.
+2. On every computer: **Projects ▸ 📁 Projects folder…**, enter that address (on the server itself,
+   `C:\TPM Projects`). Away from the office, connect over Tailscale first; the address is the same.
+
+Surveys are opened and saved straight on the server, and results from processing land there too, so
+there is nothing to copy. **Closing TPM Processing saves your changes by itself** (it only asks about
+a survey that has no customer and site yet). If a survey is already open on another computer, you're
+told who has it open before opening it, so two people don't overwrite each other's changes.
+
 ## Processing on another computer (laptop → desktop)
 
 A desktop PC makes the point clouds for the big sites; you make the reports on the laptop. Start a survey on

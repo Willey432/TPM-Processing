@@ -240,6 +240,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.load(f)
 
     def load(self, path):
+        from ..core import editlock
+        other = editlock.holder(path)
+        if other is not None:
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
+                                        f"{os.path.basename(path)} is open on {editlock.describe(other)}.", parent=self)
+            box.setInformativeText("If you both change it, the last one to save wins and the other's changes are "
+                                   "lost. Ask them to close it first, or open it anyway (for example if that "
+                                   "computer crashed).")
+            go = box.addButton("Open anyway", QtWidgets.QMessageBox.AcceptRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is not go:
+                return
         try:
             p = Project.load(path)
         except Exception as exc:
@@ -282,6 +295,8 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, APP_NAME, f"Save failed:\n{exc}")
             return False
         self.state.note_disk()
+        from ..core import editlock
+        editlock.acquire(self.state.project.path)
         self.state.dirty = False
         self._push_recent(self.state.project.path)
         self.state.status.emit(f"Saved {self.state.project.path}")
@@ -482,12 +497,26 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 ev.ignore()
                 return
-        if self._confirm_discard():
+        if self._save_before_closing():
+            from ..core import editlock
+            editlock.release(self.state.project.path)
             self.state.project.close()
             self.pages["batch"].shutdown()
             ev.accept()
         else:
             ev.ignore()
+
+    def _save_before_closing(self) -> bool:
+        """Closing saves the survey by itself (into the projects folder: on the server when it's shared
+        from there), so every computer sees the changes. Asks only for a survey that has nowhere to go yet."""
+        p = self.state.project
+        if not self.state.dirty:
+            return True
+        if p.path or (p.report.customer.strip() and p.report.site.strip()):
+            self.state.status.emit("Saving before closing…")
+            if self.save_project():
+                return True
+        return self._confirm_discard()
 
 
 def cli(argv) -> int | None:

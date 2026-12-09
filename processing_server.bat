@@ -14,6 +14,8 @@ REM    processing_server.bat update    download the newest NodeODM, then start i
 REM    processing_server.bat status    is it running? the address and token to enter on the laptop
 REM    processing_server.bat stop      stop it (tasks and results are kept)
 REM    processing_server.bat firewall  only let your other computers connect (needs administrator)
+REM    processing_server.bat projects  share a "TPM Projects" folder on this PC as the projects folder
+REM                                    for every computer (the cloud for your surveys; needs administrator)
 REM
 REM  Run it once with right-click > "Run as administrator": that also opens
 REM  Windows Firewall for your own computers (this network and Tailscale).
@@ -29,6 +31,7 @@ set "IMAGE=opendronemap/nodeodm"
 set "GPU="
 
 if /i "%~1"=="firewall" goto :firewall
+if /i "%~1"=="projects" goto :projects
 
 where docker >nul 2>nul
 if errorlevel 1 goto :nodocker
@@ -159,3 +162,31 @@ echo.
 echo The server was started but is not answering yet. Wait a minute, then run:  processing_server.bat status
 pause
 exit /b 1
+
+:projects
+REM The projects folder for every computer: surveys, point clouds and reports live here, and each
+REM computer opens them straight from \\THIS-PC\TPM Projects.
+net session >nul 2>nul
+if errorlevel 1 (
+  echo Run this with right-click ^> "Run as administrator" to share the folder.
+  goto :eof
+)
+set "PROJ=%~2"
+if "%PROJ%"=="" set "PROJ=%SystemDrive%\TPM Projects"
+if not exist "%PROJ%" mkdir "%PROJ%"
+net share "TPM Projects" /delete >nul 2>nul
+net share "TPM Projects"="%PROJ%" /GRANT:"%USERNAME%",FULL /REMARK:"TPM Processing projects" >nul
+if errorlevel 1 (
+  echo Could not share %PROJ%.
+  goto :eof
+)
+netsh advfirewall firewall set rule group="File and Printer Sharing" new enable=Yes profile=private >nul 2>nul
+echo.
+echo The projects folder is shared:
+echo     on this PC:              %PROJ%
+echo     on your other computers: \\%COMPUTERNAME%\TPM Projects
+echo.
+echo In TPM Processing on each computer: Projects ^> Projects folder... and pick that address
+echo (sign in as %USERNAME% when Windows asks). On this PC pick %PROJ% itself.
+echo Away from the office, connect over Tailscale and use \\%COMPUTERNAME%\TPM Projects the same way.
+goto :eof

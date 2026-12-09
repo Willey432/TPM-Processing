@@ -608,6 +608,46 @@ def inside(path: str, roots) -> bool:
     return False
 
 
+SURVEY_DATA_DIRS = {"images", "processing", "results", "report", "reports", "surfaces", ".cairn_cache",
+                    "deliver", "delivery"}
+
+
+def survey_targets(project_path: str) -> list[str]:
+    """What deleting a survey saved outside the projects folder removes: its project file and, when
+    nothing else is filed with it, its data folders (Images, processing, Results, Report…) or its
+    whole folder when that holds nothing but this survey. Never other people's files."""
+    proj = os.path.abspath(project_path)
+    folder = os.path.dirname(proj)
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return [proj] if os.path.exists(proj) else []
+    mine = {os.path.normcase(proj), os.path.normcase(proj + ".bak")}
+    others = [e for e in entries if e.is_file() and is_project_file(e.name)
+              and os.path.normcase(e.path) not in mine]
+    out = [e.path for e in entries if os.path.normcase(e.path) in mine]
+    if others:
+        return out                                   # shares the folder with other surveys: just its file
+    data = [e.path for e in entries if e.is_dir() and e.name.lower() in SURVEY_DATA_DIRS]
+    rest = [e for e in entries if os.path.normcase(e.path) not in mine and e.path not in data]
+    whole = not rest and os.path.dirname(folder) != folder and os.path.basename(folder)
+    return [folder] if whole else out + data
+
+
+def delete_paths(paths) -> list[str]:
+    """Delete files and folders for good. Returns the errors."""
+    errors = []
+    for p in paths:
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            elif os.path.exists(p):
+                os.remove(p)
+        except OSError as exc:
+            errors.append(f"{p}: {exc}")
+    return errors
+
+
 def delete_folder(path: str, roots, trash=None) -> None:
     """Delete a customer's, site's, section's or survey's folder from the disk (for good, unless
     ``trash(path) -> bool`` moves it to the recycle bin). Only inside a library folder."""

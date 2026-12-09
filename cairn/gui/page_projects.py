@@ -590,6 +590,9 @@ class ProjectsPage(QtWidgets.QWidget):
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self._fill_tree)
         top.addWidget(self.search)
+        b = QtWidgets.QPushButton("＋  New customer")
+        b.clicked.connect(self.add_customer)
+        top.addWidget(b)
         b = QtWidgets.QPushButton("📁  Projects folder…")
         b.setToolTip("Choose where surveys are saved: Projects folder › Customer › Site › Section › date")
         b.clicked.connect(self.choose_projects_folder)
@@ -639,6 +642,7 @@ class ProjectsPage(QtWidgets.QWidget):
         ll.addWidget(nb)
         ll.addWidget(self.tree)
         split.addWidget(left)
+        left.hide()                            # customers are cards on the right (All customers)
         self.details_scroll = QtWidgets.QScrollArea()
         self.details_scroll.setWidgetResizable(True)
         self.details_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -714,10 +718,37 @@ class ProjectsPage(QtWidgets.QWidget):
     def choose_projects_folder(self):
         """Where surveys are saved: <folder>/<Customer>/<Site>/<Section>/<date>/."""
         roots = library_roots()
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Projects folder", roots[0] if roots else "")
-        if not d:
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Projects folder")
+        dlg.setMinimumWidth(560)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        lay.addWidget(muted("Where every survey is saved: <i>Projects folder › Customer › Site › Section › date</i>."
+                            "<br><br>To share surveys between computers, keep it on your processing server: run "
+                            "<b>processing_server.bat projects</b> there (as administrator), then enter the address "
+                            "it shows, for example <b>\\\\DESKTOP\\TPM Projects</b>, on every computer."))
+        row = QtWidgets.QHBoxLayout()
+        edit = QtWidgets.QLineEdit(roots[0] if roots else "")
+        edit.setPlaceholderText(r"C:\TPM Projects  or  \\DESKTOP\TPM Projects")
+        row.addWidget(edit, 1)
+        br = QtWidgets.QPushButton("Browse…")
+        br.clicked.connect(lambda: edit.setText(QtWidgets.QFileDialog.getExistingDirectory(
+            dlg, "Projects folder", edit.text()) or edit.text()))
+        row.addWidget(br)
+        lay.addLayout(row)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        if dlg.exec() != QtWidgets.QDialog.Accepted or not edit.text().strip():
             return
-        d = os.path.normpath(d)
+        d = os.path.normpath(edit.text().strip())
+        if not os.path.isdir(d):
+            try:
+                os.makedirs(d, exist_ok=True)
+            except OSError as exc:
+                QtWidgets.QMessageBox.warning(self, "Projects folder", f"Can't reach {d}:\n{exc}\n\nIs the server "
+                                              "on, and is this computer signed in to it?")
+                return
         set_library_roots([d] + [r for r in roots if not _same(r, d)])
         self.scan(force=True)
         self.state.status.emit(f"New surveys are saved in {d}")
@@ -1256,16 +1287,23 @@ class ProjectsPage(QtWidgets.QWidget):
         what = {"customer": "customer", "site": "site", "section": "section", "survey": "survey"}[key[0]]
         folders, surveys = self._folders_of(key)
         roots = self._roots()
-        folders = [f for f in folders if f and os.path.isdir(f)]
-        bad = [f for f in folders if not L.inside(f, roots)]
-        if not folders or bad:
-            QtWidgets.QMessageBox.information(
-                self, f"Delete {what}", "Only folders inside your library folders can be deleted here." if bad else
-                "There is no folder to delete.")
+        folders = [f for f in folders if f and os.path.isdir(f) and L.inside(f, roots)]
+
+        def under(path):
+            n = os.path.normcase(os.path.abspath(path))
+            return any(n.startswith(os.path.normcase(f) + os.sep) for f in folders)
+
+        # surveys saved outside the projects folder: only their own files
+        loose = []
+        for sv in surveys:
+            if not under(sv.path):
+                loose += L.survey_targets(sv.path)
+        targets = folders + loose
+        if not targets:
+            QtWidgets.QMessageBox.information(self, f"Delete {what}", "There is nothing on the disk to delete.")
             return
         open_p = self.state.project.path
-        if open_p and any(os.path.normcase(os.path.abspath(open_p)).startswith(os.path.normcase(f) + os.sep)
-                          for f in folders):
+        if open_p and (under(open_p) or any(_same(open_p, sv.path) for sv in surveys)):
             QtWidgets.QMessageBox.information(self, f"Delete {what}", "The survey open now is in there. Open "
                                               "another survey (or File ▸ New) first, then delete it.")
             return
@@ -1278,7 +1316,7 @@ class ProjectsPage(QtWidgets.QWidget):
         else:
             name = f"{surveys[0].site_label} › {month_label(surveys[0].date)}" if surveys else ""
         n = len(surveys)
-        d = ConfirmDeleteDialog(what, name, n, folders, self)
+        d = ConfirmDeleteDialog(what, name, n, targets, self)
         if d.exec() != QtWidgets.QDialog.Accepted:
             return
 
@@ -1289,8 +1327,16 @@ class ProjectsPage(QtWidgets.QWidget):
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{f}: {exc}")
             self.lib.forget_under(f)
-        recent = [r for r in as_list(settings().value("recent", [])) if not any(
-            os.path.normcase(os.path.abspath(r)).startswith(os.path.normcase(f) + os.sep) for f in folders)]
+        errors += L.delete_paths(loose)
+        gone = {os.path.normcase(os.path.abspath(sv.path)) for sv in surveys}
+        self.lib.surveys = [sv for sv in self.lib.surveys if os.path.normcase(sv.path) not in gone]
+        if key[0] == "customer":
+            self.lib.places = [pl for pl in self.lib.places if L.norm(pl[0]) != L.norm(key[1])]
+        elif key[0] == "site":
+            self.lib.places = [pl for pl in self.lib.places
+                               if not (L.norm(pl[0]) == L.norm(key[1]) and L.norm(pl[1]) == L.norm(key[2]))]
+        recent = [r for r in as_list(settings().value("recent", []))
+                  if not under(r) and os.path.normcase(os.path.abspath(r)) not in gone]
         settings().setValue("recent", recent)
         self._selected_key = None
         self._fill_tree()

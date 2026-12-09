@@ -538,9 +538,12 @@ class AppState(QtCore.QObject):
         self.dirty = False
 
     def set_project(self, p: Project):
+        from ..core import editlock
         if self.project is not None:
+            editlock.release(self.project.path)
             self.project.close()
         self.project = p
+        editlock.acquire(p.path)
         self.dirty = False
         self.note_disk()
         self.projectLoaded.emit()

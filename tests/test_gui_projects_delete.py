@@ -51,4 +51,22 @@ def test_delete_needs_the_code_and_removes_the_folder(tmp_path, monkeypatch):
     assert not os.path.exists(os.path.join(root, "Bluestone LLC"))
     page.delete_item(("survey", p.path))
     assert not os.path.exists(p.path) and not os.path.exists(os.path.dirname(p.path))
+
+    # a survey saved outside the projects folder (e.g. in Downloads, next to other files): only its own
+    # file and data folders go, never the other files there
+    from cairn.core.project import Project
+    dl = tmp_path / "Downloads"
+    (dl / "Images").mkdir(parents=True)
+    (dl / "taxes.pdf").write_text("keep me")
+    q = Project(name="Old one")
+    q.path = str(dl / "Old one.tpm")
+    q.report.customer, q.report.site = "Rio Aggregates", "Quarry"
+    q.save()
+    settings().setValue("recent", [q.path])
+    page.lib.scan(extra=[q.path])
+    page._fill_tree()
+    page.delete_item(("customer", "Rio Aggregates"))
+    assert not os.path.exists(q.path) and not (dl / "Images").exists()
+    assert (dl / "taxes.pdf").read_text() == "keep me"
+    assert not any(c.name == "Rio Aggregates" for c in page.lib.groups())
     page.close()
