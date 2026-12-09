@@ -275,8 +275,8 @@ class Project:
         return days[0] if days else ""
 
     def survey_date(self) -> str:
-        """The day the site was flown: read from the photos; typed in only when they carry no date."""
-        return self.flight_date() or self.report.survey_date or date.today().isoformat()
+        """The day the site was flown: as picked (it starts as the day the photos were taken)."""
+        return self.report.survey_date or self.flight_date() or date.today().isoformat()
 
     # --------------------------------------------------------------- surfaces
     def _open(self, key, path, factory):

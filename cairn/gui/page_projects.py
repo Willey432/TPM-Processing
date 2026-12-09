@@ -207,9 +207,8 @@ class NewSurveyDialog(QtWidgets.QDialog):
         self.section = QtWidgets.QComboBox()
         self.section.addItems(L.SECTIONS)
         self.section.setCurrentText(L.section_of(section) or L.DEFAULT_SECTION)
-        self.day = QtWidgets.QDateEdit(QtCore.QDate.currentDate())
-        self.day.setCalendarPopup(True)
-        self.day.setDisplayFormat("yyyy-MM-dd")
+        from .place_picker import DateButton
+        self.day = DateButton(QtCore.QDate.currentDate())
         self.root = QtWidgets.QComboBox()
         self.root.addItems(roots)
         rb = QtWidgets.QToolButton()
@@ -548,9 +547,6 @@ class ProjectsPage(QtWidgets.QWidget):
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self._fill_tree)
         top.addWidget(self.search)
-        b = QtWidgets.QPushButton("New customer…")
-        b.clicked.connect(self.add_customer)
-        top.addWidget(b)
         b = QtWidgets.QPushButton("Library folders…")
         b.clicked.connect(self.edit_roots)
         top.addWidget(b)
@@ -580,7 +576,28 @@ class ProjectsPage(QtWidgets.QWidget):
         self.tree.itemSelectionChanged.connect(self._selection_changed)
         self.tree.itemDoubleClicked.connect(self._double_clicked)
         self.tree.itemExpanded.connect(self._expanded)
-        split.addWidget(self.tree)
+        self.tree.hide()                       # the index behind the cards (not shown)
+        left = QtWidgets.QWidget()
+        ll = QtWidgets.QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.setSpacing(6)
+        cap = QtWidgets.QLabel("CUSTOMERS")
+        cap.setObjectName("navsection")
+        cap.setStyleSheet(f"color:{T['ink2']}; font-weight:700; font-size:11px; padding-left:4px")
+        ll.addWidget(cap)
+        self.custlist = QtWidgets.QListWidget()
+        self.custlist.setObjectName("custlist")
+        self.custlist.setIconSize(QtCore.QSize(18, 18))
+        self.custlist.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.custlist.customContextMenuRequested.connect(self._cust_menu)
+        self.custlist.itemClicked.connect(self._cust_clicked)
+        self.custlist.currentItemChanged.connect(lambda cur, _old: self._cust_clicked(cur))
+        ll.addWidget(self.custlist, 1)
+        nb = QtWidgets.QPushButton("＋  New customer")
+        nb.clicked.connect(self.add_customer)
+        ll.addWidget(nb)
+        ll.addWidget(self.tree)
+        split.addWidget(left)
         self.details_scroll = QtWidgets.QScrollArea()
         self.details_scroll.setWidgetResizable(True)
         self.details_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -589,9 +606,9 @@ class ProjectsPage(QtWidgets.QWidget):
         self.dl.setContentsMargins(14, 4, 4, 4)
         self.details_scroll.setWidget(self.details)
         split.addWidget(self.details_scroll)
-        split.setSizes([390, 810])
+        split.setSizes([280, 920])
         split.setChildrenCollapsible(False)
-        self.tree.setMinimumWidth(260)
+        left.setMinimumWidth(220)
         split.setStretchFactor(1, 1)
         lay.addWidget(split, 1)
         self._show_empty()
@@ -763,6 +780,7 @@ class ProjectsPage(QtWidgets.QWidget):
                 ci.setExpanded(True)
             if sel and sel == self._key(ci):
                 restore = ci
+        self._fill_customers()
         hh = t.header()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
@@ -829,6 +847,7 @@ class ProjectsPage(QtWidgets.QWidget):
     def _selection_changed(self):
         key = self._key(self.tree.currentItem())
         self._selected_key = key
+        self._sync_customer(key)
         if not key:
             return
         if key[0] == "customer":
@@ -862,13 +881,14 @@ class ProjectsPage(QtWidgets.QWidget):
             open_path(path)
 
     def _tree_menu(self, pos):
-        item = self.tree.itemAt(pos)
-        key = self._key(item)
+        self._key_menu(self._key(self.tree.itemAt(pos)), self.tree.viewport().mapToGlobal(pos))
+
+    def _key_menu(self, key, gpos):
         if not key:
             m = QtWidgets.QMenu(self)
             m.addAction("New customer…", self.add_customer)
             m.addAction("New survey…", self.new_survey)
-            m.exec(self.tree.viewport().mapToGlobal(pos))
+            m.exec(gpos)
             return
         m = QtWidgets.QMenu(self)
         if key[0] == "section":
@@ -916,7 +936,7 @@ class ProjectsPage(QtWidgets.QWidget):
             else:
                 m.addAction("Open", lambda: self._open_file(kind, path, survey))
             m.addAction("Show in folder", lambda: open_path(os.path.dirname(path) if os.path.isfile(path) else path))
-        m.exec(self.tree.viewport().mapToGlobal(pos))
+        m.exec(gpos)
 
     @staticmethod
     def _site_folder(g: L.SiteGroup) -> str:
@@ -934,6 +954,92 @@ class ProjectsPage(QtWidgets.QWidget):
         return common
 
     # -------------------------------------------------------------- details
+    # ------------------------------------------------------- customer list
+    def _fill_customers(self):
+        cl = self.custlist
+        cl.blockSignals(True)
+        cl.clear()
+        icon = nav_icon("customer", T["ink2"])
+        for i in range(self.tree.topLevelItemCount()):
+            ti = self.tree.topLevelItem(i)
+            key = self._key(ti)
+            it = QtWidgets.QListWidgetItem(icon, ti.text(0))
+            it.setData(ROLE, key)
+            it.setToolTip(ti.toolTip(0))
+            cl.addItem(it)
+        cl.blockSignals(False)
+        self._sync_customer(self._selected_key)
+
+    def _sync_customer(self, key):
+        cl = self.custlist
+        cl.blockSignals(True)
+        cl.setCurrentRow(-1)
+        cl.clearSelection()
+        if key:
+            want = self._customer_name(key[1]) if key[0] in ("customer", "site", "section") else None
+            if key[0] == "survey":
+                info = self._info(key[1])
+                want = self._customer_name(info.customer_label) if info else None
+            for r in range(cl.count()):
+                ck = cl.item(r).data(ROLE)
+                if ck and want and L.norm(ck[1]) == L.norm(want):
+                    cl.setCurrentRow(r)
+                    break
+        cl.blockSignals(False)
+
+    def _cust_clicked(self, item):
+        key = item.data(ROLE) if item is not None else None
+        if key:
+            self._select_key(tuple(key))
+
+    def _cust_menu(self, pos):
+        it = self.custlist.itemAt(pos)
+        self._key_menu(tuple(it.data(ROLE)) if it is not None else None, self.custlist.viewport().mapToGlobal(pos))
+
+    # ---------------------------------------------------------------- tiles
+    def _tile(self, title, lines, on_click, key=None, icon="", accent=False):
+        """A rounded card that opens what it stands for (right-click: its actions)."""
+        b = QtWidgets.QPushButton()
+        b.setObjectName("tile")
+        b.setCursor(QtCore.Qt.PointingHandCursor)
+        lay = QtWidgets.QVBoxLayout(b)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(2)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(8)
+        if icon:
+            ic = QtWidgets.QLabel()
+            ic.setPixmap(nav_icon(icon, T["accent_text"]).pixmap(20, 20))
+            head.addWidget(ic)
+        t = QtWidgets.QLabel(title)
+        t.setStyleSheet("font-weight:600; font-size:15px; background:transparent")
+        head.addWidget(t, 1)
+        lay.addLayout(head)
+        for ln in lines:
+            m = muted(ln)
+            m.setStyleSheet("background:transparent")
+            lay.addWidget(m)
+        for w in b.findChildren(QtWidgets.QLabel):
+            w.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        b.setMinimumHeight(62 + 18 * len(lines))
+        b.setStyleSheet(f"QPushButton#tile {{ text-align:left; background:{T['surface']}; border:1px solid "
+                        f"{T['accent'] if accent else T['border']}; border-radius:14px; padding:0; }}"
+                        f"QPushButton#tile:hover {{ border-color:{T['accent']}; background:{T['surface2']}; }}")
+        b.clicked.connect(on_click)
+        if key is not None:
+            b.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda pos, k=key, w=b: self._key_menu(k, w.mapToGlobal(pos)))
+        return b
+
+    def _grid(self, tiles, cols=3):
+        g = QtWidgets.QGridLayout()
+        g.setSpacing(12)
+        for i, w in enumerate(tiles):
+            g.addWidget(w, i // cols, i % cols)
+        for c in range(cols):
+            g.setColumnStretch(c, 1)
+        self.dl.addLayout(g)
+
     def _select_key(self, key) -> bool:
         it = QtWidgets.QTreeWidgetItemIterator(self.tree)
         while it.value():
@@ -1186,8 +1292,8 @@ class ProjectsPage(QtWidgets.QWidget):
             c, _, site = rest.partition("|")
             self._select_site(unquote(c), unquote(site))
         elif kind == "x":
-            c, site, sec = (unquote(x) for x in rest.split("|"))
-            self._select_section(c, site, sec)
+            c, site, _sec = (unquote(x) for x in rest.split("|"))
+            self._select_site(c, site)
 
     def _title(self, text, sub=""):
         self.dl.addWidget(h1(text))
@@ -1237,18 +1343,16 @@ class ProjectsPage(QtWidgets.QWidget):
         self._cmp_token += 1
         groups = self.lib.groups()
         n_sites = sum(len(c.sites) for c in groups)
-        self._title("Survey library", f"{len(groups)} customers · {n_sites} sites · {len(self.lib.surveys)} surveys")
-        self.dl.addWidget(muted("Select a customer, a site or a survey on the left."))
-        recent = sorted(self.lib.surveys, key=lambda s: s.mtime, reverse=True)[:8]
-        if recent:
-            box = QtWidgets.QGroupBox("Recently changed")
-            bl = QtWidgets.QVBoxLayout(box)
-            for s in recent:
-                b = QtWidgets.QPushButton(f"{s.site_label} · {s.customer_label} · {s.date}")
-                b.setStyleSheet("text-align:left")
-                b.clicked.connect(lambda _=False, p=s.path: self._select_path(p))
-                bl.addWidget(b)
-            self.dl.addWidget(box)
+        self._title("Customers", f"{len(groups)} customer{'s' * (len(groups) != 1)} · {n_sites} sites · "
+                                 f"{len(self.lib.surveys)} surveys")
+        tiles = []
+        for c in groups:
+            n = len(c.sites)
+            tiles.append(self._tile(c.name, [f"{n} site{'s' * (n != 1)} · {c.n_surveys} survey"
+                                             f"{'s' * (c.n_surveys != 1)}" if n else "No sites yet"],
+                                    lambda _=False, k=("customer", c.name): self._select_key(k),
+                                    ("customer", c.name), "customer"))
+        self._grid(tiles)
         self.dl.addStretch(1)
 
     def _select_path(self, path):
@@ -1270,25 +1374,24 @@ class ProjectsPage(QtWidgets.QWidget):
         u = display_units()
         self._crumbs()
         self._title(c.name, f"{len(c.sites)} site{'s' * (len(c.sites) != 1)} · {c.n_surveys} surveys")
-        self._buttons(("New survey for this customer…", lambda: self.new_survey(c.name), True),
-                      ("Add a site…", lambda: self.add_site(c.name), False))
-        tab = QtWidgets.QTableWidget(len(c.sites), 6)
-        tab.setHorizontalHeaderLabels(["Site", "Surveys", "Latest", "Piles", u.volume, u.mass])
-        tab.verticalHeader().setVisible(False)
-        tab.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        tab.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        for r, g in enumerate(c.sites):
-            s = g.measured or g.latest
-            tab.setItem(r, 0, titem(g.site))
-            tab.setItem(r, 1, nitem(len(g.surveys), "{:d}"))
-            tab.setItem(r, 2, titem(g.latest.date if g.latest else "no surveys yet"))
-            if s is not None:
-                tab.setItem(r, 3, nitem(len(s.piles), "{:d}"))
-                tab.setItem(r, 4, nitem(u.volume_from_m3(s.total_m3)))
-                tab.setItem(r, 5, nitem(u.mass_from_kg(s.total_kg)))
-        tab.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        tab.cellDoubleClicked.connect(lambda r, _c: self._select_site(c.name, c.sites[r].site))
-        self.dl.addWidget(tab, 1)
+        self._buttons(("＋  Add a site", lambda: self.add_site(c.name), True),
+                      ("New survey…", lambda: self.new_survey(c.name), False))
+        tiles = []
+        for g in c.sites:
+            lines = []
+            if g.latest is not None:
+                lines.append(f"{len(g.surveys)} survey{'s' * (len(g.surveys) != 1)} · latest {g.latest.date}")
+                m = g.measured
+                if m is not None:
+                    lines.append(f"{len(m.piles)} piles · {u.fmt_volume(m.total_m3)}")
+            else:
+                lines.append("No surveys yet")
+            tiles.append(self._tile(g.site, lines, lambda _=False, s_=g.site: self._select_site(c.name, s_),
+                                    ("site", c.name, g.site), "site"))
+        if not tiles:
+            self.dl.addWidget(muted("No sites yet: add one with <b>Add a site</b>."))
+        self._grid(tiles)
+        self.dl.addStretch(1)
 
     def _select_site(self, customer, site):
         it = QtWidgets.QTreeWidgetItemIterator(self.tree)
@@ -1313,29 +1416,68 @@ class ProjectsPage(QtWidgets.QWidget):
         self._title(g.site, (f"{len(g.surveys)} survey{'s' * (len(g.surveys) != 1)} · latest {last.date}")
                     if last else "No surveys yet")
         piles = g.in_section(L.DEFAULT_SECTION)
-        lastp = piles[0] if piles else None
-        btns = [("New survey…", lambda: self.new_survey(g.customer, g.site, lastp.path if lastp else ""), True)]
+        btns = [("Open site folder", lambda: open_path(self._site_folder(g)), False)]
         if last:
-            btns.append(("Open latest survey", lambda: self.open_survey(last.path), False))
-        btns.append(("Open site folder", lambda: open_path(self._site_folder(g)), False))
+            btns.insert(0, ("Open latest survey", lambda: self.open_survey(last.path), False))
         self._buttons(*btns)
-        secs = QtWidgets.QHBoxLayout()
         for sec in L.SECTIONS:
-            n = len(g.in_section(sec))
-            b = QtWidgets.QPushButton(f"{sec}\n{n} survey{'s' * (n != 1)}" if n else f"{sec}\nnone yet")
-            b.setObjectName("sectioncard")
-            b.setMinimumHeight(56)
-            b.setStyleSheet(f"QPushButton#sectioncard {{ text-align:left; padding:8px 14px; border-radius:12px; "
-                            f"background:{T['surface']}; border:1px solid {T['border']}; }}"
-                            f"QPushButton#sectioncard:hover {{ border-color:{T['accent']}; }}")
-            b.clicked.connect(lambda _=False, s_=sec: self._select_section(g.customer, g.site, s_))
-            secs.addWidget(b)
-        self.dl.addLayout(secs)
-        if not last:
-            self.dl.addWidget(muted("Add this site's first survey with New survey…: pick the section (Stockpiles, "
-                                    "Site Maps or Other Projects) and the flight's photos."))
-            self.dl.addStretch(1)
-            return
+            self.dl.addWidget(self._section_card(g, sec, u))
+        if any(x.piles for x in piles):
+            self._pile_history(g, piles, u)
+        self.dl.addStretch(1)
+
+    def _section_card(self, g, sec, u):
+        """One section of a site: its name, then each survey's date (click one to open it)."""
+        lst = g.in_section(sec)
+        fr = QtWidgets.QFrame()
+        fr.setObjectName("seccard")
+        fr.setStyleSheet(f"QFrame#seccard {{ background:{T['surface']}; border:1px solid {T['border']}; "
+                         f"border-radius:14px; }} QFrame#seccard QLabel {{ background:transparent; }}")
+        fr.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        key = ("section", g.customer, g.site, sec)
+        fr.customContextMenuRequested.connect(lambda pos: self._key_menu(key, fr.mapToGlobal(pos)))
+        lay = QtWidgets.QVBoxLayout(fr)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(6)
+        head = QtWidgets.QHBoxLayout()
+        ic = QtWidgets.QLabel()
+        ic.setPixmap(nav_icon("section", T["accent_text"]).pixmap(20, 20))
+        head.addWidget(ic)
+        t = QtWidgets.QLabel(sec)
+        t.setStyleSheet("font-weight:600; font-size:15px")
+        head.addWidget(t)
+        head.addWidget(muted(f"{len(lst)} survey{'s' * (len(lst) != 1)}" if lst else "none yet"))
+        head.addStretch(1)
+        nb = QtWidgets.QPushButton("＋  New survey")
+        nb.clicked.connect(lambda: self.new_survey(g.customer, g.site, lst[0].path if lst else "", section=sec))
+        head.addWidget(nb)
+        lay.addLayout(head)
+        if lst:
+            flow = QtWidgets.QGridLayout()
+            flow.setSpacing(8)
+            for i, s_ in enumerate(lst):
+                what_ = (f"{len(s_.piles)} pile{'s' * (len(s_.piles) != 1)} · {u.fmt_volume(s_.total_m3)}"
+                         if s_.piles else (f"{s_.n_images:,} photos" if s_.n_images else "no data yet"))
+                b = QtWidgets.QPushButton(f"{month_label(s_.date)}\n{s_.date}  ·  {what_}")
+                b.setObjectName("datechip")
+                b.setCursor(QtCore.Qt.PointingHandCursor)
+                b.setToolTip(s_.path)
+                if _same(s_.path, self.state.project.path):
+                    b.setText(b.text() + "  ·  open now")
+                b.setStyleSheet(f"QPushButton#datechip {{ text-align:left; padding:8px 12px; border-radius:10px; "
+                                f"background:{T['surface2']}; border:1px solid {T['border']}; }}"
+                                f"QPushButton#datechip:hover {{ border-color:{T['accent']}; }}")
+                b.clicked.connect(lambda _=False, p_=s_.path: self._select_path(p_))
+                b.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+                b.customContextMenuRequested.connect(
+                    lambda pos, k=("survey", s_.path), w=b: self._key_menu(k, w.mapToGlobal(pos)))
+                flow.addWidget(b, i // 3, i % 3)
+            for c in range(3):
+                flow.setColumnStretch(c, 1)
+            lay.addLayout(flow)
+        return fr
+
+    def _pile_history(self, g, piles, u):
         seq, tracks, ref = L.site_history(piles)
         box = QtWidgets.QGroupBox("Piles month by month")
         bl = QtWidgets.QVBoxLayout(box)
@@ -1419,16 +1561,6 @@ class ProjectsPage(QtWidgets.QWidget):
             fill()
             tab.setMinimumHeight(min(60 + 26 * (len(tracks) + 1), 520))
         self.dl.addWidget(box, 1)
-        surveys = QtWidgets.QGroupBox("Stockpile surveys")
-        sl = QtWidgets.QVBoxLayout(surveys)
-        for s in piles:
-            what_ = (f"{len(s.piles)} pile{'s' * (len(s.piles) != 1)}  ·  {u.fmt_volume(s.total_m3)}" if s.piles
-                     else "no piles yet")
-            b = QtWidgets.QPushButton(f"{month_label(s.date)}  ·  {s.date}  ·  {what_}")
-            b.setStyleSheet("text-align:left")
-            b.clicked.connect(lambda _=False, p=s.path: self._select_path(p))
-            sl.addWidget(b)
-        self.dl.addWidget(surveys)
 
     @staticmethod
     def _change_item(vals, present, conv, ref=None):

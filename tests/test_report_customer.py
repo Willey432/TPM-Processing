@@ -15,10 +15,12 @@ def test_reports_never_show_uncertainty():
 
 def test_survey_date_comes_from_the_photos():
     p = Project()
-    p.report.survey_date = "2026-12-01"          # typed in before the photos were added
+    p.report.survey_date = "2026-12-01"          # picked on the calendar: it wins over the photos
     assert p.survey_date() == "2026-12-01"
     p.images = [ImageMeta(path="a.jpg", name="a.jpg", timestamp="2026-11-29T15:02:11"),
                 ImageMeta(path="b.jpg", name="b.jpg", timestamp="2026-11-28T09:41:00"),
                 ImageMeta(path="c.jpg", name="c.jpg", timestamp="2000-01-01T00:00:00")]   # unset clock: ignored
     assert p.flight_days() == ["2026-11-28", "2026-11-29"]
+    assert p.survey_date() == "2026-12-01"
+    p.report.survey_date = ""                    # none picked: the day the photos were taken
     assert p.survey_date() == "2026-11-28"

@@ -171,6 +171,10 @@ QFrame#toolgroup QToolButton {{ margin: 1px; }}
 QTableWidget, QTableView, QTreeWidget, QTreeView, QListWidget, QListView {{ background: {c['surface']}; border: 1px solid {c['border']};
     border-radius: {RADIUS}px; gridline-color: {c['grid']}; alternate-background-color: {c['surface2']};
     selection-background-color: {c['selection']}; selection-color: {c['ink']}; outline: 0; }}
+QListWidget#custlist {{ padding: 6px; border-radius: 14px; }}
+QListWidget#custlist::item {{ min-height: 36px; padding: 0 8px; border-radius: 10px; margin: 1px 0; }}
+QListWidget#custlist::item:hover {{ background: {c['hover']}; }}
+QListWidget#custlist::item:selected {{ background: {c['selection']}; color: {c['ink']}; }}
 QTreeWidget#libtree {{ padding: 6px; }}
 QTreeWidget#libtree::item {{ min-height: 34px; padding: 0 6px; border-radius: 0; margin: 0; }}
 QTreeWidget#libtree::item:hover {{ background: {c['hover']}; }}

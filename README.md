@@ -84,14 +84,13 @@ The program used to be called Cairn. After updating:
 
 ## Projects: customers, sites and sections
 
-The **Projects** page lists every survey in your library folders like this:
+The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows
+a card for each of its **sites**. Click a site and you see its three **sections** (Stockpiles, Site Maps,
+Other Projects), each with a card for every survey **date** under it. Click a date to see that survey.
+Every level has rounded cards, and the links above the title (*All customers › Granite Co › North Yard*)
+take you back up. Right-click any card for its actions.
 
-**Customer › Site › Stockpiles / Site Maps / Other Projects › date**
-
-Click any level to see what's in it. The links above the title (*All customers › Granite Co › North Yard*)
-take you back up. Right-click for the actions:
-
-* **New customer…** (top of the page) and **Add a site…** (right-click a customer) make their folders at
+* **＋ New customer** (under the customer list) and **＋ Add a site** (on a customer's page) make their folders at
   once, so they're listed before they have any surveys. A new site gets its three section folders.
 * **Delete…** (right-click a customer, site, section or survey) sends its folder, with its photos, point
   clouds and reports, to the **Recycle Bin** after asking. Only folders inside your library folders can
@@ -110,7 +109,10 @@ and flight date:
 ```
 
 Surveys filed before sections existed (`<Customer>\<Site>\<date>`) are listed under **Stockpiles**.
-When photos are loaded into a new survey, it's named from its site and flight date. Saving a survey
+**Adding photos:** when photos are added to a survey that isn't filed yet, a window asks where they
+belong: pick the **customer**, **site** and **section** from dropdowns (*＋ New…* adds one) and the
+**flight date** on a calendar. The date starts as the day the photos were taken. The same choices stay on
+the Photos & processing page (step 2) to change later. The survey is then named from its site and date. Saving a survey
 that has a customer and a site files it in the library without asking where.
 
 The default library is `Documents\TPM Processing Surveys`; *Library folders…* adds others (e.g. a shared

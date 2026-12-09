@@ -17,6 +17,11 @@ from .page_images import PhotosPanel
 from .. import APP_NAME, named_folder
 
 
+def L_section(name: str) -> str:
+    from ..core import library as L
+    return L.section_of(name) or L.DEFAULT_SECTION
+
+
 class ProcessPage(QtWidgets.QWidget):
     def __init__(self, state, parent=None):
         super().__init__(parent)
@@ -58,23 +63,15 @@ class ProcessPage(QtWidgets.QWidget):
         QtWidgets.QVBoxLayout(g1).addWidget(self.photos.box)
         left.addWidget(g1)
 
-        g2 = QtWidgets.QGroupBox("2  Survey date")
+        g2 = QtWidgets.QGroupBox("2  Customer, site and date")
         dl = QtWidgets.QVBoxLayout(g2)
-        self.flown = QtWidgets.QLabel("")          # read from the photos
-        self.flown.setStyleSheet("font-weight:600")
-        dl.addWidget(self.flown)
-        self.date_row = QtWidgets.QWidget()        # only when the photos carry no date
-        dh = QtWidgets.QHBoxLayout(self.date_row)
-        dh.setContentsMargins(0, 0, 0, 0)
-        dh.addWidget(QtWidgets.QLabel("Flown on"))
-        self.date = QtWidgets.QDateEdit()
-        self.date.setCalendarPopup(True)
-        self.date.setDisplayFormat("d MMM yyyy")
-        self.date.dateChanged.connect(self._date_changed)
-        dh.addWidget(self.date)
-        dh.addStretch(1)
-        dl.addWidget(self.date_row)
+        from .place_picker import PlaceForm
+        self.place = PlaceForm(None)
+        self.place.changed.connect(self._place_changed)
+        self.date = self.place.day                 # the flight date: picked on a calendar
+        dl.addWidget(self.place)
         self.month_line = muted("")
+        self.month_line.setWordWrap(True)
         dl.addWidget(self.month_line)
         left.addWidget(g2)
 
@@ -261,48 +258,76 @@ class ProcessPage(QtWidgets.QWidget):
 
     # ------------------------------------------------------------ survey date
     def _load_date(self):
-        """The flight date comes from the photos' DJI tags; it is typed in only when they carry none."""
+        """Fill Customer / Site / Section / date from the survey. The date starts as the day the photos
+        were taken (from their DJI tags) and can be changed on the calendar."""
+        from .place_picker import find_library
         p = self.state.project
         days = p.flight_days()
-        q = lambda iso: QtCore.QDate.fromString(iso, "yyyy-MM-dd")
-        if days:
-            if p.report.survey_date != days[0]:        # keep the stored date (library, reports) in step
-                p.report.survey_date = days[0]
-                self.state.mark_dirty()
-                self.state.detailsChanged.emit()
-            txt = f"Flown on {q(days[0]).toString('ddd d MMMM yyyy')}"
-            if len(days) > 1:
-                txt += f" to {q(days[-1]).toString('ddd d MMMM')}"
-            self.flown.setText(txt)
-            self.month_line.setText(f"Report month: <b>{q(days[0]).toString('MMMM yyyy')}</b>. Read from the "
-                                    "photos (the date the drone stamps on each one).")
-        else:
-            self._loading = True
-            try:
-                self.date.setDate(q(p.survey_date()))
-            finally:
-                self._loading = False
-            self.flown.setText("No date in the photos" if p.images else "Read from the photos once they are added")
-            self.month_line.setText(f"Report month: <b>{self.date.date().toString('MMMM yyyy')}</b>."
-                                    + (" These photos carry no date, so pick the day the site was flown."
-                                       if p.images else ""))
-        self.flown.setVisible(bool(days) or not p.images)
-        self.date_row.setVisible(bool(p.images) and not days)
+        if days and not p.report.survey_date:
+            p.report.survey_date = days[0]
+            self.state.mark_dirty()
+        lib = find_library(self)
+        if lib is not None:
+            self.place.lib = lib
+        self._loading = True
+        try:
+            self.place.blockSignals(True)
+            self.place._fill_customers(p.report.customer.strip())
+            self.place._fill_sites(p.report.site.strip())
+            self.place.section.setCurrentText(L_section(p.report.section))
+            self.place.day.setDate(QtCore.QDate.fromString(p.survey_date(), "yyyy-MM-dd"))
+        finally:
+            self.place.blockSignals(False)
+            self._loading = False
+        d = self.place.day.date()
+        txt = f"Report month: <b>{d.toString('MMMM yyyy')}</b>."
+        if days and days[0] != p.survey_date():
+            txt += f" The photos say they were taken on {QtCore.QDate.fromString(days[0], 'yyyy-MM-dd').toString('d MMM yyyy')}."
+        elif days:
+            txt += " Taken from the photos; click the date to change it."
+        elif p.images:
+            txt += " These photos carry no date: click the date to pick the day the site was flown."
+        self.month_line.setText(txt)
 
-    def _date_changed(self, d):
-        if self._loading:
+    def _place_changed(self):
+        if getattr(self, "_loading", False):
             return
         p = self.state.project
-        iso = d.toString("yyyy-MM-dd")
-        if iso == p.report.survey_date:
+        v = self.place.values()
+        new = (v["customer"], v["site"], v["section"], v["date"])
+        old = (p.report.customer, p.report.site, p.report.section or "Stockpiles", p.report.survey_date)
+        if new == old:
             return
-        p.report.survey_date = iso
+        p.report.customer, p.report.site, p.report.section, p.report.survey_date = new
+        self._auto_name()
         self.state.mark_dirty()
         self.state.detailsChanged.emit()
-        self._load_date()
+
+    def _date_changed(self, d):
+        self._place_changed()
+
+    def _ask_place(self):
+        """Photos were just added to a survey that isn't filed yet: ask where they belong."""
+        from .place_picker import PhotosPlaceDialog, find_library
+        p = self.state.project
+        if not p.images or (p.report.customer.strip() and p.report.site.strip()):
+            return
+        days = p.flight_days()
+        d = PhotosPlaceDialog(find_library(self), len(p.images), p.report.customer, p.report.site,
+                              p.report.section, p.report.survey_date, days[0] if days else "", self)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            v = d.values()
+            p.report.customer, p.report.site, p.report.section, p.report.survey_date = (
+                v["customer"], v["site"], v["section"], v["date"])
+            self._auto_name()
+            self.state.mark_dirty()
+            self.state.detailsChanged.emit()
+            self._load_date()
 
     def _images_changed(self):
         self._load_date()
+        if self.isVisible():
+            QtCore.QTimer.singleShot(0, self._ask_place)
         self._auto_name()
         self._update_next_hint()
         self.devices._fill()

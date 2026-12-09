@@ -34,9 +34,8 @@ class ReportPage(QtWidgets.QWidget):
         self.customer = QtWidgets.QLineEdit()
         self.site = QtWidgets.QLineEdit()
         self.location = QtWidgets.QLineEdit()
-        self.date = QtWidgets.QDateEdit()
-        self.date.setCalendarPopup(True)
-        self.date.setDisplayFormat("yyyy-MM-dd")
+        from .place_picker import DateButton
+        self.date = DateButton()
         self.by = QtWidgets.QLineEdit()
         self.notes = QtWidgets.QPlainTextEdit()
         self.notes.setMaximumHeight(70)
@@ -179,10 +178,8 @@ class ReportPage(QtWidgets.QWidget):
         self._loading = False
 
     def _lock_date(self):
-        auto = bool(self.state.project.flight_date())
-        self.date.setEnabled(not auto)
-        self.date.setToolTip("Read from the photos: the day the drone took them." if auto else
-                             "The photos carry no date: set the day the site was flown.")
+        self.date.setToolTip("The day the site was flown (it starts as the day the photos were taken). "
+                             "Click to pick another day.")
 
     def _store(self):
         if self._loading:
