@@ -519,11 +519,14 @@ class BatchPage(QtWidgets.QWidget):
         arrows = QtWidgets.QVBoxLayout()
         arrows.setSpacing(2)
         k = waiting.index(j) if j in waiting else -1
-        for arrow, d, ok in ((QtCore.Qt.UpArrow, -1, k > 0), (QtCore.Qt.DownArrow, 1, 0 <= k < len(waiting) - 1)):
+        for arrow, d, ok in (("▲", -1, k > 0), ("▼", 1, 0 <= k < len(waiting) - 1)):
             b = QtWidgets.QToolButton()
-            b.setArrowType(arrow)
+            b.setText(arrow)
             b.setAutoRaise(True)
-            b.setFixedSize(24, 20)
+            b.setStyleSheet(f"QToolButton {{ padding:0; min-width:24px; max-width:24px; min-height:20px; "
+                            f"font-size:11px; color:{T['ink']}; border-radius:6px; }}"
+                            f"QToolButton:hover {{ background:{T['surface']}; }}"
+                            f"QToolButton:disabled {{ color:{T['border2']}; }}")
             b.setEnabled(ok)
             b.setToolTip("Earlier on this device" if d < 0 else "Later on this device")
             b.clicked.connect(lambda _=False, jid=j.id, d_=d: self.move_on_device(jid, d_))
