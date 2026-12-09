@@ -132,9 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_menus(self):
         mb = self.menuBar()
         m = mb.addMenu("&File")
-        m.addAction("New &survey…", lambda: (self.show_page("projects"), self.pages["projects"].new_survey()),
-                    QtGui.QKeySequence("Ctrl+Shift+N"))
-        m.addAction("&New project", self.new_project, QtGui.QKeySequence.New)
+        m.addAction("&New survey (add photos)", self.new_project, QtGui.QKeySequence.New)
         m.addAction("&Open project…", self.open_project, QtGui.QKeySequence.Open)
         m.addAction("&Projects", lambda: self.show_page("projects"), QtGui.QKeySequence("Ctrl+P"))
         m.addAction("Open point &cloud…", self.open_point_cloud)

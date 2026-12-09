@@ -87,36 +87,30 @@ The program used to be called Cairn. After updating:
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows
 a card for each of its **sites**. Click a site and you see its three **sections** (Stockpiles, Site Maps,
 Other Projects), each with a card for every survey **date** under it. Click a date to see that survey.
-Every level has rounded cards, and the links above the title (*All customers › Granite Co › North Yard*)
-take you back up. Right-click any card for its actions.
+**← Back** (or Alt+Left) goes up one level: from a survey to its site, from a site to the customer's sites.
 
-* **＋ New customer** (under the customer list) and **＋ Add a site** (on a customer's page) make their folders at
-  once, so they're listed before they have any surveys. A new site gets its three section folders.
-* **Delete…** (right-click a customer, site, section or survey) sends its folder, with its photos, point
-  clouds and reports, to the **Recycle Bin** after asking. Only folders inside your library folders can
-  be deleted, and not the survey that's open now.
+* **New surveys are only started on the Photos & processing page** (File ▸ New survey, Ctrl+N): add the
+  flight's photos, then pick the customer, site, section and date in step 2 (dropdowns and a calendar).
+* **＋ New customer** (under the customer list) and **＋ Add a site** (on a customer's page) make their
+  folders at once.
+* **Delete** (buttons on a customer's, site's or survey's page, or right-click a card) **deletes it from this
+  computer for good**: photos, point clouds and reports. It can't be undone, so a code is shown and must be
+  typed before *Delete* can be pressed. Only folders inside your projects folder can be deleted, and not the
+  survey that's open now.
 
-New surveys are filed like this, and the folder and **file name are made for you** from the site, section
-and flight date:
+**📁 Projects folder…** chooses where everything is saved. Inside it, folders follow the same order:
 
 ```
-<library>\<Customer>\<Site>\<Section>\<YYYY-MM-DD>\
-    <Site> <YYYY-MM-DD>.tpm      the project (Site Maps / Other Projects: <Site> <Section> <date>.tpm)
+<Projects folder>\<Customer>\<Site>\<Section>\<YYYY-MM-DD>\
+    <Customer>_<Site>_<Section>_<YYYY-MM-DD>.tpm   the project
     Images\                      the flight's photos (when copied in)
     processing\                  OpenDroneMap's working folder and results
     Results\                     a point cloud / DSM / orthomosaic processed before
     Report\                      reports for the customer
 ```
 
-Surveys filed before sections existed (`<Customer>\<Site>\<date>`) are listed under **Stockpiles**.
-**Adding photos:** when photos are added to a survey that isn't filed yet, a window asks where they
-belong: pick the **customer**, **site** and **section** from dropdowns (*＋ New…* adds one) and the
-**flight date** on a calendar. The date starts as the day the photos were taken. The same choices stay on
-the Photos & processing page (step 2) to change later. The survey is then named from its site and date. Saving a survey
-that has a customer and a site files it in the library without asking where.
-
-The default library is `Documents\TPM Processing Surveys`; *Library folders…* adds others (e.g. a shared
-drive).
+Surveys filed before sections existed (`<Customer>\<Site>\<date>`) are listed under **Stockpiles**. Saving a
+survey that has its customer and site picked files it there without asking.
 
 **New survey…** asks for the customer, site, section and date, and what you have:
 

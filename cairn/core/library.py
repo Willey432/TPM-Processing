@@ -4,7 +4,7 @@ New surveys are filed like this (projects saved anywhere else under a library
 folder are found too, whatever their folders are called):
 
     <library>/<Customer>/<Site>/<Section>/<YYYY-MM-DD>/
-        <Site> <YYYY-MM-DD>.tpm       the project (.cairn: made under the earlier name)
+        <Customer>_<Site>_<Section>_<YYYY-MM-DD>.tpm   the project (.cairn: made under the earlier name)
 
 Sections: Stockpiles, Site Maps, Other Projects. Surveys filed before sections
 existed (<Customer>/<Site>/<date>) count as Stockpiles. A customer or site can
@@ -551,10 +551,10 @@ def add_site(root: str, customer: str, site: str) -> str:
     return d
 
 
-def survey_name(site: str, day: str, section: str = DEFAULT_SECTION) -> str:
-    """The automatic name of a survey (and of its project file)."""
+def survey_name(customer: str, site: str, day: str, section: str = DEFAULT_SECTION) -> str:
+    """The automatic name of a survey and its project file: Customer_Site_Section_date."""
     sec = section_of(section) or DEFAULT_SECTION
-    return f"{site} {day}" if sec == DEFAULT_SECTION else f"{site} {sec} {day}"
+    return "_".join(folder_name(x, "") for x in (customer, site, sec, day) if folder_name(x, ""))
 
 
 def survey_dir(root: str, customer: str, site: str, day: str, section: str = DEFAULT_SECTION) -> str:
@@ -571,7 +571,7 @@ def survey_dir(root: str, customer: str, site: str, day: str, section: str = DEF
 def survey_path(root: str, customer: str, site: str, day: str, section: str = DEFAULT_SECTION) -> str:
     """Where a new survey's project file goes: <library>/<Customer>/<Site>/<Section>/<date>/<name>.tpm"""
     folder = survey_dir(root, customer, site, day, section)
-    return os.path.join(folder, folder_name(survey_name(site, day, section), "Survey") + PROJECT_EXT)
+    return os.path.join(folder, folder_name(survey_name(customer, site, day, section), "Survey") + PROJECT_EXT)
 
 
 def create_survey(root: str, customer: str, site: str, day: str, previous_path: str = "",
@@ -583,7 +583,7 @@ def create_survey(root: str, customer: str, site: str, day: str, previous_path: 
     add_site(root, customer, site)
     path = survey_path(root, customer, site, day, section)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    p = Project(name=survey_name(site, day, section), units=units)
+    p = Project(name=survey_name(customer, site, day, section), units=units)
     p.path = path
     if previous_path and os.path.exists(previous_path):
         prev = Project.load(previous_path)
@@ -609,8 +609,8 @@ def inside(path: str, roots) -> bool:
 
 
 def delete_folder(path: str, roots, trash=None) -> None:
-    """Delete a customer's, site's, section's or survey's folder (to the recycle bin when
-    ``trash(path) -> bool`` manages it). Only inside a library folder."""
+    """Delete a customer's, site's, section's or survey's folder from the disk (for good, unless
+    ``trash(path) -> bool`` moves it to the recycle bin). Only inside a library folder."""
     if not inside(path, roots):
         raise ValueError("Only folders inside a library folder can be deleted here.")
     if not os.path.isdir(path):

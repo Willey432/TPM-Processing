@@ -25,7 +25,8 @@ def test_layout_grouping_and_previous(tmp_path):
     _survey(root, "Granite Co", "South Yard", "2026-11-02")
     _survey(root, "Bluestone LLC", "Main", "2026-11-15")
     # standard folders
-    assert a2 == os.path.join(root, "Granite Co", "North Pit", "Stockpiles", "2026-10-30", "North Pit 2026-10-30.tpm")
+    assert a2 == os.path.join(root, "Granite Co", "North Pit", "Stockpiles", "2026-10-30",
+                               "Granite Co_North Pit_Stockpiles_2026-10-30.tpm")
     # the new survey inherits the site's materials, colours and report details, and links back
     p2 = Project.load(a2)
     assert p2.previous_survey == os.path.abspath(a1) and p2.report.company == "Acme Aerial"
@@ -114,7 +115,8 @@ def test_files_and_folders_from_before_the_rename(tmp_path, monkeypatch):
     lib = L.Library([root], index_path=str(tmp_path / "idx.json"))
     lib.scan()
     yard = lib.groups()[0].sites[0]
-    assert [os.path.basename(s.path) for s in yard.surveys] == ["Yard 2026-11-29.tpm", "Yard 2026-10-30.cairn"]
+    assert [os.path.basename(s.path) for s in yard.surveys] == ["Granite Co_Yard_Stockpiles_2026-11-29.tpm",
+                                                                "Granite Co_Yard_Stockpiles_2026-10-30.cairn"]
     assert Project.load(new).previous_survey == os.path.abspath(legacy)
     # a second survey the same day goes in its own folder, whichever kind of project file is there
     assert os.path.dirname(L.survey_dir(root, "Granite Co", "Yard", "2026-10-30")).endswith(os.path.join("Yard", "Stockpiles"))
@@ -195,7 +197,7 @@ def test_sections_new_customers_sites_and_delete(tmp_path):
     a = L.create_survey(root, "Granite Co", "North Pit", "2026-10-30").path
     b = L.create_survey(root, "Granite Co", "North Pit", "2026-11-02", section="Site Maps").path
     assert b == os.path.join(root, "Granite Co", "North Pit", "Site Maps", "2026-11-02",
-                             "North Pit Site Maps 2026-11-02.tpm")
+                             "Granite Co_North Pit_Site Maps_2026-11-02.tpm")
     L.add_customer(root, "Bluestone LLC")
     L.add_site(root, "Bluestone LLC", "Main Yard")
     assert all(os.path.isdir(os.path.join(root, "Bluestone LLC", "Main Yard", s)) for s in L.SECTIONS)

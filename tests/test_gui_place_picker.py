@@ -1,4 +1,4 @@
-"""Where photos belong: customer, site and section from dropdowns, the date from a calendar."""
+"""Where photos belong (step 2 of Photos & processing): customer, site and section from dropdowns, the date from a calendar."""
 import os
 
 import pytest
@@ -20,9 +20,8 @@ def test_place_dialog_and_calendar_button(tmp_path, monkeypatch):
     lib = L.Library([root], index_path=str(tmp_path / "idx.json"))
     lib.scan()
 
-    d = PP.PhotosPlaceDialog(lib, 120, photo_day="2026-12-03")
-    assert not d.ok.isEnabled()                        # nothing chosen yet
-    f = d.form
+    f = PP.PlaceForm(lib, day="2026-12-03")
+    assert not f.complete()                            # nothing chosen yet
     i = f.customer.findData("Granite Co")
     f.customer.setCurrentIndex(i)
     f._customer_picked(i)
@@ -30,8 +29,8 @@ def test_place_dialog_and_calendar_button(tmp_path, monkeypatch):
     f.site.setCurrentIndex(2)
     f._site_picked(2)
     f.section.setCurrentText("Site Maps")
-    assert d.ok.isEnabled()
-    assert d.values() == {"customer": "Granite Co", "site": "South Pit", "section": "Site Maps",
+    assert f.complete()
+    assert f.values() == {"customer": "Granite Co", "site": "South Pit", "section": "Site Maps",
                           "date": "2026-12-03"}              # the day the photos were taken
     # a new site is named, not picked
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("East Bench", True))
@@ -43,5 +42,5 @@ def test_place_dialog_and_calendar_button(tmp_path, monkeypatch):
     seen = []
     f.day.dateChanged.connect(seen.append)
     f.day.setDate(QtCore.QDate(2026, 11, 30))
-    assert d.values()["date"] == "2026-11-30" and seen and "November 2026" in f.day.text()
-    d.close()
+    assert f.values()["date"] == "2026-11-30" and seen and "November 2026" in f.day.text()
+    f.close()

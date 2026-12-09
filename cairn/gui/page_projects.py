@@ -19,17 +19,60 @@ from ..core.project import ink_on
 from .common import T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
 
 ROLE = QtCore.Qt.UserRole
-
-
-def _to_trash(path: str) -> bool:
-    """Move a folder to the Recycle Bin (False when the system has none)."""
-    try:
-        res = QtCore.QFile.moveToTrash(path)
-    except Exception:  # noqa: BLE001
-        return False
-    ok = res[0] if isinstance(res, tuple) else res
-    return bool(ok) and not os.path.exists(path)
 KIND_ICON = {"photos": "📷", "cloud": "☁", "dsm": "⛰", "ortho": "🗺", "report": "📄"}
+
+
+class ConfirmDeleteDialog(QtWidgets.QDialog):
+    """Deleting can't be undone: the user types the code shown before Delete can be pressed."""
+
+    def __init__(self, what, name, n_surveys, folders, parent=None, code=None):
+        super().__init__(parent)
+        import random
+        self.code = code or f"{random.randint(0, 9999):04d}"
+        self.setWindowTitle(f"Delete {what}")
+        self.setMinimumWidth(500)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setSpacing(10)
+        t = QtWidgets.QLabel(f"Delete {what} '{name}'?")
+        t.setObjectName("emptytitle")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        what_in = (f"{n_surveys} survey{'s' * (n_surveys != 1)} with their photos, point clouds and reports"
+                   if n_surveys else "its folder")
+        warn = QtWidgets.QLabel(f"<b style='color:{T['warn_text']}'>This can't be undone.</b> {what_in} will be "
+                                "deleted from this computer for good (not to the Recycle Bin).")
+        warn.setWordWrap(True)
+        lay.addWidget(warn)
+        paths = muted("<br>".join(folders))
+        paths.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        lay.addWidget(paths)
+        lay.addWidget(QtWidgets.QLabel(f"To confirm, type this code:  <b style='font-size:18px; "
+                                       f"letter-spacing:4px'>{self.code}</b>"))
+        self.entry = QtWidgets.QLineEdit()
+        self.entry.setPlaceholderText("Type the code here")
+        self.entry.setMaxLength(len(self.code))
+        self.entry.textChanged.connect(self._check)
+        lay.addWidget(self.entry)
+        bb = QtWidgets.QHBoxLayout()
+        bb.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.setDefault(True)
+        cancel.clicked.connect(self.reject)
+        bb.addWidget(cancel)
+        self.delete = QtWidgets.QPushButton(f"Delete {what} for good")
+        self.delete.setStyleSheet(f"QPushButton {{ background:#DC2626; color:white; border-radius:8px; padding:6px 14px; }}"
+                                  f"QPushButton:disabled {{ background:{T['surface2']}; color:{T['disabled']}; }}")
+        self.delete.setEnabled(False)
+        self.delete.clicked.connect(self.accept)
+        bb.addWidget(self.delete)
+        lay.addLayout(bb)
+
+    def _check(self, text):
+        self.delete.setEnabled(text.strip() == self.code)
+
+    def accept(self):
+        if self.entry.text().strip() == self.code:
+            super().accept()
 
 
 def as_list(v) -> list:
@@ -547,19 +590,17 @@ class ProjectsPage(QtWidgets.QWidget):
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self._fill_tree)
         top.addWidget(self.search)
-        b = QtWidgets.QPushButton("Library folders…")
-        b.clicked.connect(self.edit_roots)
+        b = QtWidgets.QPushButton("📁  Projects folder…")
+        b.setToolTip("Choose where surveys are saved: Projects folder › Customer › Site › Section › date")
+        b.clicked.connect(self.choose_projects_folder)
         top.addWidget(b)
         b = QtWidgets.QPushButton("Refresh")
         b.setToolTip("Look for new or changed surveys (F5)")
         b.clicked.connect(lambda: self.scan(force=True))
         top.addWidget(b)
-        self.btn_new = QtWidgets.QPushButton("New survey…")
-        self.btn_new.setObjectName("primary")
-        self.btn_new.clicked.connect(lambda: self.new_survey())
-        top.addWidget(self.btn_new)
         lay.addLayout(top)
         lay.addSpacing(6)
+        QtGui.QShortcut(QtGui.QKeySequence("Alt+Left"), self, activated=self.go_back)
         sc = QtGui.QShortcut(QtGui.QKeySequence("F5"), self)
         sc.activated.connect(lambda: self.scan(force=True))
 
@@ -669,6 +710,35 @@ class ProjectsPage(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             return
         self._fill_tree()
+
+    def choose_projects_folder(self):
+        """Where surveys are saved: <folder>/<Customer>/<Site>/<Section>/<date>/."""
+        roots = library_roots()
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Projects folder", roots[0] if roots else "")
+        if not d:
+            return
+        d = os.path.normpath(d)
+        set_library_roots([d] + [r for r in roots if not _same(r, d)])
+        self.scan(force=True)
+        self.state.status.emit(f"New surveys are saved in {d}")
+
+    def go_back(self):
+        """One level up: survey -> its site, site -> its customer's sites, customer -> all customers."""
+        key = self._selected_key
+        if not key:
+            return
+        if key[0] == "survey":
+            info = self._info(key[1])
+            if info is not None:
+                self._select_site(info.customer_label, info.site_label)
+                return
+        if key[0] == "section":
+            self._select_site(key[1], key[2])
+            return
+        if key[0] == "site":
+            self._select_key(("customer", self._customer_name(key[1])))
+            return
+        self._crumb("lib:")
 
     def edit_roots(self):
         d = LibraryFoldersDialog(library_roots(), self)
@@ -887,7 +957,6 @@ class ProjectsPage(QtWidgets.QWidget):
         if not key:
             m = QtWidgets.QMenu(self)
             m.addAction("New customer…", self.add_customer)
-            m.addAction("New survey…", self.new_survey)
             m.exec(gpos)
             return
         m = QtWidgets.QMenu(self)
@@ -895,8 +964,6 @@ class ProjectsPage(QtWidgets.QWidget):
             cust, site, sec = key[1], key[2], key[3]
             g = self._site(cust, site)
             last = g.in_section(sec)[0] if g and g.in_section(sec) else None
-            m.addAction(f"New survey in {sec}…", lambda: self.new_survey(cust, site, last.path if last else "",
-                                                                       section=sec))
             m.addAction("Open folder", lambda: self._open_section_folder(cust, site, sec))
             m.addSeparator()
             m.addAction(f"Delete {sec}…", lambda: self.delete_item(key))
@@ -906,25 +973,17 @@ class ProjectsPage(QtWidgets.QWidget):
             m.addAction("Open in 3D", lambda: self.open_survey(key[1], "piles", view3d=True))
             m.addAction("Open folder", lambda: open_path(os.path.dirname(key[1])))
             m.addSeparator()
-            if info is not None:
-                m.addAction("Start next month's survey…",
-                            lambda: self.new_survey(info.customer, info.site_label, info.path,
-                                                    section=info.section_label))
-            m.addSeparator()
             m.addAction("Delete survey…", lambda: self.delete_item(key))
         elif key[0] == "site":
             g = self._site(key[1], key[2])
             if g is not None:
                 if g.latest is not None:
                     m.addAction("Open latest survey", lambda: self.open_survey(g.latest.path))
-                m.addAction("New survey…", lambda: self.new_survey(g.customer, g.site,
-                                                                   g.latest.path if g.latest else ""))
                 m.addAction("Open site folder", lambda: open_path(self._site_folder(g)))
                 m.addSeparator()
                 m.addAction("Delete site…", lambda: self.delete_item(key))
         elif key[0] == "customer":
             m.addAction("Add a site…", lambda: self.add_site(key[1]))
-            m.addAction("New survey for this customer…", lambda: self.new_survey(key[1]))
             m.addSeparator()
             m.addAction("Delete customer…", lambda: self.delete_item(key))
         elif key[0] == "file":
@@ -1093,12 +1152,9 @@ class ProjectsPage(QtWidgets.QWidget):
         lst = g.in_section(section)
         self._crumbs(g.customer, g.site)
         self._title(section, f"{len(lst)} survey{'s' * (len(lst) != 1)}" if lst else "No surveys yet")
-        self._buttons((f"New survey in {section}…",
-                       lambda: self.new_survey(g.customer, g.site, lst[0].path if lst else "", section=section), True),
-                      ("Open folder", lambda: self._open_section_folder(g.customer, g.site, section), False))
+        self._buttons(("Open folder", lambda: self._open_section_folder(g.customer, g.site, section), False))
         if not lst:
-            self.dl.addWidget(muted(f"Nothing in {section} yet. New survey… adds one: its folder and file name "
-                                    "are made for you from the site, the section and the flight date."))
+            self.dl.addWidget(muted(f"Nothing in {section} yet. Surveys are added on the Photos & processing page."))
         box = QtWidgets.QGroupBox("Surveys")
         sl = QtWidgets.QVBoxLayout(box)
         for s in lst:
@@ -1196,7 +1252,7 @@ class ProjectsPage(QtWidgets.QWidget):
         return sorted(f for f in folders if f), surveys
 
     def delete_item(self, key):
-        """Delete a customer, site, section or survey: its folder goes to the recycle bin."""
+        """Delete a customer, site, section or survey from this computer, after a typed code."""
         what = {"customer": "customer", "site": "site", "section": "section", "survey": "survey"}[key[0]]
         folders, surveys = self._folders_of(key)
         roots = self._roots()
@@ -1222,23 +1278,14 @@ class ProjectsPage(QtWidgets.QWidget):
         else:
             name = f"{surveys[0].site_label} › {month_label(surveys[0].date)}" if surveys else ""
         n = len(surveys)
-        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, f"Delete {what}",
-                                    f"Delete {what} '{name}'?", parent=self)
-        txt = (f"{n} survey{'s' * (n != 1)} and everything in {'its folder' if len(folders) == 1 else 'its folders'}"
-               f" (photos, point clouds, reports) will go to the Recycle Bin:\n\n" if n else
-               "This folder will go to the Recycle Bin:\n\n") + "\n".join(folders)
-        box.setInformativeText(txt)
-        yes = box.addButton(f"Delete {what}", QtWidgets.QMessageBox.DestructiveRole)
-        box.addButton("Cancel", QtWidgets.QMessageBox.RejectRole)
-        box.setDefaultButton(box.buttons()[-1])
-        box.exec()
-        if box.clickedButton() is not yes:
+        d = ConfirmDeleteDialog(what, name, n, folders, self)
+        if d.exec() != QtWidgets.QDialog.Accepted:
             return
 
         errors = []
         for f in folders:
             try:
-                L.delete_folder(f, roots, trash=_to_trash)
+                L.delete_folder(f, roots)                 # from the disk, for good
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{f}: {exc}")
             self.lib.forget_under(f)
@@ -1251,7 +1298,7 @@ class ProjectsPage(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, f"Delete {what}", "Some files could not be deleted:\n\n"
                                           + "\n".join(errors))
         else:
-            self.state.status.emit(f"Deleted {what} '{name}' (it is in the Recycle Bin)")
+            self.state.status.emit(f"Deleted {what} '{name}' from this computer")
         self.scan(force=True)
 
     def _crumbs(self, customer="", site="", section=""):
@@ -1270,7 +1317,18 @@ class ProjectsPage(QtWidgets.QWidget):
         lab = QtWidgets.QLabel(f"  <span style='color:{T['ink2']}'>›</span>  ".join(parts))
         lab.setTextFormat(QtCore.Qt.RichText)
         lab.linkActivated.connect(self._crumb)
-        self.dl.addWidget(lab)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(10)
+        back = QtWidgets.QPushButton("←  Back")
+        back.setObjectName("backbtn")
+        back.setToolTip("Back one level (Alt+Left)")
+        back.setCursor(QtCore.Qt.PointingHandCursor)
+        back.clicked.connect(self.go_back)
+        self.back_btn = back
+        row.addWidget(back)
+        row.addWidget(lab)
+        row.addStretch(1)
+        self.dl.addLayout(row)
 
     def _crumb(self, link):
         from urllib.parse import unquote
@@ -1330,11 +1388,10 @@ class ProjectsPage(QtWidgets.QWidget):
         roots = self.lib.roots or library_roots()
         self._title("No surveys yet")
         self.dl.addWidget(muted(
-            "Start with <b>New survey…</b>: pick the customer and the site, then add the flight's photos (or a "
-            "point cloud you processed before). Each survey is filed as <b>Customer \\ Site \\ date</b> in your "
-            "library folder:<br><br>" + "<br>".join(roots) + "<br><br>Already have surveys in other folders? "
-            "Add those folders with <b>Library folders…</b> and they appear here, grouped by the customer and site "
-            "in each survey's report details."))
+            "Start on the <b>Photos & processing</b> page: add the flight's photos and pick the customer, site, "
+            "section and date. Each survey is saved in your projects folder as <b>Customer › Site › Section › "
+            "date</b>:<br><br>" + "<br>".join(roots[:1]) + "<br><br>Choose another folder with <b>Projects "
+            "folder…</b>."))
         self.dl.addStretch(1)
 
     def _show_overview(self):
@@ -1375,7 +1432,7 @@ class ProjectsPage(QtWidgets.QWidget):
         self._crumbs()
         self._title(c.name, f"{len(c.sites)} site{'s' * (len(c.sites) != 1)} · {c.n_surveys} surveys")
         self._buttons(("＋  Add a site", lambda: self.add_site(c.name), True),
-                      ("New survey…", lambda: self.new_survey(c.name), False))
+                      ("Delete customer…", lambda: self.delete_item(("customer", c.name)), False))
         tiles = []
         for g in c.sites:
             lines = []
@@ -1416,7 +1473,8 @@ class ProjectsPage(QtWidgets.QWidget):
         self._title(g.site, (f"{len(g.surveys)} survey{'s' * (len(g.surveys) != 1)} · latest {last.date}")
                     if last else "No surveys yet")
         piles = g.in_section(L.DEFAULT_SECTION)
-        btns = [("Open site folder", lambda: open_path(self._site_folder(g)), False)]
+        btns = [("Open site folder", lambda: open_path(self._site_folder(g)), False),
+                ("Delete site…", lambda: self.delete_item(("site", g.customer, g.site)), False)]
         if last:
             btns.insert(0, ("Open latest survey", lambda: self.open_survey(last.path), False))
         self._buttons(*btns)
@@ -1448,9 +1506,6 @@ class ProjectsPage(QtWidgets.QWidget):
         head.addWidget(t)
         head.addWidget(muted(f"{len(lst)} survey{'s' * (len(lst) != 1)}" if lst else "none yet"))
         head.addStretch(1)
-        nb = QtWidgets.QPushButton("＋  New survey")
-        nb.clicked.connect(lambda: self.new_survey(g.customer, g.site, lst[0].path if lst else "", section=sec))
-        head.addWidget(nb)
         lay.addLayout(head)
         if lst:
             flow = QtWidgets.QGridLayout()
@@ -1604,9 +1659,7 @@ class ProjectsPage(QtWidgets.QWidget):
         if info.cloud_path and os.path.exists(info.cloud_path) or info.dsm_path and os.path.exists(info.dsm_path):
             btns.append(("Open in 3D", lambda: self.open_survey(info.path, "piles", view3d=True), False))
         btns.append(("Open folder", lambda: open_path(info.folder), False))
-        btns.append(("Start next month's survey…",
-                     lambda: self.new_survey(info.customer, info.site_label, info.path,
-                                             section=info.section_label), False))
+        btns.append(("Delete survey…", lambda: self.delete_item(("survey", info.path)), False))
         self._buttons(*btns)
         self._server_status(info)
         labels = self._cards([("Piles", f"{len(info.piles)}"), (f"Volume ({u.volume})",

@@ -306,28 +306,8 @@ class ProcessPage(QtWidgets.QWidget):
     def _date_changed(self, d):
         self._place_changed()
 
-    def _ask_place(self):
-        """Photos were just added to a survey that isn't filed yet: ask where they belong."""
-        from .place_picker import PhotosPlaceDialog, find_library
-        p = self.state.project
-        if not p.images or (p.report.customer.strip() and p.report.site.strip()):
-            return
-        days = p.flight_days()
-        d = PhotosPlaceDialog(find_library(self), len(p.images), p.report.customer, p.report.site,
-                              p.report.section, p.report.survey_date, days[0] if days else "", self)
-        if d.exec() == QtWidgets.QDialog.Accepted:
-            v = d.values()
-            p.report.customer, p.report.site, p.report.section, p.report.survey_date = (
-                v["customer"], v["site"], v["section"], v["date"])
-            self._auto_name()
-            self.state.mark_dirty()
-            self.state.detailsChanged.emit()
-            self._load_date()
-
     def _images_changed(self):
         self._load_date()
-        if self.isVisible():
-            QtCore.QTimer.singleShot(0, self._ask_place)
         self._auto_name()
         self._update_next_hint()
         self.devices._fill()
@@ -341,7 +321,7 @@ class ProcessPage(QtWidgets.QWidget):
             return
         site = p.report.site.strip()
         day = p.survey_date()
-        name = L.survey_name(site, day, p.report.section) if site else f"Survey {day}"
+        name = L.survey_name(p.report.customer.strip(), site, day, p.report.section) if site else f"Survey {day}"
         if name != p.name:
             p.name = name
             p._auto_name = name
