@@ -84,14 +84,24 @@ The program used to be called Cairn. After updating:
 
 ## Status and reports to send (nothing missed)
 
+* After processing, **Photos & processing** asks what the point cloud is for: **Stockpiles**, **Cut / fill**
+  or **Contour map**, and opens that page. (Unset: Site Maps surveys count as contour maps.)
+* **Contours** page: contour map settings, a preview, then *Save contour map* into the survey's Report
+  folder; contour lines as DXF / GeoJSON; checkpoint accuracy; stockpile boundary exports.
+* **Check & export** lists the finished reports (stockpile, cut / fill, contour map) waiting to go out to
+  customers.
+* **Find piles ▸ In an area**: drag a box over the piles (over the whole site for all of them). In the review,
+  click a pile's outline to add it; piles you don't pick are not added. Cancel stops a search.
+
 * **Status** (first page) puts every survey on a board by what it needs next: *In the queue* (photos not
-  processed yet, waiting, or processing), *Needs stockpiles* (point cloud done), *Needs report* (piles
-  checked), *Ready to send*. Click a survey to open it on the page where that work is done.
-* On **Stockpiles**, press **Stockpiles done** once every pile is checked. Piles the processing server found
+  processed yet, waiting, or processing), *Needs measuring* (point cloud done: stockpiles, cut/fill,
+  contours…), *Needs report* (measured), *Ready to send*. Click a survey to open it on the page where that work is done.
+* On **Stockpiles**, press the blue **Stockpiles done** once every pile is checked (a cut/fill or contour job
+  moves on when its report is exported). Piles the processing server found
   by itself count as not checked until then.
 * **Report ▸ Export** saves the report into the survey's own *Report* folder (no folder to pick). The
   survey's date card on Projects shows its stage and report files (right-click to open them).
-* **Reports to send** lists finished reports, newest first: open one, send it, then **Mark as sent**.
+* **Check & export** lists finished reports, newest first: open one, send it, then **Mark as sent**.
 
 ## Projects: customers, sites and sections
 
@@ -353,7 +363,7 @@ If processing fails on a new graphics card, start the server without the GPU: `p
 with when each survey should be done (adding up everything ahead of it). Use the ▲/▼ arrows to change the
 order on a device, **Move to** to send a survey to another device, or ⋯ for hold, cancel, retry and the log.
 Servers are added under *Devices and servers*. A finished survey goes into Projects under Customer › Site ›
-Section › date, at *Needs stockpiles*. On Photos & processing, each device card shows this survey's time and
+Section › date, at *Needs measuring*. On Photos & processing, each device card shows this survey's time and
 when it would be done, and *Start processing* saves the survey into its folder by itself.
 
 1. On each processing PC, start a processing server once (see above: `processing_server.bat`, or on Linux
@@ -366,7 +376,7 @@ when it would be done, and *Start processing* saves the survey into its folder b
 3. On **Photos & processing**, add a flight's photos, pick the device under *Process on* and press
    *Start processing*. The survey joins that device's queue.
 4. *Start queue* and leave it. Each survey goes: uploading → processing → downloading, then into Projects
-   at **Needs stockpiles** (see the Status page).
+   at **Needs measuring** (see the Status page).
 
 Notes:
 * Closing the program pauses the queue. Sites already on a server keep processing there and are picked up

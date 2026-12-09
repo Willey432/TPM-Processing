@@ -154,7 +154,8 @@ class ReportInfo:
     include_header_block: bool = True
     include_value: bool = False
     include_changes: bool = True     # changes since the previous survey (when there is one)
-    piles_checked: str = ""          # "yes" once someone has gone over the piles, "no" = only auto-found
+    piles_checked: str = ""
+    work: str = ""                   # what the point cloud is for: stockpiles | cutfill | contours          # "yes" once someone has gone over the piles, "no" = only auto-found
 
 
 @dataclass

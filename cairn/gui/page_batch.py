@@ -359,7 +359,7 @@ class BatchPage(QtWidgets.QWidget):
                 continue
             self._learn(j)
             self.state.status.emit(f"{j.site}: processed; the point cloud is ready and the survey is in Projects "
-                                   f"(needs stockpiles)")
+                                   f"(needs measuring)")
             pages = getattr(self.window(), "pages", {}) or {}
             if j.project_path and "projects" in pages:
                 pages["projects"].note_saved(j.project_path)

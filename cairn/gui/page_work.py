@@ -111,8 +111,9 @@ class StatusPage(_WorkBase):
     COLUMNS = [
         ("queue", "In the queue", (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING), "process",
          "Photos waiting to be made into point clouds"),
-        ("piles", "Needs stockpiles", (G.NEEDS_PILES,), "piles", "Point cloud done: measure the piles"),
-        ("report", "Needs report", (G.NEEDS_REPORT,), "report", "Piles measured: make the report"),
+        ("piles", "Needs measuring", (G.NEEDS_PILES,), "piles",
+         "Point cloud done: measure it (stockpiles, cut/fill, contours…)"),
+        ("report", "Needs report", (G.NEEDS_REPORT,), "report", "Measured: make the report"),
         ("ready", "Ready to send", (G.READY,), "report", "Report made: send it to the customer"),
     ]
 
@@ -212,7 +213,7 @@ class StatusPage(_WorkBase):
                 bl.addWidget(muted("Nothing here."))
             bl.addStretch(1)
         c = {k: len(v) for k, v in groups.items()}
-        self.summary.setText(f"{c['queue']} in the queue · {c['piles']} need stockpiles · {c['report']} need a "
+        self.summary.setText(f"{c['queue']} in the queue · {c['piles']} need measuring · {c['report']} need a "
                              f"report · {c['ready']} to send")
 
     def _card(self, st, s, j, page):
@@ -227,7 +228,8 @@ class StatusPage(_WorkBase):
         t.setStyleSheet("font-weight:600; background:transparent")
         t.setWordWrap(True)
         lay.addWidget(t)
-        sub = f"{s.section_label} · {s.date or 'no date'}"
+        w_ = G.work_of(s)
+        sub = f"{G.WORKS.get(w_, s.section_label)} · {s.date or 'no date'}"
         if st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING):
             sub += f" · {s.n_images:,} photos"
         elif s.piles:
@@ -245,25 +247,50 @@ class StatusPage(_WorkBase):
         b.setStyleSheet(f"QPushButton#workcard {{ text-align:left; background:{T['surface2']}; "
                         f"border:1px solid {T['border']}; border-radius:10px; padding:0; }}"
                         f"QPushButton#workcard:hover {{ border-color:{T['accent']}; }}")
-        target = "process" if st in (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING) else page
-        if st == G.READY:
-            b.clicked.connect(lambda: self._pages().get("reports") and self.window().show_page("reports"))
-        else:
-            b.clicked.connect(lambda _=False, p=s.path, pg=target: self.open(p, pg))
+        if st in (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING):
+            b.clicked.connect(lambda _=False, p=s.path: self.open(p, "process"))
+        elif st == G.READY:
+            b.clicked.connect(lambda: self.window().show_page("reports"))
+        elif st == G.NEEDS_PILES:
+            b.clicked.connect(lambda _=False, s_=s, w=b: self._measure(s_, w))
+        elif st == G.NEEDS_REPORT:
+            b.clicked.connect(lambda _=False, p=s.path, w_=w_: self.open(p, "report" if w_ in ("", "stockpiles")
+                                                                     else G.WORK_PAGE[w_]))
         return b
+
+    def _measure(self, s, w):
+        """Open a processed survey on the page for its work, asking what the work is if not chosen yet."""
+        work = s.work if s.work in G.WORKS else ""
+        if not work:
+            m = QtWidgets.QMenu(self)
+            m.addSection("What is this point cloud for?")
+            acts = {m.addAction(label): key for key, label in G.WORKS.items()}
+            a = m.exec(w.mapToGlobal(w.rect().bottomLeft()))
+            if a is None:
+                return
+            work = acts[a]
+        self.open(s.path, G.WORK_PAGE[work])
+        p = self.state.project
+        if os.path.normcase(os.path.abspath(p.path or "")) == os.path.normcase(os.path.abspath(s.path)) \
+                and p.report.work != work:
+            p.report.work = work
+            self.state.mark_dirty()
+            win = self.window()
+            if hasattr(win, "save_project"):
+                win.save_project()
 
 
 class ReportsPage(_WorkBase):
     """Recently finished reports, newest first, to send out to customers."""
 
-    COLS = ["", "Customer", "Site", "Section", "Survey date", "Report made", "Files", "Sent"]
+    COLS = ["", "Customer", "Site", "Work", "Survey date", "Report made", "Files", "Sent"]
 
     def __init__(self, state, parent=None):
         super().__init__(state, parent)
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(18, 14, 18, 12)
         top = QtWidgets.QHBoxLayout()
-        top.addWidget(h1("Reports"))
+        top.addWidget(h1("Check & export"))
         top.addSpacing(12)
         self.summary = muted("")
         top.addWidget(self.summary, 1)
@@ -273,8 +300,9 @@ class ReportsPage(_WorkBase):
         self.show_sent.toggled.connect(self.refresh)
         top.addWidget(self.show_sent)
         root.addLayout(top)
-        root.addWidget(muted("Reports made on the Report page are kept with their survey. Open one, send it to the "
-                             "customer, then tick it off as sent."))
+        root.addWidget(muted("Finished reports waiting to go out to customers: stockpile reports, cut / fill "
+                             "reports and contour maps, newest first. Open one to check it, send it to the customer, "
+                             "then mark it as sent."))
         self.table = QtWidgets.QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
@@ -327,7 +355,7 @@ class ReportsPage(_WorkBase):
         for r, (t, st, s, files) in enumerate(rows):
             made = datetime.fromtimestamp(t) if t else None
             kinds = sorted({os.path.splitext(f)[1][1:].upper() for f in files})
-            vals = ["", s.customer, s.site, s.section_label, s.date,
+            vals = ["", s.customer, s.site, G.WORKS.get(G.work_of(s), s.section_label), s.date,
                     f"{made:%a %d %b %H:%M}" if made else "", ", ".join(kinds),
                     "Sent" if st == G.SENT else "Not yet"]
             for c, v in enumerate(vals):

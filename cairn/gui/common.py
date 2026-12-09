@@ -490,6 +490,9 @@ def nav_icon(kind: str, color: str, size: int = 40) -> QtGui.QIcon:
         p.drawRoundedRect(QtCore.QRectF(9, 5, 22, 30), 3, 3)
         for y in (13, 19, 25):
             p.drawLine(P(14, y), P(26, y))
+    elif kind == "contours":            # nested contour rings
+        p.drawEllipse(QtCore.QRectF(5, 8, 30, 24)); p.drawEllipse(QtCore.QRectF(11, 13, 18, 14))
+        p.drawEllipse(QtCore.QRectF(17, 18, 6, 4))
     elif kind == "qa":
         p.drawEllipse(QtCore.QRectF(6, 6, 28, 28)); p.drawPolyline([P(13, 20), P(18, 25), P(27, 15)])
     elif kind == "customer":            # a building
@@ -572,6 +575,10 @@ class AppState(QtCore.QObject):
         self.edited.emit()
 
 
+class TaskCancelled(Exception):
+    """Raised inside a job when the user cancels it."""
+
+
 class Worker(QtCore.QThread):
     """Run ``fn(progress)`` in a thread. progress(percent:int, text:str='')."""
     progress = QtCore.Signal(int, str)
@@ -596,40 +603,68 @@ class Worker(QtCore.QThread):
 
     def run(self):
         try:
-            res = self.fn(lambda p, t="": self.progress.emit(int(p), str(t)))
+            def report(p, t=""):
+                if self._cancel:                  # stopped by the user: end the job at its next step
+                    raise TaskCancelled()
+                self.progress.emit(int(p), str(t))
+            res = self.fn(report)
             self.done.emit(res)
+        except TaskCancelled:
+            self.failed.emit("Cancelled")
         except Exception as exc:  # noqa: BLE001
+            if self._cancel:
+                self.failed.emit("Cancelled")
+                return
             traceback.print_exc()
             self.failed.emit(f"{exc}")
 
 
 def run_task(parent, fn, on_done=None, title="Working...", text="", modal=True):
-    """Run fn in a worker with a progress dialog. Returns the worker."""
+    """Run fn in a worker with a progress dialog. Returns the worker. Cancel (or closing the dialog)
+    stops the job at its next progress step and drops its result."""
     dlg = None
+    w = Worker(fn, parent)
     if modal:
-        dlg = QtWidgets.QProgressDialog(text or title, None, 0, 100, parent)
+        dlg = QtWidgets.QProgressDialog(text or title, "Cancel", 0, 100, parent)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(QtCore.Qt.WindowModal)
         dlg.setMinimumDuration(300)
         dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
         dlg.setValue(0)
-    w = Worker(fn, parent)
+
+        def cancelled():
+            if not dlg.isVisible() or w.isFinished() or getattr(w, "_returned", False):
+                return                                  # (Qt also emits this when the dialog resets/closes)
+            w.cancel()
+            dlg.hide()
+            st = getattr(parent, "state", None)
+            if st is not None and hasattr(st, "status"):
+                st.status.emit(f"{title}: cancelled")
+
+        dlg.canceled.connect(cancelled)
 
     def prog(p, t):
-        if dlg:
+        if dlg and not w.cancelled:
             dlg.setValue(max(0, min(100, p)))
             if t:
                 dlg.setLabelText(t)
 
     def ok(res):
+        w._returned = True
         if dlg:
             dlg.close()
+        if w.cancelled:
+            return
         if on_done:
             on_done(res)
 
     def bad(msg):
+        w._returned = True
         if dlg:
             dlg.close()
+        if w.cancelled or msg == "Cancelled":
+            return
         QtWidgets.QMessageBox.warning(parent, title, msg)
 
     w.progress.connect(prog)

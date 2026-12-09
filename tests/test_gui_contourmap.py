@@ -30,8 +30,8 @@ def test_contour_map_button(tmp_path, monkeypatch):
         dlg.interval.setValue(2.0)
         return QtWidgets.QDialog.Accepted
     monkeypatch.setattr(page_qa.ContourMapDialog, "exec", run)
-    out = str(tmp_path / "pit_contours.pdf")
-    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", lambda *a, **k: (out, ""))
+    from cairn.core.reports import base_filename
+    out = os.path.join(str(tmp_path), "Report", f"{base_filename(p)}_contours.pdf")    # kept with the survey
     opened = []
     monkeypatch.setattr(page_qa, "open_path", opened.append)
     warned = []

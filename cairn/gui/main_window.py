@@ -23,8 +23,8 @@ from .page_timeline import TimelinePage
 
 # side bar: (key, label, icon); a header line goes before the keys in SECTIONS
 PAGES = [("status", "Status"), ("projects", "Projects"), ("process", "Photos & processing"), ("piles", "Stockpiles"),
-         ("cutfill", "Cut / fill"), ("report", "Report"), ("qa", "Check & export"),
-         ("timeline", "Month to month"), ("batch", "Processing queue"), ("reports", "Reports to send")]
+         ("cutfill", "Cut / fill"), ("contours", "Contours"), ("report", "Report"), ("reports", "Check & export"),
+         ("timeline", "Month to month"), ("batch", "Processing queue")]
 SECTIONS = {"process": "SURVEY", "timeline": "OVER TIME", "batch": "WORK"}
 
 
@@ -102,7 +102,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                      batch=lambda: getattr(self, "pages", {}).get("batch")),
             "process": ProcessPage(s),
             "piles": PilesPage(s, library=lambda: self.pages["projects"].lib),
-            "cutfill": CutFillPage(s), "report": ReportPage(s), "qa": QAPage(s),
+            "cutfill": CutFillPage(s), "report": ReportPage(s), "contours": QAPage(s),
             "timeline": TimelinePage(s, library=lambda: self.pages["projects"].lib, open_survey=self.open_survey),
             "batch": BatchPage(s, self.open_from_batch),
             "status": StatusPage(s), "reports": ReportsPage(s),

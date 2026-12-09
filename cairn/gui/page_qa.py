@@ -1,13 +1,14 @@
-"""QA & export page: checkpoint accuracy, contours, CAD/GIS exports."""
+"""Contours page: a contour map of the site (previewed, saved with the survey's reports), contour lines
+for CAD/GIS, plus checkpoint accuracy and pile-boundary exports."""
 from __future__ import annotations
 
 import os
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import accuracy, exports
 from ..core.surface import crs_label
-from .common import ValueCombo, h1, hint, muted, nitem, open_path, run_task, settings, titem
+from .common import T, ValueCombo, h1, hint, muted, nitem, open_path, run_task, settings, titem
 
 CONTOUR_STEPS = (0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50)
 
@@ -92,65 +93,102 @@ class ContourMapDialog(QtWidgets.QDialog):
 
 
 class QAPage(QtWidgets.QWidget):
+    """The Contours page (kept under its old class name)."""
+
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
         self._jobs = []
+        self._opts = None
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 14)
-        lay.addWidget(h1("Check & export"))
-        lay.addWidget(hint("Next: import checkpoints to prove the accuracy, or export the surface, contours or a "
-                           "contour map for the customer."))
+        lay.addWidget(h1("Contours"))
+        lay.addWidget(hint("A contour map of the site for the customer: pick the settings, preview it, then save it. "
+                           "It is kept with the survey's reports (and shows on Check & export)."))
         self.info = muted("")
         lay.addWidget(self.info)
         row = QtWidgets.QHBoxLayout()
         lay.addLayout(row, 1)
 
-        # checkpoints ------------------------------------------------------------
-        g = QtWidgets.QGroupBox("Checkpoint accuracy (vertical)")
-        gl = QtWidgets.QVBoxLayout(g)
-        gl.addWidget(muted("Import surveyed checkpoints (GNSS rover shots on hard, flat ground) in the same "
-                           "coordinate system as the survey. Their elevations are compared with the surface."))
-        h = QtWidgets.QHBoxLayout()
-        self.fmt = QtWidgets.QComboBox()
-        for k, v in accuracy.FORMATS.items():
-            self.fmt.addItem(f"{k} ({v})", k)
-        b = QtWidgets.QPushButton("Import checkpoints…")
-        b.clicked.connect(self.import_points)
-        h.addWidget(self.fmt, 1)
-        h.addWidget(b)
-        gl.addLayout(h)
-        self.cp_stats = QtWidgets.QLabel("")
-        gl.addWidget(self.cp_stats)
-        self.cp_table = QtWidgets.QTableWidget(0, 6)
-        self.cp_table.setHorizontalHeaderLabels(["Point", "Easting", "Northing", "Surveyed Z", "Surface Z", "ΔZ"])
-        self.cp_table.verticalHeader().setVisible(False)
-        gl.addWidget(self.cp_table, 1)
-        row.addWidget(g, 3)
+        # preview ----------------------------------------------------------------
+        self.preview = QtWidgets.QLabel("Press Preview to see the contour map.")
+        self.preview.setAlignment(QtCore.Qt.AlignCenter)
+        self.preview.setMinimumSize(420, 320)
+        self.preview.setObjectName("cmappreview")
+        self.preview.setStyleSheet(f"QLabel#cmappreview {{ background:{T['surface']}; border:1px solid "
+                                   f"{T['border']}; border-radius:14px; color:{T['ink2']}; }}")
+        self._pix = None
+        row.addWidget(self.preview, 3)
 
-        # exports --------------------------------------------------------------
-        right = QtWidgets.QVBoxLayout()
-        row.addLayout(right, 2)
-        g2 = QtWidgets.QGroupBox("Contours")
+        side = QtWidgets.QWidget()
+        side.setMaximumWidth(460)
+        right = QtWidgets.QVBoxLayout(side)
+        right.setContentsMargins(0, 0, 0, 0)
+        sc = QtWidgets.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sc.setWidget(side)
+        sc.setMinimumWidth(380)
+        row.addWidget(sc, 2)
+
+        g0 = QtWidgets.QGroupBox("Contour map")
+        g0l = QtWidgets.QVBoxLayout(g0)
+        g0l.addWidget(muted("Lines at a regular step with bolder, labelled index lines, on a letter or tabloid page."))
+        bset = QtWidgets.QPushButton("Settings…")
+        bset.clicked.connect(self._settings)
+        bprev = QtWidgets.QPushButton("Preview")
+        bprev.clicked.connect(self.preview_map)
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(bset)
+        hb.addWidget(bprev)
+        g0l.addLayout(hb)
+        b3 = QtWidgets.QPushButton("🗺 Save contour map (PDF)")
+        b3.setObjectName("primary")
+        b3.setToolTip("Saved in the survey's Report folder, ready to send")
+        b3.clicked.connect(self.contour_map)
+        self.btn_cmap = b3
+        g0l.addWidget(b3)
+        right.addWidget(g0)
+
+        g2 = QtWidgets.QGroupBox("Contour lines for CAD / GIS")
         g2l = QtWidgets.QFormLayout(g2)
         self.interval = ValueCombo(CONTOUR_STEPS, "{:g}", 1.0, exact=True)
         self.major = ValueCombo((2, 3, 4, 5, 10), "every {:g}", 5, exact=True)
         g2l.addRow("Interval", self.interval)
         g2l.addRow("Major every", self.major)
         cb = QtWidgets.QHBoxLayout()
-        b1 = QtWidgets.QPushButton("Export DXF…")
+        b1 = QtWidgets.QPushButton("Export DXF")
         b1.clicked.connect(lambda: self.export_contours("dxf"))
-        b2 = QtWidgets.QPushButton("Export GeoJSON…")
+        b2 = QtWidgets.QPushButton("Export GeoJSON")
         b2.clicked.connect(lambda: self.export_contours("geojson"))
         cb.addWidget(b1)
         cb.addWidget(b2)
         g2l.addRow(cb)
-        b3 = QtWidgets.QPushButton("🗺 Contour map (PDF/PNG)…")
-        b3.setToolTip("A printable map of the site's contours with their elevations, for quarries and pits")
-        b3.clicked.connect(self.contour_map)
-        self.btn_cmap = b3
-        g2l.addRow(b3)
         right.addWidget(g2)
+
+        g = QtWidgets.QGroupBox("Checkpoint accuracy (vertical)")
+        gl = QtWidgets.QVBoxLayout(g)
+        gl.addWidget(muted("Surveyed checkpoints (GNSS rover shots on hard, flat ground) in the survey's coordinate "
+                           "system, compared with the surface."))
+        h = QtWidgets.QHBoxLayout()
+        self.fmt = QtWidgets.QComboBox()
+        for k, v in accuracy.FORMATS.items():
+            self.fmt.addItem(f"{k} ({v})", k)
+        b = QtWidgets.QPushButton("Import…")
+        b.clicked.connect(self.import_points)
+        h.addWidget(self.fmt, 1)
+        h.addWidget(b)
+        gl.addLayout(h)
+        self.cp_stats = QtWidgets.QLabel("")
+        self.cp_stats.setWordWrap(True)
+        gl.addWidget(self.cp_stats)
+        self.cp_table = QtWidgets.QTableWidget(0, 6)
+        self.cp_table.setHorizontalHeaderLabels(["Point", "Easting", "Northing", "Surveyed Z", "Surface Z", "ΔZ"])
+        self.cp_table.verticalHeader().setVisible(False)
+        self.cp_table.setMinimumHeight(140)
+        gl.addWidget(self.cp_table, 1)
+        right.addWidget(g)
+
         g3 = QtWidgets.QGroupBox("Stockpile boundaries")
         g3l = QtWidgets.QVBoxLayout(g3)
         for label, kind in (("DXF (3D toe lines + labels) for CAD…", "dxf"), ("GeoJSON (survey CRS)…", "geojson"),
@@ -161,8 +199,67 @@ class QAPage(QtWidgets.QWidget):
         right.addWidget(g3)
         right.addStretch(1)
         state.projectLoaded.connect(self.refresh)
+        state.projectLoaded.connect(self._clear_preview)
         state.surfacesChanged.connect(self.refresh)
         state.unitsChanged.connect(self.refresh)
+
+    # ------------------------------------------------------------- contour map
+    def _report_dir(self) -> str | None:
+        """The survey's Report folder (the survey is filed first if it isn't yet)."""
+        p = self.p
+        if not p.path:
+            win = self.window()
+            if not (hasattr(win, "save_project") and win.save_project()) or not p.path:
+                return None
+        d = os.path.join(p.folder, "Report")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _settings(self) -> bool:
+        p = self.p
+        if not (p.dsm_path and os.path.exists(p.dsm_path)):
+            QtWidgets.QMessageBox.information(self, "Contour map", "Process the flight or import a DSM first.")
+            return False
+        dlg = ContourMapDialog(p, self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return False
+        self._opts = dlg.values()
+        return True
+
+    def _clear_preview(self):
+        self._pix = None
+        self.preview.setPixmap(QtGui.QPixmap())
+        self.preview.setText("Press Preview to see the contour map.")
+
+    def preview_map(self):
+        p = self.p
+        if not (p.dsm_path and os.path.exists(p.dsm_path)):
+            QtWidgets.QMessageBox.information(self, "Contour map", "Process the flight or import a DSM first.")
+            return
+        import tempfile
+        opts = dict(self._opts or {})
+        opts["dpi"] = 110
+        out = os.path.join(tempfile.mkdtemp(prefix="cmap_"), "preview.png")
+
+        def job(progress):
+            from ..core.contourmap import render_contour_map
+            render_contour_map(p, out, progress=progress, **opts)
+            return out
+
+        def done(f):
+            self._pix = QtGui.QPixmap(f)
+            self._fit()
+
+        self._jobs.append(run_task(self, job, done, "Contour map preview"))
+
+    def _fit(self):
+        if self._pix is not None and not self._pix.isNull():
+            self.preview.setPixmap(self._pix.scaled(self.preview.size() - QtCore.QSize(16, 16), QtCore.Qt.KeepAspectRatio,
+                                                    QtCore.Qt.SmoothTransformation))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
 
     @property
     def p(self):
@@ -231,9 +328,11 @@ class QAPage(QtWidgets.QWidget):
         if dsm is None:
             return
         ext = "dxf" if kind == "dxf" else "geojson"
-        f, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save contours", f"contours.{ext}", f"*.{ext}")
-        if not f:
+        d = self._report_dir()
+        if d is None:
             return
+        from ..core.reports import base_filename
+        f = os.path.join(d, f"{base_filename(self.p)}_contours.{ext}")
         u = self.p.unit_system
         interval = u.length_to_m(self.interval.value()) / dsm.unit_m
         major = int(self.major.value())
@@ -256,28 +355,31 @@ class QAPage(QtWidgets.QWidget):
 
     def contour_map(self):
         p = self.p
-        if not (p.dsm_path and os.path.exists(p.dsm_path)):
-            QtWidgets.QMessageBox.information(self, "Contour map", "Process the flight or import a DSM first.")
+        if self._opts is None and not self._settings():
             return
-        dlg = ContourMapDialog(p, self)
-        if dlg.exec() != QtWidgets.QDialog.Accepted:
+        d = self._report_dir()
+        if d is None:
             return
-        opts = dlg.values()
+        opts = dict(self._opts)
         from ..core.reports import base_filename
-        start = os.path.join(p.folder, f"{base_filename(p)}_contours.pdf")
-        f, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save contour map", start,
-                                                     "PDF (*.pdf);;PNG image (*.png)")
-        if not f:
-            return
-        if not f.lower().endswith((".pdf", ".png")):
-            f += ".pdf"
+        f = os.path.join(d, f"{base_filename(p)}_contours.pdf")
 
         def job(progress):
             from ..core.contourmap import render_contour_map
             render_contour_map(p, f, progress=progress, **opts)
             return f
 
-        self._jobs.append(run_task(self, job, lambda out: open_path(out), "Contour map"))
+        def done(out):
+            if p.report.work not in ("contours",) and not p.report.work:
+                p.report.work = "contours"
+                self.state.mark_dirty()
+            self.state.status.emit(f"Contour map saved with the survey: {os.path.basename(out)}")
+            pages = getattr(self.window(), "pages", {}) or {}
+            if "projects" in pages and p.path:
+                pages["projects"].note_saved(p.path)
+            open_path(out)
+
+        self._jobs.append(run_task(self, job, done, "Contour map"))
 
     def export_piles(self, kind):
         p = self.p

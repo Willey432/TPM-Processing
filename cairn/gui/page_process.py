@@ -165,6 +165,22 @@ class ProcessPage(QtWidgets.QWidget):
         el.addRow(chk)
         al.addWidget(eng)
 
+        self.next_box = QtWidgets.QGroupBox("Point cloud ready: what is it for?")
+        nl = QtWidgets.QVBoxLayout(self.next_box)
+        nl.addWidget(muted("Pick the work for this survey. It opens the page for it, and the Status page tracks it."))
+        nr = QtWidgets.QHBoxLayout()
+        self.work_btns = {}
+        from ..core import stages as G
+        for key, label in G.WORKS.items():
+            b = QtWidgets.QPushButton(label)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self.choose_work(k))
+            nr.addWidget(b)
+            self.work_btns[key] = b
+        nl.addLayout(nr)
+        self.next_box.hide()
+        left.addWidget(self.next_box)
+
         self.devices = DevicePicker(self)
         self.devices.setTitle("5  Process on")
         self.devices.changed.connect(self._device_changed)
@@ -433,7 +449,36 @@ class ProcessPage(QtWidgets.QWidget):
             gcp_file=self.gcp_file(), gps_accuracy_m=self.gps_acc.value(),
             extra_args=self.extra.text().strip() + (" --rerun-all" if self.rerun.isChecked() else ""))
 
+    def _sync_work(self):
+        from ..core import stages as G
+        p = self.state.project
+        ready = bool(p.dsm_path and os.path.exists(p.dsm_path))
+        self.next_box.setVisible(ready)
+        cur = p.report.work or ""
+        for k, b in self.work_btns.items():
+            b.setChecked(k == cur)
+            b.setObjectName("primary" if k == cur else "")
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def choose_work(self, key):
+        """After processing: what the point cloud is for. Saved, then its page opens."""
+        from ..core import stages as G
+        p = self.state.project
+        if p.report.work != key:
+            p.report.work = key
+            self.state.mark_dirty()
+            win = self.window()
+            if p.path and hasattr(win, "save_project"):
+                win.save_project()
+        self._sync_work()
+        self._update_next_hint()
+        win = self.window()
+        if hasattr(win, "show_page"):
+            win.show_page(G.WORK_PAGE[key])
+
     def refresh(self):
+        self._sync_work()
         o = odm.OdmOptions.from_dict(self.state.project.processing)
         i = self.preset.findData(o.preset)
         self.preset.setCurrentIndex(max(i, 0))
@@ -464,7 +509,7 @@ class ProcessPage(QtWidgets.QWidget):
         if self.btn_cancel.isEnabled():
             txt = "Processing… you can keep working on other surveys; the results load here when it ends."
         elif p.dsm_path and os.path.exists(p.dsm_path):
-            txt = "Done. Next: find the piles on the Stockpiles page."
+            txt = ("Done. Next: pick what the point cloud is for (Stockpiles, Cut / fill or Contour map)." if not p.report.work else "Done. Next: open the " + {"stockpiles": "Stockpiles", "cutfill": "Cut / fill", "contours": "Contours"}.get(p.report.work, "Stockpiles") + " page.")
         elif not p.images:
             txt = "Start by adding the flight's photos (drag them onto this page), or import results you processed before."
         else:

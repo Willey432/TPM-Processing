@@ -1,4 +1,4 @@
-"""Where each survey is in the work: queued → point cloud → stockpiles → report → sent.
+"""Where each survey is in the work: queued → point cloud → measuring (stockpiles, cut/fill, contours) → report → sent.
 
 Worked out from what is on disk (the survey's outputs, its piles, the files in its Report folder)
 plus the batch queue, so nothing has to be ticked off by hand except "sent to the customer"."""
@@ -10,14 +10,14 @@ from datetime import datetime
 
 REPORT_DIR = "Report"
 SENT_FILE = ".sent.json"
-REPORT_EXT = (".pdf", ".xlsx", ".csv", ".png")
+REPORT_EXT = (".pdf", ".xlsx", ".csv", ".png", ".dxf", ".geojson", ".kml", ".tif")
 
 QUEUED, PROCESSING, NEEDS_PROCESSING, NEEDS_PILES, NEEDS_REPORT, READY, SENT, NO_DATA = (
     "queued", "processing", "needs_processing", "needs_piles", "needs_report", "ready", "sent", "no_data")
 
 LABEL = {
     QUEUED: "In the queue", PROCESSING: "Processing", NEEDS_PROCESSING: "Not processed yet",
-    NEEDS_PILES: "Needs stockpiles", NEEDS_REPORT: "Needs report", READY: "Report ready to send",
+    NEEDS_PILES: "Needs measuring", NEEDS_REPORT: "Needs report", READY: "Report ready to send",
     SENT: "Sent", NO_DATA: "No photos yet",
 }
 # colour role per stage (keys of the theme's STATUS palette, or "accent"/"muted")
@@ -91,6 +91,8 @@ def stage(info, job_status: str = "") -> str:
     has_report = bool(report_time(info.path))
     measured = any(p.get("m3") is not None for p in info.piles)
     checked = getattr(info, "piles_checked", "")
+    if not has_report and work_of(info) in ("cutfill", "contours"):
+        return NEEDS_PILES               # measured = its cut/fill or contour report is made
     if not has_report and (not measured or checked == "no"):
         return NEEDS_PILES
     if not has_report:
@@ -111,3 +113,17 @@ def jobs_by_path(queue) -> dict:
 
 def job_status_for(jobs: dict, path: str) -> str:
     return jobs.get(os.path.normcase(os.path.abspath(path)), "") if path else ""
+
+
+# ---------------------------------------------------------------- what the survey is for
+WORKS = {"stockpiles": "Stockpiles", "cutfill": "Cut / fill", "contours": "Contour map"}
+WORK_PAGE = {"stockpiles": "piles", "cutfill": "cutfill", "contours": "contours"}
+
+
+def work_of(info) -> str:
+    """What the survey's point cloud is for: as chosen, else from its section (Site Maps: contours)."""
+    w = getattr(info, "work", "") or ""
+    if w in WORKS:
+        return w
+    sec = getattr(info, "section_label", "") or ""
+    return {"Stockpiles": "stockpiles", "Site Maps": "contours"}.get(sec, "")

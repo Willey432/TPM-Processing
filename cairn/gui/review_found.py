@@ -1,6 +1,6 @@
-"""'Review the piles found': after a whole-site search, every pile found is shown over the photo,
-one at a time, and the user approves it (Add), leaves it out this time (Skip), or says it is not
-a pile (Not a pile: later searches leave that spot out too). Nothing is added until they confirm."""
+"""'Review the piles found': after a search, every pile found is shown over the photo. Nothing is
+added unless the user picks it: click a pile's outline (or press A) to add it, click again to leave it
+out; Not a pile (N) also keeps later searches away from that spot."""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -8,26 +8,25 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .common import T, muted
 
 ADD, SKIP, IGNORE = "add", "skip", "ignore"
-STATE_TEXT = {ADD: "✓  Add", SKIP: "Skip", IGNORE: "✕  Not a pile"}
+STATE_TEXT = {ADD: "✓  Add", SKIP: "Not added", IGNORE: "✕  Not a pile"}
 STATE_COLOR = {ADD: "#34D399", SKIP: "#9CA3AF", IGNORE: "#F87171"}
 
 
 class _PileView(QtWidgets.QWidget):
-    """The photo around one pile: its outline bold (in its state's colour), the others found nearby thin."""
+    """The photo around one pile: every pile found there outlined in its state's colour (the current one
+    bold). Clicking inside an outline emits its index."""
+    clicked = QtCore.Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.img, self.extent, self.poly, self.others, self.state = None, None, None, [], ADD
+        self.img, self.extent, self.cur, self.polys, self.states = None, None, -1, {}, []
         self.setMinimumSize(460, 420)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
 
-    def show_pile(self, rgb, extent, poly, others, state):
+    def show_pile(self, rgb, extent, cur, polys, states):
         h, w = rgb.shape[:2]
         self.img = QtGui.QImage(rgb.data, w, h, 3 * w, QtGui.QImage.Format_RGB888).copy()
-        self.extent, self.poly, self.others, self.state = extent, poly, others, state
-        self.update()
-
-    def set_state(self, state):
-        self.state = state
+        self.extent, self.cur, self.polys, self.states = extent, cur, polys, states
         self.update()
 
     def _frame(self):
@@ -46,6 +45,17 @@ class _PileView(QtWidgets.QWidget):
         path.closeSubpath()
         return path
 
+    def mousePressEvent(self, e):
+        if self.img is None or e.button() != QtCore.Qt.LeftButton:
+            return
+        pt = e.position()
+        order = [self.cur] + [i for i in self.polys if i != self.cur]
+        hits = [i for i in order if i in self.polys and self._path(self.polys[i]).contains(pt)]
+        if hits:                                    # the smallest outline under the click
+            hits.sort(key=lambda i: (i != self.cur and False, self._path(self.polys[i]).boundingRect().width()
+                                     * self._path(self.polys[i]).boundingRect().height()))
+            self.clicked.emit(hits[0])
+
     def paintEvent(self, _e):
         if self.img is None:
             return
@@ -58,21 +68,24 @@ class _PileView(QtWidgets.QWidget):
         clip.addRoundedRect(target, 12, 12)
         p.setClipPath(clip)
         p.drawImage(target, self.img)
-        p.setBrush(QtCore.Qt.NoBrush)
-        for poly in self.others:
-            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 140), 1.4, QtCore.Qt.DashLine))
-            p.drawPath(self._path(poly))
-        path = self._path(self.poly)
-        col = QtGui.QColor(STATE_COLOR[self.state])
-        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 160), 5.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap,
-                            QtCore.Qt.RoundJoin))
-        p.drawPath(path)
-        fill = QtGui.QColor(col)
-        fill.setAlphaF(0.16 if self.state == ADD else 0.08)
-        p.setBrush(fill)
-        p.setPen(QtGui.QPen(col, 3.2, QtCore.Qt.SolidLine if self.state == ADD else QtCore.Qt.DashLine,
-                            QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
-        p.drawPath(path)
+        for i in sorted(self.polys, key=lambda i: i == self.cur):     # the current pile on top
+            path = self._path(self.polys[i])
+            st = self.states[i]
+            col = QtGui.QColor(STATE_COLOR[st])
+            bold = i == self.cur
+            p.setBrush(QtCore.Qt.NoBrush)
+            if bold:
+                p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 160), 5.6, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap,
+                                    QtCore.Qt.RoundJoin))
+                p.drawPath(path)
+            fill = QtGui.QColor(col)
+            fill.setAlphaF((0.22 if st == ADD else 0.06) if bold else (0.16 if st == ADD else 0.0))
+            p.setBrush(fill)
+            p.setPen(QtGui.QPen(col if (bold or st == ADD) else QtGui.QColor(255, 255, 255, 150),
+                                3.2 if bold else 1.6,
+                                QtCore.Qt.SolidLine if st == ADD else QtCore.Qt.DashLine,
+                                QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+            p.drawPath(path)
         p.end()
 
 
@@ -83,12 +96,13 @@ class FoundPilesDialog(QtWidgets.QDialog):
     def __init__(self, items, parent=None):
         super().__init__(parent)
         self.items = items
-        self.states = [ADD] * len(items)
+        self.states = [SKIP] * len(items)          # nothing is added unless picked
         self.setWindowTitle("Review the piles found")
         self.resize(1120, 700)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setSpacing(14)
         self.view = _PileView()
+        self.view.clicked.connect(self.toggle)
         lay.addWidget(self.view, 1)
 
         right = QtWidgets.QVBoxLayout()
@@ -96,9 +110,9 @@ class FoundPilesDialog(QtWidgets.QDialog):
         h = QtWidgets.QLabel(f"{len(items)} pile{'s' * (len(items) != 1)} found")
         h.setObjectName("emptytitle")
         right.addWidget(h)
-        right.addWidget(muted("Go through each one and choose: <b>Add</b> it, <b>Skip</b> it this time, or mark "
-                              "it <b>Not a pile</b> (a truck, building, brush…) so searches leave that spot out. "
-                              "Nothing is added until you press the button at the bottom."))
+        right.addWidget(muted("<b>Click a pile</b> on the picture to add it (click again to leave it out). Piles "
+                              "you don't pick are not added. <b>Not a pile</b> (a truck, building, brush…) also "
+                              "keeps later searches away from that spot."))
         self.list = QtWidgets.QListWidget()
         self.list.setObjectName("foundlist")
         self.list.setStyleSheet("QListWidget#foundlist::item { min-height: 30px; padding: 0 6px; }")
@@ -107,6 +121,7 @@ class FoundPilesDialog(QtWidgets.QDialog):
             self.list.addItem(row)
             self._label(i)
         self.list.currentRowChanged.connect(self._show)
+        self.list.itemDoubleClicked.connect(lambda it: self.toggle(self.list.row(it)))
         right.addWidget(self.list, 1)
 
         self.info = muted("")
@@ -114,7 +129,7 @@ class FoundPilesDialog(QtWidgets.QDialog):
         right.addWidget(self.info)
         act = QtWidgets.QHBoxLayout()
         self.btns = {}
-        for state, key, tip in ((ADD, "A", "Add this pile (A)"), (SKIP, "S", "Leave it out this time (S)"),
+        for state, key, tip in ((ADD, "A", "Add this pile (A)"), (SKIP, "S", "Don't add it (S)"),
                                 (IGNORE, "N", "Not a stockpile: leave this spot out of later searches too (N)")):
             b = QtWidgets.QPushButton(f"{STATE_TEXT[state]}  ({key})")
             b.setCheckable(True)
@@ -125,7 +140,7 @@ class FoundPilesDialog(QtWidgets.QDialog):
             self.btns[state] = b
         right.addLayout(act)
         allrow = QtWidgets.QHBoxLayout()
-        for text, state in (("Add all", ADD), ("Skip all", SKIP)):
+        for text, state in (("Add all", ADD), ("Clear all", SKIP)):
             b = QtWidgets.QPushButton(text)
             b.setFlat(True)
             b.clicked.connect(lambda _=False, s=state: self.set_all(s))
@@ -166,7 +181,10 @@ class FoundPilesDialog(QtWidgets.QDialog):
         if i < 0:
             return
         it = self.items[i]
-        self.view.show_pile(it["rgb"], it["extent"], it["polygon"], it.get("others", []), self.states[i])
+        x0, y0, x1, y1 = it["extent"]
+        near = {k: o["polygon"] for k, o in enumerate(self.items)
+                if k == i or any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in o["polygon"])}
+        self.view.show_pile(it["rgb"], it["extent"], i, near, self.states)
         self.info.setText(f"<b>Pile {i + 1} of {len(self.items)}</b><br>" + "<br>".join(it["lines"]))
         for s, b in self.btns.items():
             b.setChecked(s == self.states[i])
@@ -178,11 +196,22 @@ class FoundPilesDialog(QtWidgets.QDialog):
         self.states[i] = state
         self._label(i)
         self._count()
-        self.view.set_state(state)
-        for s, b in self.btns.items():
-            b.setChecked(s == state)
         if i + 1 < len(self.items):            # on to the next one
             self.list.setCurrentRow(i + 1)
+        else:
+            self._show(i)
+
+    def toggle(self, i):
+        """A click on a pile: add it, or leave it out if it was added."""
+        if not 0 <= i < len(self.items):
+            return
+        self.states[i] = SKIP if self.states[i] == ADD else ADD
+        self._label(i)
+        self._count()
+        if self.list.currentRow() != i:
+            self.list.setCurrentRow(i)
+        else:
+            self._show(i)
 
     def set_all(self, state):
         self.states = [state] * len(self.items)

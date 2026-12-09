@@ -7,6 +7,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+from PySide6 import QtCore, QtGui  # noqa: E402
 sys.path.insert(0, os.path.dirname(__file__))
 
 
@@ -60,3 +61,52 @@ def test_auto_detect_asks_before_adding(tmp_path, monkeypatch):
     _wait(app, lambda: False, 1)
     page.close()
     p.close()
+
+
+def test_nothing_added_unless_clicked():
+    import numpy as np
+    from cairn.gui import review_found as R
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    rgb = np.zeros((50, 50, 3), np.uint8)
+    sq = lambda x: [(x, 0), (x + 10, 0), (x + 10, 10), (x, 10)]
+    items = [{"polygon": sq(x), "rgb": rgb, "extent": (0, -20, 50, 30), "lines": ["Volume 1"]} for x in (0, 20)]
+    d = R.FoundPilesDialog(items)
+    assert d.states == [R.SKIP, R.SKIP] and d.ok.text() == "Add none"
+    d.toggle(1)                         # a click on the second pile
+    assert d.states == [R.SKIP, R.ADD] and d.list.currentRow() == 1
+    d.toggle(1)
+    assert d.states == [R.SKIP, R.SKIP]
+    d.resize(900, 600)
+    d.show()
+    app.processEvents()
+    v = d.view
+    s, ox, oy = v._frame()
+    hit = QtCore.QPointF(ox + 25 / 50 * v.img.width() * s, oy + 25 / 50 * v.img.height() * s)   # inside pile 2
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseButtonPress, hit, hit, QtCore.Qt.LeftButton, QtCore.Qt.LeftButton,
+                           QtCore.Qt.NoModifier)
+    v.mousePressEvent(ev)
+    assert d.states[1] == R.ADD
+    d.close()
+
+
+def test_cancel_stops_the_job():
+    from cairn.gui.common import run_task
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    got, steps = [], []
+
+    def job(progress):
+        for i in range(200):
+            steps.append(i)
+            progress(i // 2)
+            time.sleep(0.01)
+        return "done"
+
+    parent = QtWidgets.QWidget()
+    w = run_task(parent, job, got.append, "Finding piles")
+    _wait(app, lambda: len(steps) > 5, 10)
+    w.cancel()
+    _wait(app, lambda: w.isFinished(), 10)
+    app.processEvents()
+    assert w.isFinished() and len(steps) < 200 and got == []

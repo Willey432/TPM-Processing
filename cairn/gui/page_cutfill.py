@@ -309,15 +309,25 @@ class CutFillPage(QtWidgets.QWidget):
     def export(self):
         if self.result is None:
             return
-        start = os.path.join(self.p.folder, "reports") if self.p.path else os.path.expanduser("~")
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Export cut / fill report to folder", start)
-        if not d:
-            return
+        p = self.p
+        if not p.path:                         # file the survey first (Customer/Site/Section/date)
+            win = self.window()
+            if not (hasattr(win, "save_project") and win.save_project()) or not p.path:
+                return
+        d = os.path.join(p.folder, "Report")   # kept with the survey, where Check & export lists it
+        os.makedirs(d, exist_ok=True)
+        if not p.report.work:
+            p.report.work = "cutfill"
+            self.state.mark_dirty()
         from ..core.reports import export_cutfill_report
         res = self.result
 
         def done(files):
-            QtWidgets.QMessageBox.information(self, "Exported", "Wrote:\n" + "\n".join(os.path.basename(f) for f in files))
+            self.state.status.emit("Cut / fill report saved with the survey: "
+                                   + ", ".join(os.path.basename(f) for f in files))
+            pages = getattr(self.window(), "pages", {}) or {}
+            if "projects" in pages and p.path:
+                pages["projects"].note_saved(p.path)
             open_path(d)
 
         self._jobs.append(run_task(self, lambda prog: export_cutfill_report(self.p, res, d), done,

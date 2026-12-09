@@ -231,9 +231,10 @@ class PilesPage(QtWidgets.QWidget):
         find.setToolTip("Find every pile on the site at once, or where last survey's piles were")
         find.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         fm = QtWidgets.QMenu(find)
-        a = fm.addAction("✨ On the whole site")
-        a.setToolTip("Find every stockpile on the site at once: no settings needed. Anything you marked Not a pile and the piles already outlined are left out.")
-        a.triggered.connect(self.auto_detect)
+        a = fm.addAction("✨ In an area (drag a box)")
+        a.setToolTip("Drag a box over the piles to find them (over the whole site for all of them); you then "
+                     "pick which to add. Anything you marked Not a pile and piles already outlined are left out.")
+        a.triggered.connect(self.find_in_area)
         a = fm.addAction("⟲ Where last survey's piles were…")
         a.setToolTip("Find this survey's piles where last survey's were (names, materials and colours carry "
                      "over), or compare with last survey")
@@ -372,7 +373,8 @@ class PilesPage(QtWidgets.QWidget):
         top.addWidget(self.btn_all)
         self.btn_done = QtWidgets.QPushButton("Stockpiles done")
         self.btn_done.setCheckable(True)
-        self.btn_done.setToolTip("Tick once every pile is checked: the survey then moves to \u201cNeeds report\u201d "
+        self.btn_done.setObjectName("primary")          # the theme's blue: easy to spot
+        self.btn_done.setToolTip("Tick once every pile is checked: the survey then moves from \u201cNeeds measuring\u201d to \u201cNeeds report\u201d "
                                  "on the Status page")
         self.btn_done.toggled.connect(self._done_toggled)
         top.addWidget(self.btn_done)
@@ -1542,21 +1544,49 @@ class PilesPage(QtWidgets.QWidget):
             dsm = Surface(dsm_path)
             try:
                 cands = detect_in_area(dsm, area, ortho,
-                                       progress=lambda v: progress(int(v * (0.5 if ask else 1)),
+                                       progress=lambda v: progress(int(v * (0.5 if ask else 0.7)),
                                                                    "Finding the piles in the box"))
                 cands = [c for c in cands if not is_ignored(ignored, c.polygon)]
-                return self._check_found(dsm, ortho, method, cands, progress, 50) if ask else cands
+                piles = [c for c in cands if c.kind == "pile"]
+                aside = [c for c in cands if c.kind != "pile"]
+                found = self._check_found(dsm, ortho, method, piles, progress, 50, 75) if ask \
+                    else [(c, None) for c in piles]
+                previews = self._previews(dsm, ortho, method, [c for c, _d in found], progress, 75 if ask else 70)
+                return found, previews, aside
             finally:
                 dsm.close()
 
-        def finish(found):
-            if self.p is proj:
-                cands = self._resolve(found) if ask else found
-                if cands is not None:
-                    self._add_detected_area(cands)
+        def finish(res):
+            if self.p is not proj:
+                return
+            found, previews, aside = res
+            if not found:
+                self._add_detected_area(aside)
+                return
+            from .review_found import ADD, IGNORE, FoundPilesDialog
+            d = FoundPilesDialog(previews, self)
+            if d.exec() != QtWidgets.QDialog.Accepted:
+                self.state.status.emit("Nothing added.")
+                return
+            for (c, _dbt), st in zip(found, d.states):
+                if st == IGNORE:
+                    self._ignore(c.polygon)
+            self._update_ignored_action()
+            approved = [fd for fd, st in zip(found, d.states) if st == ADD]
+            cands = self._resolve(approved) if ask else [c for c, _d in approved]
+            if cands is not None:
+                self._add_detected_area(list(cands) + aside)
 
         self.state.status.emit("Finding the piles in the box…")
-        self._detect_job = run_task(self, job, finish, "Detect", modal=True)
+        self._detect_job = run_task(self, job, finish, "Finding piles", modal=True)
+
+    def find_in_area(self):
+        """Find piles: turn on the Detect tool so a box can be dragged over the piles."""
+        if not self._detect_ready():
+            return
+        self.act_detect.setChecked(True)
+        self._tell("Drag a box over the piles to find (over the whole site for all of them). "
+                   "In 3D, Shift-drag.")
 
     def _add_detected_area(self, cands):
         from shapely.ops import unary_union
