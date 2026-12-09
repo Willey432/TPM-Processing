@@ -70,3 +70,32 @@ def test_delete_needs_the_code_and_removes_the_folder(tmp_path, monkeypatch):
     assert (dl / "taxes.pdf").read_text() == "keep me"
     assert not any(c.name == "Rio Aggregates" for c in page.lib.groups())
     page.close()
+
+
+def test_new_survey_from_a_right_click_fills_in_the_photos_page(tmp_path):
+    from cairn.core.project import Project
+    from cairn.gui import page_projects as PP
+    from cairn.gui.common import AppState, settings
+    from cairn.gui.page_process import ProcessPage
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings().setValue("library_roots", [str(tmp_path / "Projects")])
+    state = AppState()
+    state.project = Project()
+
+    class Win(QtWidgets.QWidget):
+        def new_project(self):
+            state.set_project(Project())
+
+    win = Win()
+    lay = QtWidgets.QHBoxLayout(win)
+    page = PP.ProjectsPage(state)
+    proc = ProcessPage(state)
+    lay.addWidget(page)
+    lay.addWidget(proc)
+    page.start_survey("Granite Co", "North Pit", "Site Maps")
+    r = state.project.report
+    assert (r.customer, r.site, r.section) == ("Granite Co", "North Pit", "Site Maps")
+    assert proc.place.values()["customer"] == "Granite Co" and proc.place.values()["site"] == "North Pit"
+    assert proc.place.values()["section"] == "Site Maps"
+    win.close()

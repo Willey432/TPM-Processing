@@ -647,6 +647,9 @@ class ProjectsPage(QtWidgets.QWidget):
         self.dl = QtWidgets.QVBoxLayout(self.details)
         self.dl.setContentsMargins(14, 4, 4, 4)
         self.details_scroll.setWidget(self.details)
+        self.details.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.details.customContextMenuRequested.connect(
+            lambda pos: self._key_menu(None, self.details.mapToGlobal(pos)))
         split.addWidget(self.details_scroll)
         split.setSizes([280, 920])
         split.setChildrenCollapsible(False)
@@ -982,13 +985,15 @@ class ProjectsPage(QtWidgets.QWidget):
         self._key_menu(self._key(self.tree.itemAt(pos)), self.tree.viewport().mapToGlobal(pos))
 
     def _key_menu(self, key, gpos):
-        if not key:
-            return
         m = QtWidgets.QMenu(self)
+        if not key:                                   # an empty part of the page
+            m.addAction("New customer…", self.add_customer)
+            m.exec(gpos)
+            return
         if key[0] == "section":
             cust, site, sec = key[1], key[2], key[3]
-            g = self._site(cust, site)
-            last = g.in_section(sec)[0] if g and g.in_section(sec) else None
+            m.addAction(f"New survey in {sec}…", lambda: self.start_survey(cust, site, sec))
+            m.addSeparator()
             m.addAction("Open folder", lambda: self._open_section_folder(cust, site, sec))
             m.addSeparator()
             m.addAction(f"Delete {sec}…", lambda: self.delete_item(key))
@@ -1004,11 +1009,13 @@ class ProjectsPage(QtWidgets.QWidget):
             if g is not None:
                 if g.latest is not None:
                     m.addAction("Open latest survey", lambda: self.open_survey(g.latest.path))
+                m.addAction("New survey…", lambda: self.start_survey(g.customer, g.site))
                 m.addAction("Open site folder", lambda: open_path(self._site_folder(g)))
                 m.addSeparator()
                 m.addAction("Delete site…", lambda: self.delete_item(key))
         elif key[0] == "customer":
             m.addAction("Add a site…", lambda: self.add_site(key[1]))
+            m.addAction("New survey…", lambda: self.start_survey(key[1]))
             m.addSeparator()
             m.addAction("Delete customer…", lambda: self.delete_item(key))
         elif key[0] == "file":
@@ -1021,6 +1028,20 @@ class ProjectsPage(QtWidgets.QWidget):
                 m.addAction("Open", lambda: self._open_file(kind, path, survey))
             m.addAction("Show in folder", lambda: open_path(os.path.dirname(path) if os.path.isfile(path) else path))
         m.exec(gpos)
+
+    def start_survey(self, customer="", site="", section=""):
+        """A new survey: opens Photos & processing with the customer, site and section filled in."""
+        win = self.window()
+        if not hasattr(win, "new_project"):
+            return
+        before = self.state.project
+        win.new_project()
+        p = self.state.project
+        if p is before:                           # kept the open survey (Cancel)
+            return
+        p.report.customer, p.report.site = customer, site
+        p.report.section = section or L.DEFAULT_SECTION
+        self.state.detailsChanged.emit()
 
     @staticmethod
     def _site_folder(g: L.SiteGroup) -> str:

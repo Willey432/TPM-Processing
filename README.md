@@ -89,10 +89,12 @@ a card for each of its **sites**. Click a site and you see its three **sections*
 Other Projects), each with a card for every survey **date** under it. Click a date to see that survey.
 **← Back** (or Alt+Left) goes up one level: from a survey to its site, from a site to the customer's sites.
 
-* **New surveys are only started on the Photos & processing page** (File ▸ New survey, Ctrl+N): add the
+* **New surveys are made on the Photos & processing page** (File ▸ New survey, Ctrl+N): add the
   flight's photos, then pick the customer, site, section and date in step 2 (dropdowns and a calendar).
-* New customers are added on the Photos & processing page (step 2, *＋ New…* in the Customer dropdown).
-  **＋ Add a site** (on a customer's page) makes a site's folders at once.
+* **Right-click** to add things: an empty part of the page ▸ *New customer…*; a customer ▸ *Add a site…*;
+  a customer, site or section ▸ *New survey…*, which opens Photos & processing with the customer, site
+  and section filled in (add the photos there). New customers and sites can also be added in step 2 of
+  Photos & processing (*＋ New…* in the dropdowns).
 * **Delete** (buttons on a customer's, site's or survey's page, or right-click a card) **deletes it from this
   computer for good**: photos, point clouds and reports. It can't be undone, so a code is shown and must be
   typed before *Delete* can be pressed. Only folders inside your projects folder can be deleted, and not the
