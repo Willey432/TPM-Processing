@@ -84,6 +84,7 @@ class DeviceCard(QtWidgets.QFrame):
                     "uploading": "uploading", "queued here": "in your batch queue"}.get(t.status, t.status)
             a = QtWidgets.QLabel(f"{t.name}  <span style='color:{T['ink2']}'>{t.images:,} photos · {what}</span>")
             a.setTextFormat(QtCore.Qt.RichText)
+            a.setWordWrap(True)
             row.addWidget(a, 1)
             if t.left_s:
                 b = muted(W.short_duration(t.left_s) + (" left" if t.status == "running" else ""))
@@ -109,6 +110,7 @@ class DeviceCard(QtWidgets.QFrame):
             e = QtWidgets.QLabel(f"This survey: <b>{W.duration_text(est)}</b>"
                                  f"  <span style='color:{T['ink2']}'>({learnt})</span>")
             e.setStyleSheet(f"color:{T['accent_text']}")
+            e.setWordWrap(True)
             e.setContentsMargins(26, 4, 0, 0)
             e.setToolTip("Estimated from the number of photos and the quality. It gets closer with every survey "
                          "processed on this device." if not d.learnt_from else

@@ -91,6 +91,8 @@ Other Projects), each with a card for every survey **date** under it. Click a da
 
 * **New surveys are made on the Photos & processing page** (File ▸ New survey, Ctrl+N): add the
   flight's photos, then pick the customer, site, section and date in step 2 (dropdowns and a calendar).
+  If the new photos were flown within about 400 m of a survey already in the library, step 2 fills in
+  that survey's customer, site and section for you, with the new photos' own date.
 * **Right-click** to add things: an empty part of the page ▸ *New customer…*; a customer ▸ *Add a site…*;
   a customer, site or section ▸ *New survey…*, which opens Photos & processing with the customer, site
   and section filled in (add the photos there). New customers and sites can also be added in step 2 of

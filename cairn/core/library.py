@@ -95,6 +95,8 @@ class SurveyInfo:
     previous_survey: str = ""
     error: str = ""
     section: str = ""
+    lat: float | None = None        # centre of the photos (for matching new photos to a site)
+    lon: float | None = None
 
     @property
     def section_label(self) -> str:
@@ -169,6 +171,48 @@ def human_size(n: float) -> str:
     return ""
 
 
+def photo_centre(images) -> tuple[float | None, float | None]:
+    """Mean GPS position of the photos that carry one."""
+    pts = [(m.lat, m.lon) for m in images if getattr(m, "lat", None) is not None and getattr(m, "lon", None) is not None]
+    if not pts:
+        return None, None
+    return sum(a for a, _ in pts) / len(pts), sum(b for _, b in pts) / len(pts)
+
+
+def distance_m(lat1, lon1, lat2, lon2) -> float:
+    import math
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+MATCH_RADIUS_M = 400.0
+
+
+def nearest_survey(surveys, lat, lon, exclude: str = "", max_m: float = MATCH_RADIUS_M):
+    """The filed survey (with a customer and site) whose photos were taken closest to ``lat, lon``,
+    within ``max_m``; the newest wins a tie. None if nothing is near."""
+    if lat is None or lon is None:
+        return None
+    ex = os.path.normcase(os.path.abspath(exclude)) if exclude else ""
+    near = []
+    for s in surveys:
+        if s.lat is None or s.lon is None or not (s.customer and s.site):
+            continue
+        if ex and os.path.normcase(s.path) == ex:
+            continue
+        d = distance_m(lat, lon, s.lat, s.lon)
+        if d <= max_m:
+            near.append((d, s))
+    if not near:
+        return None
+    dmin = min(d for d, _ in near)
+    close = [s for d, s in near if d <= dmin + 50]       # same place: take the newest survey there
+    return max(close, key=lambda s: s.date or "")
+
+
 def read_survey(path: str) -> SurveyInfo:
     """Summary of one project file (customer, site, date, files, piles, totals)."""
     from .project import Project
@@ -191,6 +235,7 @@ def read_survey(path: str) -> SurveyInfo:
         info.units = p.units
         info.previous_survey = p.previous_survey
         info.section = section_of(p.report.section)
+        info.lat, info.lon = photo_centre(p.images)
         for q in sorted(p.stockpiles, key=lambda q: q.id):
             m3 = q.result.cut_m3 if q.result else None
             kg = p.tonnage_kg(q) if q.result else None
@@ -459,7 +504,7 @@ class Library:
                     continue
                 key = os.path.normcase(os.path.abspath(p))
                 hit = idx.get(key)
-                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6:
+                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "lat" in hit:
                     info = SurveyInfo(**{k_: v for k_, v in hit.items() if k_ in SurveyInfo.__dataclass_fields__})
                 else:
                     info = read_survey(p)

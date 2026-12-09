@@ -51,7 +51,9 @@ class ProcessPage(QtWidgets.QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(510)
+        scroll.setMinimumWidth(560)
+        scroll.setMaximumWidth(700)
+        self._left_scroll = scroll
         scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOn)
         lw = QtWidgets.QWidget()
         left = QtWidgets.QVBoxLayout(lw)
@@ -212,7 +214,12 @@ class ProcessPage(QtWidgets.QWidget):
         sh.addWidget(self.elapsed)
         right.addLayout(sh)
         self.bar = QtWidgets.QProgressBar()
-        self.bar.setRange(0, 100)
+        self.bar.setRange(0, 1000)                 # tenths of a percent: moves in small steps
+        self.bar.setFormat("%p%")
+        self._bar_anim = QtCore.QPropertyAnimation(self.bar, b"value", self)
+        self._bar_anim.setDuration(900)
+        self._bar_anim.setEasingCurve(QtCore.QEasingCurve.OutCubic)
+        self.prog = None                           # odm.ProgressModel of the run being followed
         right.addWidget(self.bar)
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setObjectName("log")
@@ -232,6 +239,7 @@ class ProcessPage(QtWidgets.QWidget):
         right.addLayout(ob)
         split.addWidget(bottom)
         split.setSizes([480, 360])
+        self.tabs.setMinimumWidth(360)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -307,10 +315,31 @@ class ProcessPage(QtWidgets.QWidget):
         self._place_changed()
 
     def _images_changed(self):
+        self._match_place()
         self._load_date()
         self._auto_name()
         self._update_next_hint()
         self.devices._fill()
+
+    def _match_place(self):
+        """New photos with no customer/site yet: if a filed survey was flown at the same place, fill its
+        customer, site and section (the date stays the new photos' own)."""
+        from ..core import library as L
+        from .place_picker import find_library
+        p = self.state.project
+        if not p.images or p.report.customer.strip() or p.report.site.strip():
+            return
+        lib = find_library(self)
+        if lib is None:
+            return
+        lat, lon = L.photo_centre(p.images)
+        hit = L.nearest_survey(getattr(lib, "surveys", []) or [], lat, lon, exclude=p.path or "")
+        if hit is None:
+            return
+        p.report.customer, p.report.site = hit.customer, hit.site
+        p.report.section = hit.section_label
+        self.state.mark_dirty()
+        self.state.detailsChanged.emit()
 
     def _auto_name(self):
         """Name the survey (and so its file) from the site, section and flight date once photos are in,
@@ -338,7 +367,7 @@ class ProcessPage(QtWidgets.QWidget):
     def local_running(self):
         if not self._run_info or not self.btn_cancel.isEnabled():
             return None
-        return dict(self._run_info, elapsed=time.time() - self.t0, progress=float(self.bar.value()))
+        return dict(self._run_info, elapsed=time.time() - self.t0, progress=float(self.bar.value()) / 10.0)
 
     def _device_changed(self):
         d = self.devices.selected()
@@ -522,7 +551,7 @@ class ProcessPage(QtWidgets.QWidget):
         self._run_info = {"name": p.name, "images": len(imgs), "preset": opt.preset}
         self.state.mark_dirty()
         self.log.clear()
-        self.bar.setValue(0)
+        self._new_progress(len(imgs), opt.preset)
         e = self.engine.currentData()
         self.t0 = time.time()
         self.timer.start(1000)
@@ -629,13 +658,13 @@ class ProcessPage(QtWidgets.QWidget):
     def _node_progress(self, p, text):
         if text.startswith("LOG:"):
             self._log(text[4:])
-            st = odm.stage_from_line(text)
-            if st:
-                self.stage.setText(st[1])
+            if self.prog is not None:
+                self.prog.feed(text[4:])
             return
-        if p >= 0:
-            self.bar.setValue(p)
-        if text:
+        if p >= 0 and self.prog is not None:
+            self.prog.set_floor(p)
+            self._set_bar(self.prog.value())
+        if text and (self.prog is None or self.prog.k < 0):
             self.stage.setText(text)
 
     def _running(self, on: bool):
@@ -659,12 +688,38 @@ class ProcessPage(QtWidgets.QWidget):
             self._saw_finish = True
         for line in data.splitlines():
             self._log(line)
-            st = odm.stage_from_line(line)
-            if st:
-                self.bar.setValue(st[0])
-                self.stage.setText(st[1])
+            if self.prog is None:
+                self._new_progress(len(self.state.project.images))
+            self.prog.feed(line)
+
+    def _set_bar(self, pct: float, animate: bool = True):
+        """Move the bar to pct (0..100): forward smoothly, never back (except to 0 for a new run)."""
+        target = int(round(max(0.0, min(100.0, pct)) * 10))
+        cur = self.bar.value()
+        if target < cur and target != 0:
+            return
+        self._bar_anim.stop()
+        if not animate or target == 0 or target - cur > 300:
+            self.bar.setValue(target)
+            return
+        self._bar_anim.setStartValue(cur)
+        self._bar_anim.setEndValue(target)
+        self._bar_anim.start()
+
+    def _new_progress(self, images: int, preset: str = "volumetric"):
+        from ..core import workload
+        try:
+            est = workload.estimate_s(images, preset)
+        except Exception:  # noqa: BLE001
+            est = images * 12.0
+        self.prog = odm.ProgressModel(images, est)
+        self._set_bar(0, animate=False)
 
     def _tick(self):
+        if self.prog is not None:
+            self._set_bar(self.prog.value())
+            if self.prog.k >= 0 or self.prog.done:
+                self.stage.setText(self.prog.label)
         s = int(time.time() - self.t0)
         self.elapsed.setText(f"Elapsed {s // 3600:d}:{(s // 60) % 60:02d}:{s % 60:02d}")
 
@@ -712,6 +767,7 @@ class ProcessPage(QtWidgets.QWidget):
         self._log("Processing was started earlier and is still running in the background. Following it…")
         self._attached = True
         self._saw_finish = False
+        self._new_progress(len(self.state.project.images))
         self.t0 = time.time()
         self.elapsed.setText("")
         self.stage.setText("Still processing (started earlier)")
@@ -746,7 +802,7 @@ class ProcessPage(QtWidgets.QWidget):
             if "dsm" in outs and os.path.normcase(outs["dsm"]) != os.path.normcase(p.dsm_path or ""):
                 self._log(f"Processing finished while {APP_NAME} was closed. Results loaded.")
                 self.stage.setText(f"Finished (while {APP_NAME} was closed)")
-                self.bar.setValue(100)
+                self._set_bar(100, animate=False)
                 self._apply_outputs(outs)
                 self.state.status.emit(f"Processing finished while {APP_NAME} was closed - results loaded.")
 
@@ -791,7 +847,7 @@ class ProcessPage(QtWidgets.QWidget):
         if "dsm" not in outs:
             self.stage.setText("Finished, but no DSM was produced - check the log")
             return
-        self.bar.setValue(100)
+        self._set_bar(100, animate=False)
         self.stage.setText("Finished")
         self._apply_outputs(outs)
 

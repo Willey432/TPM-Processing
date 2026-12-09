@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass, field, asdict
@@ -224,6 +225,96 @@ def stage_from_line(line: str):
     if "ODM app finished" in line:
         return 100, "Finished"
     return None
+
+
+_PCT = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%")
+
+
+class ProgressModel:
+    """A steady, never-backwards progress for an ODM run (0..100).
+
+    The log only says when a stage starts, so a bar driven by that alone sits still and then jumps.
+    Here each stage moves across its share of the bar by what its log lines show (images done,
+    "nn%" figures) and, between those, creeps forward with the time the stage is expected to take,
+    slowing as it nears the next stage's start so it never has to jump back."""
+
+    def __init__(self, images: int = 0, expected_s: float = 0.0, clock=None):
+        import time as _t
+        self.clock = clock or _t.time
+        self.images = max(int(images), 1)
+        self.expected_s = expected_s or self.images * 12.0
+        self.t0 = self.clock()
+        self.k = -1                       # index in STAGES
+        self.stage_t0 = self.t0
+        self.label = "Starting"
+        self.sub = 0.0                    # 0..1 within the stage, from the log
+        self.counts = {"features": 0, "matching": 0, "added": 0, "depth": 0}
+        self.floor = 0.0                  # from elsewhere (a processing server's own figure)
+        self.best = 0.0
+        self.done = False
+
+    def _span(self, k):
+        start = STAGES[k][1] if k >= 0 else 0.0
+        end = STAGES[k + 1][1] if k + 1 < len(STAGES) else 100.0
+        return start, max(end, start)
+
+    def feed(self, line: str):
+        st = stage_from_line(line)
+        if st is not None:
+            if st[0] >= 100:
+                self.done = True
+                self.label = st[1]
+                return
+            k = next((i for i, (key, _p, _l) in enumerate(STAGES) if f"Running {key} stage" in line), self.k)
+            if k > self.k:
+                self.k, self.stage_t0, self.sub, self.label = k, self.clock(), 0.0, st[1]
+                self.counts = dict.fromkeys(self.counts, 0)
+            return
+        if self.k < 0:
+            return
+        key = STAGES[self.k][0]
+        n = self.images
+        sub = None
+        if key == "opensfm":                  # features (0-30%), matching (30-70%), reconstruction (70-100%)
+            if "features for image" in line or "Extracting" in line and "features" in line:
+                self.counts["features"] += 1
+                sub = 0.3 * min(1.0, self.counts["features"] / n)
+            elif "Matching" in line and " and " in line:
+                self.counts["matching"] += 1
+                sub = 0.3 + 0.4 * min(1.0, self.counts["matching"] / (n * 6.0))
+            elif "Adding" in line and ("shot" in line.lower() or "image" in line.lower()) or "added to reconstruction" in line:
+                self.counts["added"] += 1
+                sub = 0.7 + 0.3 * min(1.0, self.counts["added"] / n)
+        elif key == "openmvs" and ("depth-map" in line.lower() or "depth map" in line.lower()):
+            self.counts["depth"] += 1
+            sub = 0.9 * min(1.0, self.counts["depth"] / n)
+        m = _PCT.search(line)
+        if sub is None and m and "RMS" not in line:
+            v = float(m.group(1))
+            if 0 <= v <= 100:
+                sub = v / 100.0
+        if sub is not None:
+            self.sub = max(self.sub, min(sub, 0.98))
+
+    def set_floor(self, pct: float):
+        self.floor = max(self.floor, float(pct))
+
+    def value(self) -> float:
+        import math
+        if self.done:
+            self.best = 100.0
+            return 100.0
+        start, end = self._span(self.k)
+        span = end - start
+        # time creep: the stage's expected length is its share of the whole run
+        tau = max(self.expected_s * span / 100.0, 5.0)
+        creep = 0.9 * (1.0 - math.exp(-(self.clock() - self.stage_t0) / tau))
+        frac = max(self.sub, creep)
+        v = start + span * min(frac, 0.98)
+        if self.k < 0:                         # before the first stage line
+            v = min(2.0, 2.0 * (self.clock() - self.t0) / 30.0)
+        self.best = max(self.best, v, self.floor)
+        return min(self.best, 99.5)
 
 
 def collect_outputs(work_dir: str) -> dict:
