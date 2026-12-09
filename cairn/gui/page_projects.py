@@ -590,9 +590,6 @@ class ProjectsPage(QtWidgets.QWidget):
         self.search.setFixedWidth(240)
         self.search.textChanged.connect(self._fill_tree)
         top.addWidget(self.search)
-        b = QtWidgets.QPushButton("＋  New customer")
-        b.clicked.connect(self.add_customer)
-        top.addWidget(b)
         b = QtWidgets.QPushButton("📁  Projects folder…")
         b.setToolTip("Choose where surveys are saved: Projects folder › Customer › Site › Section › date")
         b.clicked.connect(self.choose_projects_folder)
@@ -986,9 +983,6 @@ class ProjectsPage(QtWidgets.QWidget):
 
     def _key_menu(self, key, gpos):
         if not key:
-            m = QtWidgets.QMenu(self)
-            m.addAction("New customer…", self.add_customer)
-            m.exec(gpos)
             return
         m = QtWidgets.QMenu(self)
         if key[0] == "section":
