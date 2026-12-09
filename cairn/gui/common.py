@@ -16,32 +16,7 @@ from ..core.project import Project
 # cut/fill, maps) are not part of the theme. The theme can be switched while
 # the program runs: T and STATUS are updated in place and theme_bus().changed
 # tells widgets that draw their own colours to repaint.
-THEMES = {
-    "dark": dict(
-        bg="#000000", surface="#1c1c1e", surface2="#2c2c2e", header="#1c1c1e", hover="#3a3a3c",
-        border="#2c2c2e", border2="#3a3a3c", grid="#2c2c2e", ink="#f2f2f7", ink2="#98989f",
-        disabled="#636366", placeholder="#6e6e73", accent="#30b0c7", accent_dark="#2596ab",
-        accent_text="#5ac8dc", accent_ink="#ffffff", checked="#13525e", selection="#13525e",
-        seg="#2c2c2e", seg_sel="#636366", log="#111113", link="#64d2ff", link_visited="#bf9fff",
-        sidebar="#1c1c1e", nav_text="#f2f2f7", nav_muted="#98989f", nav_selected="#30b0c7",
-        nav_hover="#2c2c2e", plot_bg="#111113", plot_fg="#98989f", review="#f2c14e",
-        warn_text="#ff9f0a", banner="#13414a", scheme="dark",
-    ),
-    "light": dict(
-        bg="#f2f2f7", surface="#ffffff", surface2="#e9e9ee", header="#ffffff", hover="#dedee5",
-        border="#e3e3e8", border2="#c7c7cc", grid="#e5e5ea", ink="#1c1c1e", ink2="#6c6c70",
-        disabled="#aeaeb2", placeholder="#8e8e93", accent="#0f8fa8", accent_dark="#0b7489",
-        accent_text="#0b7489", accent_ink="#ffffff", checked="#cdeef4", selection="#cdeef4",
-        seg="#e3e3e8", seg_sel="#ffffff", log="#fafafc", link="#0a64c8", link_visited="#6a4ce2",
-        sidebar="#ffffff", nav_text="#1c1c1e", nav_muted="#6c6c70", nav_selected="#0f8fa8",
-        nav_hover="#e9e9ee", plot_bg="#e9e9ee", plot_fg="#6c6c70", review="#9a6700",
-        warn_text="#b45309", banner="#d6f0f5", scheme="light",
-    ),
-}
-STATUS_SETS = {
-    "light": {"good": "#0aac23", "warning": "#fbb315", "serious": "#f18a59", "critical": "#dc3c3d"},
-    "dark": {"good": "#3ccf55", "warning": "#fbb315", "serious": "#f18a59", "critical": "#f26d6e"},
-}
+from ..core.theme import STATUS_SETS, THEMES  # noqa: E402  (shared with the web version)
 THEME_CHOICES = [("dark", "Dark"), ("light", "Light"), ("system", "Follow Windows")]
 DEFAULT_THEME = "dark"
 RADIUS, PILL, CARD = 10, 13, 14          # corner radii: fields, buttons, cards (a radius over half the height is dropped by Qt)
@@ -223,6 +198,9 @@ QPlainTextEdit#log {{ font-family: Consolas, 'DejaVu Sans Mono', monospace; font
 QWidget#side {{ background: {c['sidebar']}; border-radius: {CARD}px; }}
 QWidget#side QLabel {{ background: transparent; }}
 QLabel#projlabel {{ color: {c['nav_muted']}; padding: 10px 16px; font-size: {fs - 1}pt; }}
+QToolButton#userbtn {{ text-align: left; color: {c['nav_text']}; background: transparent; border: none; border-radius: 8px; padding: 6px 12px; margin: 0 6px; font-weight: 600; }}
+QToolButton#userbtn:hover {{ background: {c['nav_hover']}; }}
+QToolButton#userbtn::menu-indicator {{ image: none; }}
 QListWidget#nav {{ background: transparent; border: none; color: {c['nav_text']}; font-size: {fs + 0.5}pt; outline: 0; padding: 0 8px; }}
 QListWidget#nav::item {{ padding: 7px 8px; border-radius: 8px; margin: 1px 0; border: none; }}
 QListWidget#nav::item:selected {{ background: {c['nav_selected']}; color: #ffffff; }}
@@ -898,3 +876,15 @@ class ColorButton(QtWidgets.QToolButton):
         self.setIcon(QtGui.QIcon(pm))
         self.setIconSize(pm.size())
         self.setText(label or (shown.upper() if own else "Material colour"))
+
+
+def record(page, what: str, detail: str = "", save: bool = True):
+    """Note a step in the open survey's history under the signed-in person (and save it, so the
+    other computers and the Status page see it)."""
+    from ..core import activity
+    st = page.state
+    activity.log(st.project, what, detail)
+    st.mark_dirty()
+    win = page.window()
+    if save and st.project.path and hasattr(win, "save_project"):
+        win.save_project()

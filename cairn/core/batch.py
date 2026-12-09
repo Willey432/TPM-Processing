@@ -142,6 +142,7 @@ class BatchJob:
     summary: str = ""
     review_notes: list = field(default_factory=list)
     delivered_to: str = ""
+    added_by: str = ""             # who sent it (the person signed in)
 
     @property
     def status_label(self) -> str:
@@ -246,6 +247,8 @@ class BatchQueue:
         if not info["images_dir"]:
             raise RuntimeError("This survey has no photos. Add the flight's photos on the Photos & processing page first.")
         kw.setdefault("auto_detect", True)
+        from .activity import current_user
+        kw.setdefault("added_by", current_user())
         return self.add_job(info["site"], info["images_dir"], customer=info["customer"], template=info["previous"],
                             out_dir=os.path.dirname(path), project_path=path, node_pref=node_url, **kw)
 
@@ -439,7 +442,10 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     # volumes & reports -----------------------------------------------------------
     files: list[str] = []
     report_dir = os.path.join(job.out_dir, "Report")
-    survey_job = bool(existing)      # a survey from Photos & processing: the piles still need checking by a
+    survey_job = bool(existing)
+    if survey_job:
+        from . import activity
+        activity.log(p, activity.PROCESSED, "on the processing server", who=job.added_by or "Server")      # a survey from Photos & processing: the piles still need checking by a
     if survey_job:                   # person and the report is made on the Report page, so none is written
         p.report.piles_checked = "no"
     if p.stockpiles:

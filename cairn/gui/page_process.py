@@ -467,6 +467,8 @@ class ProcessPage(QtWidgets.QWidget):
         p = self.state.project
         if p.report.work != key:
             p.report.work = key
+            from ..core import activity
+            activity.log(p, activity.WORK, G.WORKS[key])
             self.state.mark_dirty()
             win = self.window()
             if p.path and hasattr(win, "save_project"):
@@ -613,6 +615,8 @@ class ProcessPage(QtWidgets.QWidget):
             return
         p.odm_dir = wd
         self._run_info = {"name": p.name, "images": len(imgs), "preset": opt.preset}
+        from ..core import activity
+        activity.log(p, activity.PROCESSING, "on this computer")
         self.state.mark_dirty()
         self.log.clear()
         self._new_progress(len(imgs), opt.preset)
@@ -685,6 +689,11 @@ class ProcessPage(QtWidgets.QWidget):
         opt = self.options()
         p.processing = opt.to_dict()
         p.processing["extra_args"] = self.extra.text().strip()
+        from ..core import activity
+        activity.log(p, activity.PROCESSING, f"on {d.name}")
+        self.state.mark_dirty()
+        if hasattr(self.window(), "save_project"):
+            self.window().save_project()
         try:
             job = bp.add_survey(p.path, d.url, preset=opt.preset, gcp_file=opt.gcp_file,
                                 extra_args=opt.extra_args)
@@ -914,6 +923,8 @@ class ProcessPage(QtWidgets.QWidget):
         self._set_bar(100, animate=False)
         self.stage.setText("Finished")
         self._apply_outputs(outs)
+        from ..core import activity
+        activity.log(self.state.project, activity.PROCESSED, "on this computer")
 
     def _apply_outputs(self, outs: dict):
         p = self.state.project

@@ -18,6 +18,7 @@ hiddenimports += collect_submodules("pyqtgraph", filter=lambda n: not any(
     k in n for k in (".examples", ".jupyter", "canvas.TransformGuiTemplate_pyqt", "Template_pyqt")))
 datas += collect_data_files("pyqtgraph", excludes=["**/examples/**"])
 datas += [(os.path.join(SPECPATH, "..", "cairn", "gui", "fonts"), "cairn/gui/fonts")]   # Inter (SIL OFL)
+datas += [(os.path.join(SPECPATH, "..", "cairn", "web", "static"), "cairn/web/static")]   # phone & tablet pages
 hiddenimports += collect_submodules("OpenGL") + ["scipy.special._cdflib"]
 
 a = Analysis(

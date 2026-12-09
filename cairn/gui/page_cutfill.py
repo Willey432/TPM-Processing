@@ -323,6 +323,9 @@ class CutFillPage(QtWidgets.QWidget):
         res = self.result
 
         def done(files):
+            from ..core import activity
+            from .common import record
+            record(self, activity.REPORT, "Cut / fill report")
             self.state.status.emit("Cut / fill report saved with the survey: "
                                    + ", ".join(os.path.basename(f) for f in files))
             pages = getattr(self.window(), "pages", {}) or {}

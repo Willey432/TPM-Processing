@@ -588,6 +588,8 @@ class PilesPage(QtWidgets.QWidget):
         p = self.state.project
         p.report.piles_checked = "yes" if on else "no"
         self._sync_done()
+        from ..core import activity
+        activity.log(p, activity.PILES_DONE if on else activity.EDITED, "" if on else "Stockpiles reopened")
         self.state.mark_dirty()
         if p.path:                      # saved at once, so the Status page sees it
             win = self.window()
@@ -1617,6 +1619,8 @@ class PilesPage(QtWidgets.QWidget):
             if c.metrics.get("note"):
                 notes.append(f"pile {pid} {c.metrics['note']}")
         if added:
+            from ..core import activity
+            activity.log(self.p, activity.PILES, f"{len(added)} found")
             self.state.mark_dirty()
         self.refresh_all()
         self._show_set_aside(aside)

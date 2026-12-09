@@ -10,6 +10,7 @@ import socket
 import time
 
 STALE_S = 12 * 3600          # a note older than this is from a computer that didn't close properly
+WEB_STALE_S = 20 * 60        # a phone or tablet's note lasts this long after its last change
 
 
 def _note(path: str) -> str:
@@ -38,7 +39,7 @@ def holder(path: str) -> dict | None:
             info = json.load(f)
     except (OSError, ValueError):
         return None
-    if _mine(info) or time.time() - float(info.get("time", 0)) > STALE_S:
+    if _mine(info) or time.time() - float(info.get("time", 0)) > (WEB_STALE_S if info.get("web") else STALE_S):
         return None
     return info
 
@@ -68,9 +69,12 @@ def release(path: str) -> None:
 
 
 def describe(info: dict) -> str:
-    who = info.get("computer") or "another computer"
-    if info.get("user"):
-        who += f" ({info['user']})"
+    if info.get("web"):
+        who = f"{info.get('user') or 'someone'} on a phone or tablet"
+    else:
+        who = info.get("computer") or "another computer"
+        if info.get("user"):
+            who += f" ({info['user']})"
     mins = max(0, int((time.time() - float(info.get("time", 0))) / 60))
     when = "just now" if mins < 2 else (f"{mins} minutes ago" if mins < 120 else f"{mins // 60} hours ago")
     return f"{who}, since {when}"

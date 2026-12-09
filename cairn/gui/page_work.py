@@ -10,7 +10,9 @@ from datetime import datetime
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core import activity as A
 from ..core import stages as G
+from ..core.stages import last_line, survey_history  # noqa: F401  (used here and by Projects)
 from .common import STATUS, T, h1, muted, nav_icon, open_path, theme_bus
 
 
@@ -101,6 +103,40 @@ class _WorkBase(QtWidgets.QWidget):
 
     def refresh(self):
         raise NotImplementedError
+
+
+class HistoryDialog(QtWidgets.QDialog):
+    """Who did what on one survey, and when."""
+
+    def __init__(self, s, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("History")
+        self.resize(640, 460)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        t = QtWidgets.QLabel(f"{_place(s)}  ·  {s.section_label}  ·  {s.date}")
+        t.setObjectName("emptytitle")
+        lay.addWidget(t)
+        h = list(reversed(survey_history(s)))
+        lay.addWidget(muted("Newest first. Each step is credited to the person signed in when it was done."
+                            if h else "Nothing recorded yet: steps are recorded from this update on."))
+        tb = QtWidgets.QTableWidget(len(h), 3)
+        tb.setHorizontalHeaderLabels(["When", "Who", "What"])
+        tb.verticalHeader().setVisible(False)
+        tb.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        tb.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        tb.setShowGrid(False)
+        tb.setColumnWidth(0, 170)
+        tb.setColumnWidth(1, 140)
+        tb.horizontalHeader().setStretchLastSection(True)
+        for r, e in enumerate(h):
+            tb.setItem(r, 0, QtWidgets.QTableWidgetItem(A.when_text(e.get("when", ""))))
+            tb.setItem(r, 1, QtWidgets.QTableWidgetItem(e.get("who", "")))
+            tb.setItem(r, 2, QtWidgets.QTableWidgetItem(A.describe(e)))
+        lay.addWidget(tb, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
 
 
 def _place(s) -> str:
@@ -243,6 +279,12 @@ class StatusPage(_WorkBase):
             row.addWidget(muted(f"{j.progress:.0f}%"))
         row.addStretch(1)
         lay.addLayout(row)
+        ll = last_line(s)
+        if ll:
+            who = muted(ll)
+            who.setWordWrap(True)
+            who.setStyleSheet(who.styleSheet() + ";background:transparent; font-size:12px")
+            lay.addWidget(who)
         b.setMinimumHeight(lay.sizeHint().height())
         b.setStyleSheet(f"QPushButton#workcard {{ text-align:left; background:{T['surface2']}; "
                         f"border:1px solid {T['border']}; border-radius:10px; padding:0; }}"
@@ -283,7 +325,7 @@ class StatusPage(_WorkBase):
 class ReportsPage(_WorkBase):
     """Recently finished reports, newest first, to send out to customers."""
 
-    COLS = ["", "Customer", "Site", "Work", "Survey date", "Report made", "Files", "Sent"]
+    COLS = ["", "Customer", "Site", "Work", "Survey date", "Report made", "Made by", "Files", "Sent"]
 
     def __init__(self, state, parent=None):
         super().__init__(state, parent)
@@ -311,7 +353,7 @@ class ReportsPage(_WorkBase):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         hh = self.table.horizontalHeader()
-        for i, w in enumerate((26, 170, 170, 120, 110, 140, 230, 90)):
+        for i, w in enumerate((26, 160, 160, 110, 100, 140, 120, 120, 200)):
             self.table.setColumnWidth(i, w)
         hh.setStretchLastSection(True)
         self.table.doubleClicked.connect(lambda *_: self.open_pdf())
@@ -355,21 +397,22 @@ class ReportsPage(_WorkBase):
         for r, (t, st, s, files) in enumerate(rows):
             made = datetime.fromtimestamp(t) if t else None
             kinds = sorted({os.path.splitext(f)[1][1:].upper() for f in files})
+            rep = A.last(s.history, A.REPORT)
+            sent = G.sent_info(s.path)
             vals = ["", s.customer, s.site, G.WORKS.get(G.work_of(s), s.section_label), s.date,
-                    f"{made:%a %d %b %H:%M}" if made else "", ", ".join(kinds),
-                    "Sent" if st == G.SENT else "Not yet"]
+                    f"{made:%a %d %b %H:%M}" if made else "", (rep or {}).get("who", ""), ", ".join(kinds),
+                    (f"Sent by {sent.get('by') or 'someone'}, {A.when_text(sent.get('sent_on', ''))}"
+                     if st == G.SENT else "Not yet")]
             for c, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v)
                 if c == 0:
                     it.setData(QtCore.Qt.UserRole, s.path)
                     it.setText("●")
                     it.setForeground(QtGui.QColor(_tone(st)))
-                if c == 7:
+                if c == 8:
                     it.setForeground(QtGui.QColor(STATUS["good"] if st == G.SENT else T["ink"]))
-                if st == G.SENT:
-                    f = it.font()
-                    it.setForeground(QtGui.QColor(T["ink2"])) if c not in (0, 7) else None
-                    it.setFont(f)
+                elif st == G.SENT and c:
+                    it.setForeground(QtGui.QColor(T["ink2"]))
                 self.table.setItem(r, c, it)
             if s.path == sel_path:
                 self.table.selectRow(r)
@@ -433,6 +476,7 @@ class ReportsPage(_WorkBase):
         m.addSeparator()
         m.addAction("Open folder", self.open_folder)
         m.addAction("Open survey", lambda: self.open(row[2].path, "report"))
+        m.addAction("History…", lambda: HistoryDialog(row[2], self).exec())
         m.addSeparator()
         m.addAction(self.b_sent.text(), self.toggle_sent)
         m.exec(self.table.viewport().mapToGlobal(pos))

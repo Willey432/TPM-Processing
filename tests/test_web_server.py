@@ -1,0 +1,134 @@
+"""The phone/tablet web server: sign-in, the survey list, map tiles, pile edits, the report and the edit lock."""
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.cookiejar import CookieJar
+
+import pytest
+
+from cairn.core import editlock
+from cairn.demo import make_demo
+from cairn.web.server import make_server
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory):
+    root = tmp_path_factory.mktemp("projects")
+    folder = root / "Acme" / "North Pit" / "Stockpiles" / "2026-11-14"
+    folder.mkdir(parents=True)
+    tpm = make_demo(str(folder))
+    os.environ["HOME"] = str(root)          # (sessions file goes here, not in the real home)
+    srv = make_server(str(root), port=0, host="127.0.0.1")
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield {"root": str(root), "tpm": tpm, "url": f"http://127.0.0.1:{srv.server_address[1]}", "srv": srv}
+    srv.shutdown()
+    srv.server_close()
+
+
+def client(base):
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+
+    def call(path, body=None, header=True):
+        req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **({"X-TPM": "1"} if header else {})})
+        try:
+            r = op.open(req, timeout=300)
+            data = r.read()
+            return r.status, (json.loads(data) if "json" in r.headers.get("Content-Type", "") else data)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+    return call
+
+
+def test_sign_in_and_surveys(site):
+    c = client(site["url"])
+    assert c("/api/surveys")[0] == 401
+    assert c("/api/users", {"name": "Sam", "password": "pw1234"}, header=False)[0] == 400   # needs the app's header
+    assert c("/api/users", {"name": "Sam", "password": "pw1234"}) == (200, {"me": "Sam"})
+    st, d = c("/api/surveys")
+    assert st == 200 and len(d["surveys"]) == 1
+    s = d["surveys"][0]
+    assert s["id"] == "Acme/North Pit/Stockpiles/2026-11-14/" + os.path.basename(site["tpm"])
+    assert s["stage_label"] and s["n_piles"] > 0
+
+    other = client(site["url"])
+    assert other("/api/login", {"name": "Sam", "password": "wrong"})[0] == 403
+    assert other("/api/login", {"name": "sam", "password": "pw1234"}) == (200, {"me": "Sam"})
+
+
+def test_paths_stay_inside_the_projects_folder(site):
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    for bad in ("../../etc/passwd", "../x.tpm", "/etc/passwd", ""):
+        assert c("/api/survey?id=" + urllib.parse.quote(bad))[0] in (400, 404)
+    sid = urllib.parse.quote(c("/api/surveys")[1]["surveys"][0]["id"])
+    assert c(f"/api/file?id={sid}&name=..%2F..%2Fsecret.pdf")[0] == 404
+
+
+def test_tiles_edit_report_and_history(site):
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = c("/api/surveys")[1]["surveys"][0]["id"]
+    q = urllib.parse.quote(sid)
+    st, sv = c("/api/survey?id=" + q)
+    assert st == 200 and sv["map"]["kind"] == "ortho" and sv["piles"]
+    st, png = c(f"/api/tile?id={q}&z=0&x=0&y=0")
+    assert st == 200 and png[:4] == b"\x89PNG"
+
+    p = sv["piles"][0]
+    cx = sum(x for x, _ in p["polygon"]) / len(p["polygon"])
+    cy = sum(y for _, y in p["polygon"]) / len(p["polygon"])
+    smaller = [[cx + 0.7 * (x - cx), cy + 0.7 * (y - cy)] for x, y in p["polygon"]]
+    st, sv2 = c("/api/pile", {"id": sid, "pile": p["id"], "polygon": smaller})
+    assert st == 200
+    p2 = next(x for x in sv2["piles"] if x["id"] == p["id"])
+    assert 0 < p2["m3"] < p["m3"]
+
+    st, sv3 = c("/api/report", {"id": sid})
+    assert st == 200 and any(f.endswith(".pdf") for f in sv3["reports"])
+    assert sv3["piles_checked"] == "yes"
+    assert sv3["history"][0]["who"] == "Sam" and sv3["history"][0]["what"] == "report"
+    st, d = c("/api/surveys?fresh=1")
+    assert d["surveys"][0]["stage"] == "ready" and "Sam" in d["surveys"][0]["last"]
+
+    st, d = c("/api/sent", {"id": sid, "sent": True})
+    assert st == 200 and d["sent"]["by"] == "Sam"
+
+
+def test_desktop_edit_lock_is_respected(site):
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = c("/api/surveys")[1]["surveys"][0]["id"]
+    with open(site["tpm"] + ".editing", "w", encoding="utf-8") as f:
+        json.dump(dict(editlock.me(), computer="OFFICE-PC", user="jordan", time=time.time()), f)
+    try:
+        st, sv = c("/api/survey?id=" + urllib.parse.quote(sid))
+        assert "OFFICE-PC" in sv["locked_by"]
+        st, d = c("/api/done", {"id": sid, "on": False})
+        assert st == 409 and "editing" in d["error"]
+        assert c("/api/done", {"id": sid, "on": False, "force": True})[0] == 200
+    finally:
+        os.remove(site["tpm"] + ".editing")
+
+
+def test_theme_is_the_desktop_theme(site):
+    from cairn.core.theme import THEMES
+    st, css = client(site["url"])("/theme.css")
+    css = css.decode() if isinstance(css, bytes) else css
+    assert st == 200 and THEMES["dark"]["accent"] in css and THEMES["light"]["accent"] in css
+
+
+def test_desktop_sees_the_phone_editing(site):
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = c("/api/surveys")[1]["surveys"][0]["id"]
+    assert c("/api/done", {"id": sid, "on": True})[0] == 200
+    h = editlock.holder(site["tpm"])
+    assert h and h["web"] and "Sam on a phone or tablet" in editlock.describe(h)
+    assert c("/api/close", {"id": sid})[0] == 200
+    assert editlock.holder(site["tpm"]) is None

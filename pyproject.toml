@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tpm-processing"
-version = "0.30.0"
+version = "0.31.0"
 description = "TPM Processing: drone photogrammetry and stockpile volumetrics for aggregate sites"
 requires-python = ">=3.10"
 dependencies = [
@@ -24,3 +24,4 @@ include = ["cairn*"]
 
 [tool.setuptools.package-data]
 "cairn.gui" = ["fonts/*"]
+"cairn.web" = ["static/*"]

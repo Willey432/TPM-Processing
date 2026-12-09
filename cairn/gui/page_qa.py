@@ -373,6 +373,9 @@ class QAPage(QtWidgets.QWidget):
             if p.report.work not in ("contours",) and not p.report.work:
                 p.report.work = "contours"
                 self.state.mark_dirty()
+            from ..core import activity
+            from .common import record
+            record(self, activity.REPORT, "Contour map")
             self.state.status.emit(f"Contour map saved with the survey: {os.path.basename(out)}")
             pages = getattr(self.window(), "pages", {}) or {}
             if "projects" in pages and p.path:

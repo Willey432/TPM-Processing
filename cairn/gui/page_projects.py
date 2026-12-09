@@ -18,7 +18,7 @@ from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
 from .common import T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
-from .page_work import stage_pill
+from .page_work import HistoryDialog, last_line, stage_pill
 
 ROLE = QtCore.Qt.UserRole
 KIND_ICON = {"photos": "📷", "cloud": "☁", "dsm": "⛰", "ortho": "🗺", "report": "📄"}
@@ -1014,6 +1014,8 @@ class ProjectsPage(QtWidgets.QWidget):
             m.addAction("Open survey", lambda: self.open_survey(key[1]))
             m.addAction("Open in 3D", lambda: self.open_survey(key[1], "piles", view3d=True))
             m.addAction("Open folder", lambda: open_path(os.path.dirname(key[1])))
+            if info is not None:
+                m.addAction("History…", lambda: HistoryDialog(info, self).exec())
             reps = G.report_files(key[1])
             if reps:
                 m.addSeparator()
@@ -1622,6 +1624,13 @@ class ProjectsPage(QtWidgets.QWidget):
                     row_.addWidget(r_)
                 row_.addStretch(1)
                 bl_.addLayout(row_)
+                ll_ = last_line(s_)
+                if ll_:
+                    h_ = muted(ll_)
+                    h_.setWordWrap(True)
+                    h_.setStyleSheet(h_.styleSheet() + ";font-size:12px")
+                    h_.setToolTip("Right-click ▸ History… for every step")
+                    bl_.addWidget(h_)
                 b.setMinimumHeight(bl_.sizeHint().height())
                 b.setStyleSheet(f"QPushButton#datechip {{ text-align:left; padding:0; border-radius:10px; "
                                 f"background:{T['surface2']}; border:1px solid {T['border']}; }}"

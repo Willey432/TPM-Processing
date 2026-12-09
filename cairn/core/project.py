@@ -198,6 +198,7 @@ class Project:
     checkpoints_format: str = "PNEZD"
     previous_survey: str = ""           # the same site's earlier survey (project file) piles are compared with
     ignored: list = field(default_factory=list)   # outlines marked "not a pile": searches leave them out
+    history: list = field(default_factory=list)   # who did what, when: [{who, what, detail, when}] (activity.py)
     _cache: dict = field(default_factory=dict, repr=False, compare=False)
     # a folder being processed now: its files are left closed, so ODM can replace them (Windows)
     _hold_dir: str = field(default="", repr=False, compare=False)
@@ -247,6 +248,7 @@ class Project:
         self.material_slots = dict(template.material_slots)
         self.vertical_accuracy_m, self.volume_cell_m = template.vertical_accuracy_m, template.volume_cell_m
         self.report = ReportInfo(**asdict(template.report))
+        self.report.piles_checked = ""
         self.report.survey_date = ""
         self.cutfill = deepcopy(template.cutfill)
         self.checkpoints_format = template.checkpoints_format
@@ -465,6 +467,7 @@ class Project:
             "previous_survey": rel(self.previous_survey),
             "map_rotation": self.map_rotation,
             "ignored": self.ignored,
+            "history": self.history,
         }
 
     def save(self, path: str | None = None):
@@ -510,6 +513,7 @@ class Project:
         p.cutfill.reference_path = a(p.cutfill.reference_path)
         p.processing = d.get("processing", {})
         p.ignored = [[(float(x), float(y)) for x, y in q] for q in d.get("ignored", []) if len(q) >= 3]
+        p.history = [e for e in d.get("history", []) if isinstance(e, dict)]
         try:
             p.map_rotation = float(d.get("map_rotation", 0.0)) % 360.0
         except (TypeError, ValueError):

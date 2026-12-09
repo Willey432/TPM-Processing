@@ -55,7 +55,7 @@ def sent_info(survey_path: str) -> dict:
         return {}
 
 
-def mark_sent(survey_path: str, sent: bool = True, note: str = ""):
+def mark_sent(survey_path: str, sent: bool = True, note: str = "", by: str = ""):
     """Tick (or untick) the survey's report as sent to the customer."""
     p = os.path.join(report_dir(survey_path), SENT_FILE)
     if not sent:
@@ -66,8 +66,9 @@ def mark_sent(survey_path: str, sent: bool = True, note: str = ""):
         return
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
+        from .activity import current_user
         json.dump({"sent_on": datetime.now().isoformat(timespec="minutes"), "report_time": report_time(survey_path),
-                   "note": note}, f)
+                   "note": note, "by": by or current_user()}, f)
 
 
 def is_sent(survey_path: str) -> bool:
@@ -127,3 +128,23 @@ def work_of(info) -> str:
         return w
     sec = getattr(info, "section_label", "") or ""
     return {"Stockpiles": "stockpiles", "Site Maps": "contours"}.get(sec, "")
+
+
+def survey_history(s) -> list[dict]:
+    """The survey's history plus its "sent" tick (kept beside the reports), oldest first."""
+    h = list(getattr(s, "history", []) or [])
+    sent = sent_info(s.path)
+    if sent.get("sent_on"):
+        h.append({"who": sent.get("by") or "Unknown", "what": "sent", "detail": sent.get("note", ""),
+                  "when": sent["sent_on"]})
+    return sorted(h, key=lambda e: e.get("when", ""))
+
+
+def last_line(s) -> str:
+    """'Report made · Sam · today 2:40 pm' for the newest step."""
+    from . import activity as _A
+    h = survey_history(s)
+    if not h:
+        return ""
+    e = h[-1]
+    return f"{_A.LABEL.get(e.get('what'), e.get('what', ''))} · {e.get('who', '')} · {_A.when_text(e.get('when', ''))}"

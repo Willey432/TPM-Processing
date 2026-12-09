@@ -85,6 +85,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.nav.addItem(it)
             self._nav_items[key] = it
         sl.addWidget(self.nav, 1)
+        self.user_btn = QtWidgets.QToolButton()
+        self.user_btn.setObjectName("userbtn")
+        self.user_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.user_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        um = QtWidgets.QMenu(self.user_btn)
+        um.addAction("Switch user…", self.switch_user)
+        um.addAction("Change password…", self.change_password)
+        self.user_btn.setMenu(um)
+        sl.addWidget(self.user_btn)
         self.proj_label = QtWidgets.QLabel("")
         self.proj_label.setObjectName("projlabel")
         self.proj_label.setWordWrap(True)
@@ -94,6 +103,7 @@ class MainWindow(QtWidgets.QMainWindow):
         hl.addWidget(self.stack, 1)
         self.setCentralWidget(root)
         self._paint_nav()
+        self._show_user()
         theme_bus().changed.connect(self._retheme)
 
         s = self.state
@@ -147,6 +157,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Open demo project (simulated quarry)", self.open_demo)
         m.addAction("Processing queue", lambda: self.show_page("batch"), QtGui.QKeySequence("Ctrl+B"))
         m.addSeparator()
+        m.addAction("Switch user…", self.switch_user)
+        m.addAction("Change password…", self.change_password)
+        m.addSeparator()
         m.addAction("E&xit", self.close, QtGui.QKeySequence.Quit)
         t = mb.addMenu("&Project")
         t.addAction("Materials && densities…", self.edit_materials)
@@ -185,6 +198,24 @@ class MainWindow(QtWidgets.QMainWindow):
         rec = [p for p in (s.value("recent", []) or []) if p != path]
         s.setValue("recent", [path] + rec[:9])
         self._fill_recent()
+
+    def _show_user(self):
+        from ..core.activity import current_user
+        name = current_user()
+        self.user_btn.setText(f"👤  {name}" if name else "👤  Sign in")
+        self.user_btn.setToolTip("Signed in as " + name if name else "")
+
+    def switch_user(self):
+        from .signin import sign_in
+        if sign_in(self, switching=True):
+            self._show_user()
+            self.state.status.emit("Signed in.")
+
+    def change_password(self):
+        from ..core.activity import current_user
+        from .signin import ChangePasswordDialog
+        if current_user() and ChangePasswordDialog(current_user(), self).exec():
+            self.state.status.emit("Password changed.")
 
     def _update_title(self):
         p = self.state.project
@@ -292,6 +323,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if r != QtWidgets.QMessageBox.Save:
                 return False
         try:
+            if self.state.dirty:
+                from ..core import activity
+                activity.log(self.state.project, activity.EDITED)      # who last changed it, and when
             self.state.project.save()
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, APP_NAME, f"Save failed:\n{exc}")
@@ -527,6 +561,8 @@ def cli(argv) -> int | None:
          python -m cairn --demo <folder>                           build the simulated demo project
          python -m cairn --batch [queue.json]                      run the batch queue until it is empty
                                                                    (default: Documents/TPM Processing Batch/queue.json)
+         python -m cairn --web [--root <projects folder>] [--port 8765]
+                                                                   serve the projects to phones and tablets
     Returns an exit code, or None when no CLI command was given."""
     if len(argv) >= 2 and argv[1] in ("--help", "-h"):
         print(f"{APP_NAME} {__version__}\n" + cli.__doc__)
@@ -551,6 +587,18 @@ def cli(argv) -> int | None:
         for j in q.jobs:
             print(f"{j.status_label:18} {j.site:30} {j.summary or j.message}")
         return 0
+    if len(argv) >= 2 and argv[1] == "--web":
+        from ..web.server import serve
+        args = argv[2:]
+
+        def opt(name, default):
+            return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+        root = opt("--root", "")
+        if not root:
+            from .page_projects import library_roots
+            root = library_roots()[0]
+        serve(root, int(opt("--port", "8765")))
+        return 0
     if len(argv) >= 3 and argv[1] == "--demo":
         from ..demo import make_demo
         print(make_demo(argv[2]))
@@ -570,6 +618,9 @@ def main(argv=None):
     app = QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     apply_theme(app)
+    from .signin import sign_in
+    if not sign_in():
+        return 0
     w = MainWindow()
     if getattr(w, "_start_maximized", False):
         w.showMaximized()

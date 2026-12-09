@@ -103,6 +103,44 @@ The program used to be called Cairn. After updating:
   survey's date card on Projects shows its stage and report files (right-click to open them).
 * **Check & export** lists finished reports, newest first: open one, send it, then **Mark as sent**.
 
+## Who did what (sign in)
+
+* TPM Processing starts with a **sign-in**: pick your name and enter your password (**New person** adds
+  someone). The names and passwords are kept in the projects folder (`.tpm-users.json`, passwords stored
+  only as salted hashes), so every computer, phone and tablet shares them.
+* Each survey keeps a **history**: processing started and finished, piles changed, *Stockpiles done*, each
+  report made and when it was sent, with who did it and when. Status cards and Projects date cards show the
+  last step ("Report made · Sam · today 2:40 pm"); right-click a survey ▸ **History…** for the whole list.
+  **Check & export** shows who made each report and who sent it.
+* Switch person or change your password from your name at the bottom of the sidebar (or the File menu).
+
+## On your iPhone or iPad
+
+Measure piles and make reports from a phone or tablet. Point clouds are still made on your computers;
+the phone works on the processing server's projects folder through the server.
+
+1. On the processing server (where the projects folder is), run `processing_server.bat web` and leave the
+   window open. It shows the address to open, e.g. `http://DESKTOP:8765`. (Run
+   `processing_server.bat firewall` once, as administrator, so your own devices can reach it.)
+2. On the iPhone or iPad, open that address in Safari. Away from the office, turn on Tailscale first.
+   *Share ▸ Add to Home Screen* makes it an app icon.
+3. Sign in with the same name and password as on the computers.
+
+What you can do there, in the same look as the desktop program (light or dark, from your name):
+
+* **Status** board, **Projects** (customer ▸ site ▸ section ▸ date) and **Check & export** (open the report
+  files, **Mark sent**).
+* Open a survey: the orthomosaic map with the piles, volumes and weights. Pinch to zoom, drag to move.
+* **Find piles**: drag a box over piles; tap the ones to add, then *Add*. **Draw**: tap around a pile's foot.
+* Tap a pile to rename it, set its material, **Edit outline** (drag points; tap a small dot to add one) or
+  delete it. Volumes are worked out again on the server.
+* **Stockpiles done** and **Make the report** (PDF, Excel, CSV and map into the survey's *Report* folder).
+* Everything is recorded in the survey's history under your name. If the survey is open on a computer,
+  the phone tells you who has it, and only looks unless you choose *Edit anyway*.
+
+Keep it on your own network and Tailscale: don't forward port 8765 on your router. Cut / fill, contour
+maps and the 3D view stay on the computers for now.
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows

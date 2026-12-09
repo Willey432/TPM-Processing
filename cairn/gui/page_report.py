@@ -256,6 +256,9 @@ class ReportPage(QtWidgets.QWidget):
             if not (hasattr(win, "save_project") and win.save_project()) or not p.path:
                 return
         p.report.piles_checked = "yes"      # a report is made from checked piles
+        if not p.report.prepared_by.strip():
+            from ..core.activity import current_user
+            p.report.prepared_by = current_user()
         # reports are kept with the survey (its Report folder), where the Projects page lists them
         d = os.path.join(p.folder, "Report")
         os.makedirs(d, exist_ok=True)
@@ -272,6 +275,10 @@ class ReportPage(QtWidgets.QWidget):
 
         def done(files):
             self.state.pilesChanged.emit()
+            from ..core import activity
+            from .common import record
+            kinds = ", ".join(sorted({os.path.splitext(f)[1][1:].upper() for f in files}))
+            record(self, activity.REPORT, f"Stockpile report: {kinds}")
             self.state.status.emit(f"Report saved with the survey: {', '.join(os.path.basename(f) for f in files)}")
             win = self.window()
             pages = getattr(win, "pages", {})

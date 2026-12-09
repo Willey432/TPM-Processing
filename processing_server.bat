@@ -16,6 +16,8 @@ REM    processing_server.bat stop      stop it (tasks and results are kept)
 REM    processing_server.bat firewall  only let your other computers connect (needs administrator)
 REM    processing_server.bat projects  share a "TPM Projects" folder on this PC as the projects folder
 REM                                    for every computer (the cloud for your surveys; needs administrator)
+REM    processing_server.bat web       TPM Processing on your iPhone or iPad: serves the projects folder
+REM                                    to phones and tablets (open the address it shows in Safari)
 REM
 REM  Run it once with right-click > "Run as administrator": that also opens
 REM  Windows Firewall for your own computers (this network and Tailscale).
@@ -32,6 +34,7 @@ set "GPU="
 
 if /i "%~1"=="firewall" goto :firewall
 if /i "%~1"=="projects" goto :projects
+if /i "%~1"=="web" goto :web
 
 where docker >nul 2>nul
 if errorlevel 1 goto :nodocker
@@ -132,6 +135,9 @@ exit /b 0
 netsh advfirewall firewall delete rule name="TPM Processing server" >nul 2>nul
 netsh advfirewall firewall add rule name="TPM Processing server" dir=in action=allow protocol=TCP localport=%PORT% remoteip=LocalSubnet,100.64.0.0/10 profile=any >nul
 if errorlevel 1 (echo Could not add the firewall rule.) else (echo Firewall: your computers on this network and on Tailscale can reach port %PORT%.)
+netsh advfirewall firewall delete rule name="TPM Processing web" >nul 2>nul
+netsh advfirewall firewall add rule name="TPM Processing web" dir=in action=allow protocol=TCP localport=8765 remoteip=LocalSubnet,100.64.0.0/10 profile=any >nul
+if not errorlevel 1 echo Firewall: your phones and tablets on this network and on Tailscale can reach port 8765.
 exit /b 0
 
 :notadmin
@@ -190,3 +196,22 @@ echo In TPM Processing on each computer: Projects ^> Projects folder... and pick
 echo (sign in as %USERNAME% when Windows asks). On this PC pick %PROJ% itself.
 echo Away from the office, connect over Tailscale and use \\%COMPUTERNAME%\TPM Projects the same way.
 goto :eof
+
+:web
+REM TPM Processing for phones and tablets. Only your own devices can reach it (this network and
+REM Tailscale, once "processing_server.bat firewall" has been run); never open port 8765 to the internet.
+set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PY%" (
+  echo Run setup_windows.bat first.
+  pause
+  exit /b 1
+)
+set "PROJ=%~2"
+if "%PROJ%"=="" if exist "%SystemDrive%\TPM Projects" set "PROJ=%SystemDrive%\TPM Projects"
+if "%PROJ%"=="" (
+  "%PY%" -m cairn --web --port 8765
+) else (
+  "%PY%" -m cairn --web --root "%PROJ%" --port 8765
+)
+pause
+exit /b 0

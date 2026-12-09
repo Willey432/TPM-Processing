@@ -1,0 +1,706 @@
+/* TPM Processing for phones and tablets. Plain script, no libraries: talks to cairn/web/server.py. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+
+const S = { me: "", users: [], surveys: [], version: "" };
+
+// ------------------------------------------------------------------ theme (same choice as the desktop: dark or light)
+function applyTheme() {
+  const t = localStorage.getItem("tpm_theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  document.documentElement.dataset.theme = t;
+  $('meta[name="theme-color"]').content = t === "light" ? "#ffffff" : "#1c1c1e";
+  if (MAP.on) MAP.draw();
+}
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue("--" + v).trim();
+
+// ------------------------------------------------------------------ server calls
+class ApiError extends Error { constructor(msg, code) { super(msg); this.code = code; } }
+async function api(path, body, signal) {
+  const opt = body === undefined ? { signal } :
+    { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", "X-TPM": "1" }, signal };
+  const r = await fetch(path, opt);
+  let d = {};
+  try { d = await r.json(); } catch (e) { /* empty */ }
+  if (r.status === 401) { showLogin(); throw new ApiError("Please sign in.", 401); }
+  if (!r.ok) throw new ApiError(d.error || `Error ${r.status}`, r.status);
+  return d;
+}
+
+function toast(msg, ms = 2600) {
+  const t = h(`<div class="toast">${esc(msg)}</div>`);
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+function busy(msg, onCancel) {
+  const b = h(`<div class="busy"><div class="card"><div class="spin"></div><div>${esc(msg)}</div>
+    ${onCancel ? '<button class="btn">Cancel</button>' : ""}</div></div>`);
+  if (onCancel) $("button", b).onclick = () => { onCancel(); b.remove(); };
+  document.body.appendChild(b);
+  return () => b.remove();
+}
+function sheet(title, bodyHtml, actions) {
+  return new Promise((resolve) => {
+    const v = h(`<div class="veil"><div class="sheet"><h2>${esc(title)}</h2><div class="body"></div><div class="acts"></div></div></div>`);
+    const body = $(".body", v);
+    if (typeof bodyHtml === "string") body.innerHTML = bodyHtml; else if (bodyHtml) body.appendChild(bodyHtml);
+    const close = (val) => { v.remove(); resolve(val); };
+    for (const [label, val, cls] of actions || [["Close", null]]) {
+      const b = h(`<button class="btn ${cls || ""}">${esc(label)}</button>`);
+      b.onclick = () => close(typeof val === "function" ? val(v) : val);
+      $(".acts", v).appendChild(b);
+    }
+    v.addEventListener("click", (e) => { if (e.target === v) close(null); });
+    document.body.appendChild(v);
+    const f = $("input", v); if (f) setTimeout(() => f.focus(), 50);
+  });
+}
+const confirmSheet = (title, text, yes = "OK", cls = "primary") => sheet(title, `<p>${esc(text)}</p>`, [["Cancel", false], [yes, true, cls]]);
+
+// ------------------------------------------------------------------ sign in
+async function boot() {
+  applyTheme();
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
+  let d;
+  try { d = await api("/api/hello"); } catch (e) { document.body.textContent = "The server is not answering."; return; }
+  S.users = d.users; S.version = d.version;
+  if (d.me) { S.me = d.me; startApp(); } else showLogin(d.first);
+}
+
+function showLogin(first) {
+  $("#app").classList.add("hidden");
+  const L = $("#login");
+  L.classList.remove("hidden");
+  let newUser = !!first || !S.users.length;
+  let pick = localStorage.getItem("tpm_user") || S.users[0] || "";
+  const render = () => {
+    L.innerHTML = `<div class="card">
+      <h1>TPM Processing</h1>
+      <div class="sub" style="text-align:center">${newUser ? "Add yourself: your name goes on what you do." : "Who is working?"}</div>
+      ${newUser ? `
+        <label class="f">Your name</label><input type="text" id="lname" autocomplete="name">
+        <label class="f">Password (at least 4 characters)</label><input type="password" id="lpw" autocomplete="new-password">
+        <label class="f">Password again</label><input type="password" id="lpw2" autocomplete="new-password">` : `
+        <div class="who">${S.users.map((u) => `<button data-u="${esc(u)}" class="${u === pick ? "on" : ""}">${esc(u)}</button>`).join("")}</div>
+        <label class="f">Password</label><input type="password" id="lpw" autocomplete="current-password">`}
+      <div class="err" id="lerr"></div>
+      <div class="row" style="margin-top:10px">
+        ${S.users.length ? `<button class="btn" id="lswap">${newUser ? "Back" : "New person"}</button>` : ""}
+        <span class="spacer"></span>
+        <button class="btn primary big" id="lgo">${newUser ? "Add and sign in" : "Sign in"}</button>
+      </div></div>`;
+    L.querySelectorAll(".who button").forEach((b) => b.onclick = () => { pick = b.dataset.u; render(); $("#lpw").focus(); });
+    if ($("#lswap")) $("#lswap").onclick = () => { newUser = !newUser; render(); };
+    const go = async () => {
+      const err = $("#lerr"); err.textContent = "";
+      try {
+        let d;
+        if (newUser) {
+          if ($("#lpw").value !== $("#lpw2").value) { err.textContent = "The two passwords are not the same."; return; }
+          d = await api("/api/users", { name: $("#lname").value, password: $("#lpw").value });
+        } else {
+          if (!pick) { err.textContent = "Pick your name."; return; }
+          d = await api("/api/login", { name: pick, password: $("#lpw").value });
+        }
+        S.me = d.me; localStorage.setItem("tpm_user", d.me);
+        L.classList.add("hidden");
+        startApp();
+      } catch (e) { err.textContent = e.message; }
+    };
+    $("#lgo").onclick = go;
+    L.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }));
+    setTimeout(() => (newUser ? $("#lname") : $("#lpw")).focus(), 30);
+  };
+  render();
+}
+
+// ------------------------------------------------------------------ shell
+const ICONS = {
+  status: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="9.5" y="4" width="5" height="11" rx="1.5"/><rect x="16" y="4" width="5" height="7" rx="1.5"/>',
+  projects: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  reports: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h6"/>',
+};
+const NAV = [["status", "Status"], ["projects", "Projects"], ["reports", "Check & export"]];
+
+function startApp() {
+  $("#login").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  $("#username").textContent = S.me;
+  $("#avatar").textContent = (S.me || "?").trim().slice(0, 1).toUpperCase();
+  const mk = (key, label) => `<button class="nav" data-k="${key}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[key]}</svg><span>${label}</span></button>`;
+  $("#navlist").innerHTML = NAV.map(([k, l]) => mk(k, l)).join("");
+  $("#tabs").innerHTML = NAV.map(([k, l]) => mk(k, l)).join("") +
+    `<button class="nav" data-k="me"><span class="avatar" style="width:20px;height:20px;font-size:11px">${esc(S.me.slice(0, 1).toUpperCase())}</span><span>${esc(S.me)}</span></button>`;
+  document.querySelectorAll(".nav").forEach((b) => b.onclick = () => (b.dataset.k === "me" ? userMenu() : go(b.dataset.k)));
+  $("#userbtn").onclick = userMenu;
+  window.onhashchange = route;
+  route();
+}
+
+function go(hash) { if (location.hash.slice(1) === hash) route(); else location.hash = hash; }
+
+async function userMenu() {
+  const t = document.documentElement.dataset.theme;
+  const m = h(`<div class="menu">
+    <div class="muted small" style="padding:0 10px 8px">Signed in as <b>${esc(S.me)}</b> · version ${esc(S.version)}</div>
+    <button class="mi" data-a="theme">${t === "dark" ? "Light" : "Dark"} appearance</button>
+    <button class="mi" data-a="pw">Change password</button>
+    <button class="mi" data-a="out">Switch person / sign out</button></div>`);
+  let pickA = null;
+  m.querySelectorAll(".mi").forEach((b) => b.onclick = () => { pickA = b.dataset.a; m.closest(".veil").click(); });
+  await sheet(S.me, m, [["Close", null]]);
+  if (pickA === "theme") { localStorage.setItem("tpm_theme", t === "dark" ? "light" : "dark"); applyTheme(); }
+  if (pickA === "out") { await api("/api/logout", {}); S.me = ""; const d = await api("/api/hello"); S.users = d.users; showLogin(); }
+  if (pickA === "pw") {
+    const r = await sheet("Change password", `<label class="f">Current password</label><input type="password" id="pw0">
+      <label class="f">New password</label><input type="password" id="pw1"><label class="f">New password again</label><input type="password" id="pw2">`,
+      [["Cancel", null], ["Change", (v) => [$("#pw0", v).value, $("#pw1", v).value, $("#pw2", v).value], "primary"]]);
+    if (!r) return;
+    if (r[1] !== r[2]) return toast("The two new passwords are not the same.");
+    try { await api("/api/password", { old: r[0], new: r[1] }); toast("Password changed."); } catch (e) { toast(e.message); }
+  }
+}
+
+async function route() {
+  const hash = decodeURIComponent(location.hash.slice(1)) || "status";
+  const [view, ...rest] = hash.split("/");
+  if (MAP.on && view !== "survey") closeSurvey();
+  document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("on", b.dataset.k === view ||
+    (view === "survey" && b.dataset.k === "projects")));
+  const main = $("#main");
+  main.classList.toggle("full", view === "survey");
+  if (view === "survey") return openSurvey(rest.join("/"));
+  main.innerHTML = `<div class="muted">Loading…</div>`;
+  try {
+    if (!S.surveys.length || view !== "projects" || !rest.length) await loadSurveys();
+    if (view === "projects") viewProjects(rest);
+    else if (view === "reports") viewReports();
+    else viewStatus();
+  } catch (e) { if (e.code !== 401) main.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+async function loadSurveys(fresh) { S.surveys = (await api("/api/surveys" + (fresh ? "?fresh=1" : ""))).surveys; }
+const place = (s) => [s.customer, s.site].filter(Boolean).join(" · ") || s.name;
+const pill = (s) => `<span class="pill ${esc(s.tone)}">${esc(s.stage_label)}</span>`;
+const openS = (id) => go("survey/" + id);
+
+// ------------------------------------------------------------------ Status
+function viewStatus() {
+  const COLS = [
+    ["In the queue", ["needs_processing", "queued", "processing"], "Photos waiting to be made into point clouds (start them on a computer)"],
+    ["Needs measuring", ["needs_piles"], "Point cloud done: measure it"],
+    ["Needs report", ["needs_report"], "Measured: make the report"],
+    ["Ready to send", ["ready"], "Report made: send it to the customer"],
+  ];
+  const main = $("#main");
+  main.innerHTML = `<div class="row"><h1>Status</h1><span class="spacer"></span><button class="btn" id="rf">Refresh</button></div>
+    <div class="sub">Every survey that still needs something, oldest first. Tap one to open it.</div><div class="board"></div>`;
+  $("#rf").onclick = async () => { const d = busy("Looking through the projects folder…"); try { await loadSurveys(true); viewStatus(); } finally { d(); } };
+  const board = $(".board", main);
+  for (const [title, stages, tip] of COLS) {
+    const items = S.surveys.filter((s) => stages.includes(s.stage)).sort((a, b) => (a.date > b.date ? 1 : -1));
+    const col = h(`<div class="col"><h3>${esc(title)}<span class="n">${items.length}</span></h3></div>`);
+    col.title = tip;
+    if (!items.length) col.appendChild(h(`<div class="muted small" style="padding:6px 6px 10px">Nothing here.</div>`));
+    for (const s of items) {
+      const c = h(`<div class="scard"><div class="t">${esc(place(s))}</div>
+        <div class="row small" style="margin-top:3px"><span class="muted">${esc(s.section)} · ${esc(s.date)}</span><span class="spacer"></span>
+        ${s.work_label && s.stage !== "needs_processing" ? `<span class="pill">${esc(s.work_label)}</span>` : ""}${pill(s)}</div>
+        ${s.last ? `<div class="l">${esc(s.last)}</div>` : ""}</div>`);
+      c.onclick = () => openS(s.id);
+      col.appendChild(c);
+    }
+    board.appendChild(col);
+  }
+}
+
+// ------------------------------------------------------------------ Projects (Customer › Site › Section › date)
+function viewProjects(path) {
+  const [cust, site, sec] = path;
+  const main = $("#main");
+  const crumbs = [["Projects", "projects"]];
+  if (cust) crumbs.push([cust, `projects/${cust}`]);
+  if (site) crumbs.push([site, `projects/${cust}/${site}`]);
+  if (sec) crumbs.push([sec, `projects/${cust}/${site}/${sec}`]);
+  main.innerHTML = `<div class="crumbs">${crumbs.map(([l, hsh], i) => i === crumbs.length - 1 ? `<b style="color:var(--ink)">${esc(l)}</b>` :
+    `<button data-h="${esc(hsh)}">${esc(l)}</button> ›`).join(" ")}</div>
+    <div class="row"><h1>${esc(crumbs[crumbs.length - 1][0])}</h1><span class="spacer"></span>
+    ${cust ? "" : '<input type="search" id="q" placeholder="Search customers and sites" style="max-width:280px">'}</div>
+    <div class="list" id="lst" style="margin-top:12px"></div>`;
+  main.querySelectorAll(".crumbs button").forEach((b) => b.onclick = () => go(b.dataset.h));
+  const L = $("#lst");
+  const add = (title, sub, right, onclick) => {
+    const it = h(`<div class="item"><div style="min-width:0"><div class="t">${esc(title)}</div>${sub ? `<div class="muted small">${sub}</div>` : ""}</div>
+      <span class="spacer"></span>${right || ""}<span class="chev">›</span></div>`);
+    it.onclick = onclick; L.appendChild(it);
+  };
+  const group = (key, list) => { const m = new Map(); for (const s of list) { const k = s[key] || "(none)"; if (!m.has(k)) m.set(k, []); m.get(k).push(s); } return [...m].sort((a, b) => a[0].localeCompare(b[0])); };
+  const open = (list) => list.filter((s) => !["sent", "ready"].includes(s.stage)).length;
+  const sv = S.surveys;
+  if (!cust) {
+    const draw = (q) => {
+      L.innerHTML = "";
+      const rows = group("customer", sv).filter(([c, l]) => !q || c.toLowerCase().includes(q) || l.some((s) => s.site.toLowerCase().includes(q)));
+      if (!rows.length) L.outerHTML = `<div class="empty" id="lst">No projects found.</div>`;
+      for (const [c, l] of rows) add(c, `${group("site", l).length} sites · ${l.length} surveys`, open(l) ? `<span class="pill warning">${open(l)} to do</span>` : "", () => go(`projects/${c}`));
+    };
+    draw("");
+    $("#q").oninput = (e) => draw(e.target.value.trim().toLowerCase());
+  } else if (!site) {
+    for (const [st, l] of group("site", sv.filter((s) => s.customer === cust))) add(st, `${l.length} surveys · latest ${esc(l.map((s) => s.date).sort().pop())}`, open(l) ? `<span class="pill warning">${open(l)} to do</span>` : "", () => go(`projects/${cust}/${st}`));
+  } else if (!sec) {
+    for (const [se, l] of group("section", sv.filter((s) => s.customer === cust && s.site === site))) add(se, `${l.length} surveys`, "", () => go(`projects/${cust}/${site}/${se}`));
+  } else {
+    const l = sv.filter((s) => s.customer === cust && s.site === site && s.section === sec).sort((a, b) => (a.date < b.date ? 1 : -1));
+    for (const s of l) {
+      const extra = [s.n_piles ? `${s.n_piles} piles` : "", s.reports.length ? `${s.reports.length} report files` : ""].filter(Boolean).join(" · ");
+      add(s.date, `${esc(extra)}${s.last ? `${extra ? "<br>" : ""}${esc(s.last)}` : ""}`, pill(s), () => openS(s.id));
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Check & export (finished reports waiting to go out)
+function viewReports() {
+  const main = $("#main");
+  const rows = S.surveys.filter((s) => s.reports.length).sort((a, b) => (b.report_time || 0) - (a.report_time || 0));
+  const showSent = localStorage.getItem("tpm_showsent") === "1";
+  const list = rows.filter((s) => showSent || !s.sent.sent_on);
+  main.innerHTML = `<div class="row"><h1>Check &amp; export</h1><span class="spacer"></span>
+    <div class="seg"><button data-v="0" class="${showSent ? "" : "on"}">Waiting</button><button data-v="1" class="${showSent ? "on" : ""}">All</button></div></div>
+    <div class="sub">Finished reports, newest first. Open a file to check it, then mark it sent.</div>
+    ${list.length ? `<table class="t"><thead><tr><th>Customer</th><th>Site</th><th>Work</th><th>Survey</th><th>Report made</th><th>Files</th><th>Sent</th></tr></thead><tbody></tbody></table>`
+      : `<div class="empty">No reports waiting to be sent.</div>`}`;
+  main.querySelectorAll(".seg button").forEach((b) => b.onclick = () => { localStorage.setItem("tpm_showsent", b.dataset.v); viewReports(); });
+  const tb = $("tbody", main);
+  for (const s of list) {
+    const made = s.report_time ? new Date(s.report_time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+    const sent = s.sent.sent_on ? `Sent by ${esc(s.sent.by || "?")}, ${esc(new Date(s.sent.sent_on).toLocaleDateString())}` : "";
+    const tr = h(`<table><tbody><tr>
+      <td data-k="Customer"><b>${esc(s.customer)}</b></td><td data-k="Site"><a href="#survey/${esc(s.id)}">${esc(s.site)}</a> <span class="muted small">${esc(s.section)}</span></td>
+      <td data-k="Work">${esc(s.work_label)}</td><td data-k="Survey">${esc(s.date)}</td><td data-k="Report made">${esc(made)}</td>
+      <td data-k="Files" class="files">${s.reports.map((f) => `<a target="_blank" href="/api/file?id=${encodeURIComponent(s.id)}&name=${encodeURIComponent(f)}">${esc(f)}</a>`).join("")}</td>
+      <td data-k="Sent">${sent ? `<div class="small">${sent}</div><button class="btn" data-a="unsend">Not sent</button>` : '<button class="btn primary" data-a="send">Mark sent</button>'}</td>
+      </tr></tbody></table>`).querySelector("tr");
+    tr.querySelectorAll("button[data-a]").forEach((b) => b.onclick = async () => {
+      const on = b.dataset.a === "send";
+      if (on && !(await confirmSheet("Mark sent", `Mark the ${s.site} report (${s.date}) as sent to ${s.customer}?`, "Mark sent"))) return;
+      await api("/api/sent", { id: s.id, sent: on });
+      await loadSurveys(true); viewReports();
+    });
+    tb.appendChild(tr);
+  }
+}
+
+// ------------------------------------------------------------------ Survey: map + piles
+const MAP = {
+  on: false, sv: null, canvas: null, ctx: null, cx: 0, cy: 0, s: 1, W: 0, H: 0, dpr: 1,
+  tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, box: null, found: null, draft: null, force: false,
+
+  w2s(x, y) { return [(x - this.cx) * this.s + this.W / 2, (this.cy - y) * this.s + this.H / 2]; },
+  s2w(px, py) { return [this.cx + (px - this.W / 2) / this.s, this.cy - (py - this.H / 2) / this.s]; },
+
+  fit(b) {
+    const [x0, y0, x1, y1] = b;
+    this.cx = (x0 + x1) / 2; this.cy = (y0 + y1) / 2;
+    this.s = Math.min(this.W / (x1 - x0), this.H / (y1 - y0)) * 0.92;
+  },
+  resize() {
+    const r = this.canvas.parentElement.getBoundingClientRect();
+    this.dpr = window.devicePixelRatio || 1;
+    this.W = r.width; this.H = r.height;
+    this.canvas.width = Math.round(r.width * this.dpr); this.canvas.height = Math.round(r.height * this.dpr);
+    this.draw();
+  },
+  tile(z, x, y) {
+    const k = `${z}/${x}/${y}`;
+    let t = this.tiles.get(k);
+    if (!t) {
+      t = { img: new Image(), ok: false };
+      t.img.onload = () => { t.ok = true; this.draw(); };
+      t.img.src = `/api/tile?id=${encodeURIComponent(this.sv.id)}&z=${z}&x=${x}&y=${y}`;
+      this.tiles.set(k, t);
+    }
+    return t;
+  },
+  draw() {
+    if (!this.on || !this.ctx) return;
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => { this._raf = 0; this._draw(); });
+  },
+  _draw() {
+    const c = this.ctx, sv = this.sv;
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    c.fillStyle = css("plot-bg"); c.fillRect(0, 0, this.W, this.H);
+    if (sv.map) {
+      const { bounds: [x0, , , y1], side, zmax } = sv.map;
+      const want = Math.max(0, Math.min(zmax, Math.ceil(Math.log2(side * this.s * this.dpr / 256))));
+      const [wx0, wy1] = this.s2w(0, 0), [wx1, wy0] = this.s2w(this.W, this.H);
+      for (let z = Math.max(0, want - 3); z <= want; z++) {
+        const ts = side / 2 ** z, n = 2 ** z;
+        const ix0 = Math.max(0, Math.floor((wx0 - x0) / ts)), ix1 = Math.min(n - 1, Math.floor((wx1 - x0) / ts));
+        const iy0 = Math.max(0, Math.floor((y1 - wy1) / ts)), iy1 = Math.min(n - 1, Math.floor((y1 - wy0) / ts));
+        if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 120) continue;
+        for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) {
+          const t = z === want ? this.tile(z, ix, iy) : this.tiles.get(`${z}/${ix}/${iy}`);
+          if (!t || !t.ok) continue;
+          const [px, py] = this.w2s(x0 + ix * ts, y1 - iy * ts);
+          const sz = ts * this.s;
+          c.drawImage(t.img, px, py, sz + 0.5, sz + 0.5);
+        }
+      }
+    }
+    const path = (poly) => { c.beginPath(); poly.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); }); c.closePath(); };
+    const labels = [];
+    for (const p of sv.piles) {
+      const poly = this.edit && this.edit.id === p.id ? this.edit.poly : p.polygon;
+      path(poly);
+      const on = this.sel === p.id;
+      c.fillStyle = p.color + (on ? "55" : "2e"); c.fill();
+      c.lineWidth = on ? 3 : 2; c.strokeStyle = on ? css("accent") : p.color; c.stroke();
+      labels.push([p, poly, on]);
+    }
+    // names (and volumes where there is room), never on top of each other; the selected pile's first
+    c.font = "600 12px Inter, system-ui"; c.textAlign = "center"; c.textBaseline = "middle";
+    const taken = [];
+    labels.sort((a, b) => b[2] - a[2]);
+    for (const [p, poly, on] of labels) {
+      const [cx, cy] = this.w2s(...centroid(poly));
+      for (const label of [p.name + (p.volume ? `  ${p.volume}` : ""), p.name]) {
+        const w = c.measureText(label).width + 12, r = [cx - w / 2, cy - 10, cx + w / 2, cy + 10];
+        if (!on && taken.some((t) => r[0] < t[2] + 3 && r[2] > t[0] - 3 && r[1] < t[3] + 2 && r[3] > t[1] - 2)) continue;
+        taken.push(r);
+        c.fillStyle = on ? css("accent") : "rgba(0,0,0,.6)"; roundRect(c, r[0], r[1], w, 20, 10); c.fill();
+        c.fillStyle = "#fff"; c.fillText(label, cx, cy + 0.5);
+        break;
+      }
+    }
+    if (this.edit) {
+      const pts = this.edit.poly;
+      c.lineWidth = 2;
+      pts.forEach(([x, y], i) => {
+        const [px, py] = this.w2s(x, y), [qx, qy] = this.w2s(...pts[(i + 1) % pts.length]);
+        c.beginPath(); c.arc((px + qx) / 2, (py + qy) / 2, 5, 0, 7); c.fillStyle = css("surface"); c.globalAlpha = 0.75; c.fill(); c.globalAlpha = 1;
+        c.strokeStyle = css("accent"); c.stroke();
+        c.beginPath(); c.arc(px, py, i === this.editIdx ? 10 : 8, 0, 7);
+        c.fillStyle = i === this.editIdx ? css("accent") : "#fff"; c.fill(); c.strokeStyle = css("accent"); c.stroke();
+      });
+    }
+    if (this.found) {
+      for (const f of this.found) {
+        path(f.polygon);
+        c.setLineDash(f.pick ? [] : [6, 4]);
+        c.fillStyle = f.pick ? css("status-good") + "55" : "rgba(242,193,78,.12)"; c.fill();
+        c.lineWidth = f.pick ? 3 : 2; c.strokeStyle = f.pick ? css("status-good") : "#f2c14e"; c.stroke();
+        c.setLineDash([]);
+      }
+    }
+    if (this.box) {
+      const [ax, ay] = this.box[0], [bx, by] = this.box[1];
+      c.setLineDash([6, 4]); c.lineWidth = 2; c.strokeStyle = css("accent"); c.fillStyle = css("accent") + "22";
+      c.fillRect(ax, ay, bx - ax, by - ay); c.strokeRect(ax, ay, bx - ax, by - ay); c.setLineDash([]);
+    }
+    if (this.draft && this.draft.length) {
+      c.beginPath(); this.draft.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+      c.lineWidth = 2; c.strokeStyle = css("accent"); c.stroke();
+      for (const [x, y] of this.draft) { const [px, py] = this.w2s(x, y); c.beginPath(); c.arc(px, py, 6, 0, 7); c.fillStyle = "#fff"; c.fill(); c.stroke(); }
+    }
+  },
+};
+function roundRect(c, x, y, w, hh, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + hh, r); c.arcTo(x + w, y + hh, x, y + hh, r); c.arcTo(x, y + hh, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+function centroid(poly) { let x = 0, y = 0; for (const p of poly) { x += p[0]; y += p[1]; } return [x / poly.length, y / poly.length]; }
+function inside([x, y], poly) {
+  let r = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) r = !r;
+  }
+  return r;
+}
+
+async function openSurvey(id) {
+  const main = $("#main");
+  main.innerHTML = `<div class="muted" style="padding:20px">Opening…</div>`;
+  let sv;
+  try { sv = await api("/api/survey?id=" + encodeURIComponent(id)); } catch (e) { main.innerHTML = `<div class="err" style="padding:20px">${esc(e.message)}</div>`; return; }
+  Object.assign(MAP, { on: true, sv, tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, box: null, found: null, draft: null, force: false });
+  main.innerHTML = `<div id="survey">
+    <div class="shead"><button class="btn" id="back">‹ Back</button>
+      <div style="min-width:0"><div class="t">${esc(place(sv))}</div><div class="s">${esc(sv.section)} · ${esc(sv.date)}</div></div>
+      <span class="spacer"></span><span id="stagepill"></span></div>
+    <div class="sbody">
+      <div class="mapwrap"><canvas></canvas>
+        <div class="tools"><div class="seg" id="modes">
+          <button data-m="select" class="on">Select</button><button data-m="find">Find piles</button><button data-m="draw">Draw</button></div>
+          <div class="seg"><button id="fitb" title="Whole site">⤢</button></div></div>
+        <div class="hint hidden" id="hint"></div></div>
+      <div class="panel" id="panel"></div></div></div>`;
+  $("#back").onclick = () => history.length > 1 ? history.back() : go("status");
+  MAP.canvas = $("canvas", main); MAP.ctx = MAP.canvas.getContext("2d");
+  MAP.resize();
+  if (sv.map) MAP.fit(sv.map.bounds); else if (sv.piles.length) MAP.fit(bboxOf(sv.piles.flatMap((p) => p.polygon)));
+  MAP.draw();
+  if (!MAP._ro) { MAP._ro = new ResizeObserver(() => MAP.on && MAP.resize()); }
+  MAP._ro.observe(MAP.canvas.parentElement);
+  $("#fitb").onclick = () => { if (sv.map) MAP.fit(MAP.sv.map.bounds); MAP.draw(); };
+  main.querySelectorAll("#modes button").forEach((b) => b.onclick = () => setMode(b.dataset.m));
+  bindGestures(MAP.canvas);
+  renderPanel();
+  if (sv.locked_by) {
+    const ok = await sheet("Someone is editing this survey", `<p><b>${esc(sv.locked_by)}</b> has it open for editing.</p>
+      <p class="muted">Changes made in two places at once overwrite each other. You can look at it here, or edit anyway if they have finished.</p>`,
+      [["Just look", false], ["Edit anyway", true, "primary"]]);
+    MAP.force = !!ok;
+  }
+  if (!sv.map) toast("This survey has no map yet: it needs processing on a computer first.", 4000);
+}
+function bboxOf(pts) { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }
+
+function closeSurvey() {
+  if (MAP.sv) api("/api/close", { id: MAP.sv.id }).catch(() => {});
+  MAP.on = false; MAP.sv = null; MAP.ctx = null;
+  if (MAP._ro) MAP._ro.disconnect();
+}
+
+function readOnly() { return MAP.sv.locked_by && !MAP.force; }
+async function change(path, body, msg) {
+  if (readOnly()) { toast(`${MAP.sv.locked_by} is editing this survey: open it again and pick "Edit anyway" to change it.`, 4000); return false; }
+  const done = busy(msg || "Saving…");
+  try {
+    const sv = await api(path, Object.assign({ id: MAP.sv.id, force: MAP.force }, body));
+    MAP.sv = sv;
+    S.surveys = [];          // lists are read again next time
+    renderPanel(); MAP.draw();
+    return true;
+  } catch (e) { toast(e.message, 4000); return false; } finally { done(); }
+}
+
+function setMode(m) {
+  MAP.mode = m; MAP.box = null; MAP.draft = m === "draw" ? [] : null; MAP.found = null;
+  if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; }
+  document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
+  hint();
+  MAP.draw();
+}
+
+function hint() {
+  const el = $("#hint");
+  if (!el) return;
+  const set = (html, binds) => { el.innerHTML = html; el.classList.toggle("hidden", !html); for (const [id, fn] of Object.entries(binds || {})) $("#" + id, el).onclick = fn; };
+  if (MAP.mode === "find" && MAP.found) {
+    const n = MAP.found.filter((f) => f.pick).length;
+    return set(`<span>${MAP.found.length ? `Found ${MAP.found.length}. Tap the piles to add.` : "No new piles found there."}</span>
+      <button class="btn" id="hc">Cancel</button>${MAP.found.length ? `<button class="btn primary" id="ha" ${n ? "" : "disabled"}>Add ${n} pile${n === 1 ? "" : "s"}</button>` : ""}`,
+      Object.assign({ hc: () => setMode("find") }, MAP.found.length ? { ha: addFound } : {}));
+  }
+  if (MAP.mode === "find") return set(`<span>Drag a box around the piles to look for.</span><button class="btn" id="hx">Done</button>`, { hx: () => setMode("select") });
+  if (MAP.mode === "draw") {
+    const n = MAP.draft.length;
+    return set(`<span>${n < 3 ? "Tap around the pile's foot to outline it." : `${n} points`}</span>
+      <button class="btn" id="hu" ${n ? "" : "disabled"}>Undo</button><button class="btn" id="hx">Cancel</button>
+      <button class="btn primary" id="hf" ${n >= 3 ? "" : "disabled"}>Add pile</button>`,
+      { hu: () => { MAP.draft.pop(); hint(); MAP.draw(); }, hx: () => setMode("select"), hf: finishDraw });
+  }
+  if (MAP.edit) {
+    return set(`<span>Drag the points · tap a small dot to add one</span>
+      <button class="btn danger" id="hd" ${MAP.editIdx >= 0 && MAP.edit.poly.length > 3 ? "" : "disabled"}>Remove point</button>
+      <button class="btn" id="hx">Cancel</button><button class="btn primary" id="hs">Save outline</button>`,
+      { hd: () => { MAP.edit.poly.splice(MAP.editIdx, 1); MAP.editIdx = -1; hint(); MAP.draw(); },
+        hx: () => { MAP.edit = null; MAP.editIdx = -1; hint(); MAP.draw(); },
+        hs: async () => { const e = MAP.edit; if (await change("/api/pile", { pile: e.id, polygon: e.poly }, "Working out the volume…")) { MAP.edit = null; MAP.editIdx = -1; hint(); } } });
+  }
+  set("");
+}
+
+async function finishDraw() {
+  const poly = MAP.draft.slice();
+  if (await change("/api/piles/add", { polygons: [poly] }, "Adding the pile…")) { setMode("select"); MAP.sel = MAP.sv.piles[MAP.sv.piles.length - 1]?.id ?? null; renderPanel(); }
+}
+async function addFound() {
+  const polys = MAP.found.filter((f) => f.pick).map((f) => f.polygon);
+  if (await change("/api/piles/add", { polygons: polys }, `Adding ${polys.length} piles…`)) { toast(`${polys.length} piles added.`); setMode("select"); }
+}
+async function findIn(rect) {
+  const [[ax, ay], [bx, by]] = rect;
+  if (Math.abs(bx - ax) < 12 || Math.abs(by - ay) < 12) return;
+  const [x0, y0] = MAP.s2w(Math.min(ax, bx), Math.max(ay, by)), [x1, y1] = MAP.s2w(Math.max(ax, bx), Math.min(ay, by));
+  const ctl = new AbortController();
+  const done = busy("Looking for piles in the box…", () => ctl.abort());
+  try {
+    const d = await api("/api/detect", { id: MAP.sv.id, area: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] }, ctl.signal);
+    MAP.found = d.found.map((f) => Object.assign(f, { pick: false }));
+  } catch (e) { if (e.name !== "AbortError") toast(e.message, 4000); MAP.found = null; } finally { done(); MAP.box = null; hint(); MAP.draw(); }
+}
+
+// ---- touch: one finger pans (or drags a point / box / draws), two fingers zoom; mouse wheel zooms
+function bindGestures(cv) {
+  const P = new Map();
+  let g = null;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  cv.onpointerdown = (e) => {
+    cv.setPointerCapture(e.pointerId);
+    P.set(e.pointerId, pos(e));
+    if (P.size === 2) { const [a, b] = [...P.values()]; g = { pinch: true, d: Math.hypot(a[0] - b[0], a[1] - b[1]), m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], s: MAP.s, c: [MAP.cx, MAP.cy] }; MAP.box = null; return; }
+    const p = pos(e);
+    g = { start: p, last: p, moved: false, kind: "pan" };
+    if (MAP.edit) {
+      const i = MAP.edit.poly.findIndex(([x, y]) => { const [px, py] = MAP.w2s(x, y); return Math.hypot(px - p[0], py - p[1]) < 22; });
+      if (i >= 0) { g.kind = "vertex"; MAP.editIdx = i; hint(); MAP.draw(); }
+    }
+    if (MAP.mode === "find" && !MAP.found) g.kind = "box";
+  };
+  cv.onpointermove = (e) => {
+    if (!P.has(e.pointerId) || !g) return;
+    P.set(e.pointerId, pos(e));
+    if (g.pinch && P.size >= 2) {
+      const [a, b] = [...P.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      MAP.s = Math.max(1e-4, g.s * d / g.d);
+      // keep the world point under the first midpoint under the fingers
+      const wx = g.c[0] + (g.m[0] - MAP.W / 2) / g.s, wy = g.c[1] - (g.m[1] - MAP.H / 2) / g.s;
+      MAP.cx = wx - (m[0] - MAP.W / 2) / MAP.s; MAP.cy = wy + (m[1] - MAP.H / 2) / MAP.s;
+      MAP.draw(); return;
+    }
+    const p = pos(e);
+    if (Math.hypot(p[0] - g.start[0], p[1] - g.start[1]) > 6) g.moved = true;
+    if (g.kind === "vertex") { MAP.edit.poly[MAP.editIdx] = MAP.s2w(...p); MAP.draw(); }
+    else if (g.kind === "box") { if (g.moved) { MAP.box = [g.start, p]; MAP.draw(); } }
+    else { MAP.cx -= (p[0] - g.last[0]) / MAP.s; MAP.cy += (p[1] - g.last[1]) / MAP.s; MAP.draw(); }
+    g.last = p;
+  };
+  const up = (e) => {
+    if (!P.has(e.pointerId)) return;
+    P.delete(e.pointerId);
+    if (!g) return;
+    if (g.pinch) { if (!P.size) g = null; return; }
+    const p = pos(e);
+    if (g.kind === "box" && g.moved) findIn([g.start, p]);
+    else if (!g.moved) tap(p);
+    g = null;
+  };
+  cv.onpointerup = up; cv.onpointercancel = up;
+  cv.onwheel = (e) => {
+    e.preventDefault();
+    const p = pos(e), w = MAP.s2w(...p);
+    MAP.s *= Math.exp(-e.deltaY * 0.0015);
+    MAP.cx = w[0] - (p[0] - MAP.W / 2) / MAP.s; MAP.cy = w[1] + (p[1] - MAP.H / 2) / MAP.s;
+    MAP.draw();
+  };
+}
+
+function tap(p) {
+  const w = MAP.s2w(...p);
+  if (MAP.mode === "draw") { MAP.draft.push(w); hint(); MAP.draw(); return; }
+  if (MAP.mode === "find" && MAP.found) {
+    const f = MAP.found.find((f) => inside(w, f.polygon));
+    if (f) { f.pick = !f.pick; hint(); MAP.draw(); }
+    return;
+  }
+  if (MAP.edit) {
+    const pts = MAP.edit.poly;
+    for (let i = 0; i < pts.length; i++) {
+      const [px, py] = MAP.w2s(...pts[i]), [qx, qy] = MAP.w2s(...pts[(i + 1) % pts.length]);
+      if (Math.hypot((px + qx) / 2 - p[0], (py + qy) / 2 - p[1]) < 16) { pts.splice(i + 1, 0, MAP.s2w((px + qx) / 2, (py + qy) / 2)); MAP.editIdx = i + 1; hint(); MAP.draw(); return; }
+    }
+    MAP.editIdx = -1; hint(); MAP.draw(); return;
+  }
+  const hit = MAP.sv.piles.slice().reverse().find((q) => inside(w, q.polygon));
+  selectPile(hit ? hit.id : null);
+}
+
+function selectPile(id, center) {
+  MAP.sel = id; MAP.edit = null; MAP.editIdx = -1;
+  if (center && id != null) zoomTo(MAP.sv.piles.find((q) => q.id === id), 0.35);
+  renderPanel(); hint(); MAP.draw();
+  const el = $(`.pile[data-id="${id}"]`); if (el && !center) el.scrollIntoView({ block: "nearest" });
+}
+
+// fewer points to drag with a finger: keep the corners that shape the outline (Douglas-Peucker)
+function thin(poly) {
+  const pts = poly.map((p) => p.slice());
+  if (pts.length <= 12) return pts;
+  const [x0, y0, x1, y1] = bboxOf(pts), tol = Math.hypot(x1 - x0, y1 - y0) * 0.01;
+  const dist = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1e-9;
+    return Math.abs(dy * p[0] - dx * p[1] + b[0] * a[1] - b[1] * a[0]) / L; };
+  const keep = new Array(pts.length).fill(false);
+  const far = pts.reduce((best, p, i) => (Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) > Math.hypot(pts[best][0] - pts[0][0], pts[best][1] - pts[0][1]) ? i : best), 0);
+  const dp = (i, j) => {
+    let m = -1, k = -1;
+    for (let t = i + 1; t < j; t++) { const d = dist(pts[t], pts[i], pts[j % pts.length]); if (d > m) { m = d; k = t; } }
+    if (m > tol) { keep[k] = true; dp(i, k); dp(k, j); }
+  };
+  keep[0] = keep[far] = true;
+  dp(0, far); dp(far, pts.length);
+  const out = pts.filter((_, i) => keep[i]);
+  return out.length >= 4 ? out : pts;
+}
+
+function zoomTo(q, share) {
+  const [x0, y0, x1, y1] = bboxOf(q.polygon);
+  MAP.cx = (x0 + x1) / 2; MAP.cy = (y0 + y1) / 2;
+  const want = Math.min(MAP.W * share / Math.max(x1 - x0, 1e-6), MAP.H * share / Math.max(y1 - y0, 1e-6));
+  if (want > MAP.s) MAP.s = want;
+}
+
+function renderPanel() {
+  const sv = MAP.sv, P = $("#panel");
+  if (!P) return;
+  const st = S.surveys.find((s) => s.id === sv.id);
+  const done = sv.piles_checked === "yes";
+  $("#stagepill").innerHTML = sv.reports.length ? (sv.sent.sent_on ? '<span class="pill">Sent</span>' : '<span class="pill good">Report ready to send</span>')
+    : done ? '<span class="pill serious">Needs report</span>' : '<span class="pill warning">Needs measuring</span>';
+  const q = sv.piles.find((q) => q.id === MAP.sel);
+  P.innerHTML = `
+    ${sv.locked_by && !MAP.force ? `<div class="banner small">${esc(sv.locked_by)} is editing this survey. You can look but not change it.</div>` : ""}
+    <div class="row"><div><div class="muted small">${sv.piles.length} piles</div><div class="kpi">${esc(sv.total)}</div></div><span class="spacer"></span>
+      <button class="btn ${done ? "" : "primary"}" id="pdone">${done ? "✓ Stockpiles done" : "Stockpiles done"}</button></div>
+    <div class="row" style="margin-top:10px"><button class="btn primary big" id="prep" style="flex:1" ${sv.piles.length ? "" : "disabled"}>${sv.reports.length ? "Make the report again" : "Make the report"}</button></div>
+    ${q ? `<h2>Pile ${esc(q.id)}</h2><div class="card">
+      <label class="f" style="margin-top:0">Name</label><input type="text" id="qn" value="${esc(q.name)}">
+      <label class="f">Material</label><select id="qm">${sv.materials.map((m) => `<option ${m === q.material ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+      <div class="row" style="margin-top:10px"><div><div class="muted small">Volume</div><b>${esc(q.volume || "—")}</b></div>
+        <div style="margin-left:18px"><div class="muted small">Weight</div><b>${esc(q.mass || "—")}</b></div></div>
+      <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
+    <h2>Piles</h2>
+    ${sv.piles.length ? `<div class="list">${sv.piles.map((p) => `<div class="pile ${p.id === MAP.sel ? "on" : ""}" data-id="${p.id}">
+      <span class="sw" style="background:${esc(p.color)}"></span><div style="min-width:0"><div><b>${esc(p.name)}</b></div><div class="muted small">${esc(p.material)}</div></div>
+      <div class="v"><div>${esc(p.volume || "—")}</div><div class="muted small">${esc(p.mass)}</div></div></div>`).join("")}</div>`
+      : `<div class="empty">No piles yet. Use <b>Find piles</b> and drag a box over them, or <b>Draw</b> one.</div>`}
+    ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a target="_blank" href="/api/file?id=${encodeURIComponent(sv.id)}&name=${encodeURIComponent(f)}">${esc(f)}</a>`).join("")}
+      <div class="row" style="margin-top:8px">${sv.sent.sent_on ? `<span class="muted small">Sent by ${esc(sv.sent.by || "?")}, ${esc(new Date(sv.sent.sent_on).toLocaleDateString())}</span>` : '<button class="btn" id="psent">Mark sent</button>'}</div></div>` : ""}
+    <h2>History</h2>
+    ${sv.history.length ? `<table class="t hist small"><tbody>${sv.history.slice(0, 15).map((e) => `<tr><td>${esc(whenText(e.when))}</td><td><b>${esc(e.who)}</b> · ${esc(LABELS[e.what] || e.what)}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Nothing yet.</div>'}`;
+  void st;
+  $("#pdone").onclick = () => change("/api/done", { on: !done }, done ? "Reopening…" : "Saving…");
+  $("#prep").onclick = async () => {
+    if (!done && !(await confirmSheet("Make the report", "This also marks the stockpiles done. Make the report now?", "Make the report"))) return;
+    if (await change("/api/report", {}, "Making the report (PDF, Excel, CSV, map)…")) toast("Report saved in the survey's Report folder.");
+  };
+  P.querySelectorAll(".pile").forEach((el) => el.onclick = () => selectPile(Number(el.dataset.id), true));
+  if (q) {
+    $("#qn").onchange = (e) => change("/api/pile", { pile: q.id, name: e.target.value });
+    $("#qm").onchange = (e) => change("/api/pile", { pile: q.id, material: e.target.value });
+    $("#qe").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.edit = { id: q.id, poly: thin(q.polygon) }; zoomTo(q, 0.6); hint(); MAP.draw(); };
+    $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
+  }
+  if ($("#psent")) $("#psent").onclick = async () => {
+    if (!(await confirmSheet("Mark sent", `Mark this report as sent to ${sv.customer}?`, "Mark sent"))) return;
+    await api("/api/sent", { id: sv.id, sent: true });
+    MAP.sv = await api("/api/survey?id=" + encodeURIComponent(sv.id)); S.surveys = []; renderPanel();
+  };
+}
+
+const LABELS = { processing: "Processing started", processed: "Point cloud made", piles: "Piles changed", piles_done: "Stockpiles done",
+  report: "Report made", sent: "Sent to customer", edited: "Edited", work: "Work chosen" };
+function whenText(iso) {
+  const d = new Date(iso); if (isNaN(d)) return iso || "";
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const today = new Date(); const y = new Date(); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return `today ${t}`;
+  if (d.toDateString() === y.toDateString()) return `yesterday ${t}`;
+  return d.toLocaleDateString([], { day: "numeric", month: "short", year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" }) + " " + t;
+}
+
+window.addEventListener("pagehide", () => { if (MAP.sv) navigator.sendBeacon && fetch("/api/close", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-TPM": "1" }, body: JSON.stringify({ id: MAP.sv.id }) }); });
+boot();
