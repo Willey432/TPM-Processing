@@ -263,6 +263,31 @@ class BatchQueue:
             self.jobs.insert(k, self.jobs.pop(i))
             self.save()
 
+    def move_to(self, job_id: str, index: int):
+        """Put a job at ``index`` in the queue (0 = first)."""
+        with self.lock:
+            i = next((k for k, j in enumerate(self.jobs) if j.id == job_id), None)
+            if i is None:
+                return
+            j = self.jobs.pop(i)
+            self.jobs.insert(max(0, min(len(self.jobs), index)), j)
+            self.save()
+
+    def prioritize(self, job_id: str):
+        """Process this job next: ahead of every other waiting job."""
+        with self.lock:
+            first = next((k for k, j in enumerate(self.jobs) if j.status in ("queued", "held")), None)
+        if first is not None:
+            self.move_to(job_id, first)
+
+    def send_to(self, job_id: str, node_url: str):
+        """Ask for a waiting job to run on one server ("" = whichever is free first)."""
+        with self.lock:
+            j = self.job(job_id)
+            if j and j.status in ("queued", "held"):
+                j.node_pref = node_url
+                self.save()
+
     def retry_job(self, job_id: str):
         with self.lock:
             j = self.job(job_id)

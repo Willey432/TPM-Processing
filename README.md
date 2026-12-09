@@ -338,6 +338,13 @@ If processing fails on a new graphics card, start the server without the GPU: `p
 
 ## Processing many sites (batch queue)
 
+**Queue order and finish times.** The *Done* column and the **Server queues** cards show when each site
+should be finished on its server, adding up everything ahead of it (running sites by their time left,
+waiting sites by photo count, quality and that server's learnt speed). Drag a row, use ▲/▼, *Process next*,
+or right-click ▸ *Run on* to pick a server. On Photos & processing, each device card shows this survey's
+time and when it would be done after the work already queued there, and updates when you change the
+quality. *Start processing* saves the survey into its Customer/Site/Section/date folder by itself.
+
 1. On each processing PC, start a processing server once (see above: `processing_server.bat`, or on Linux
    `docker run -d --restart unless-stopped -p 3000:3000 opendronemap/nodeodm`; NVIDIA GPU:
    `docker run -d --restart unless-stopped --gpus all -p 3000:3000 opendronemap/nodeodm:gpu`).

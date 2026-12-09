@@ -308,3 +308,70 @@ def job_estimate(job, default_preset: str, history: History, now: datetime | Non
             left = 120.0
         return "left", left
     return "", None
+
+
+# ------------------------------------------------------------------ queue forecast
+@dataclass
+class Forecast:
+    job_id: str
+    server: str            # url the job runs (or is expected to run) on; "" = no server yet
+    start: datetime | None
+    done: datetime | None
+    ahead: int = 0         # jobs ahead of it on that server
+
+
+def queue_forecast(jobs, nodes, default_preset: str, history: History, now: datetime | None = None) -> dict:
+    """When each batch job should start and be finished, adding up everything ahead of it.
+
+    Each enabled server runs ``slots`` jobs at once. Running jobs take their time left; waiting jobs
+    are dealt out in queue order (a job asked for one server waits for that one, others take the
+    server that frees up first). Jobs on hold are left out. Returns {job_id: Forecast}."""
+    from datetime import timedelta
+    now = now or datetime.now()
+    usable = [n for n in nodes if getattr(n, "enabled", True)]
+    if not usable:
+        return {}
+    urls = [n.url for n in usable]
+    free = {n.url: [0.0] * max(1, int(getattr(n, "slots", 1) or 1)) for n in usable}
+    count = dict.fromkeys(urls, 0)
+    out = {}
+    active = ("uploading", "processing", "downloading", "reporting")
+    for j in jobs:
+        if j.status in active and j.node in free:
+            _k, left = job_estimate(j, default_preset, history, now)
+            left = left or 0.0
+            slots = free[j.node]
+            i = slots.index(min(slots))
+            slots[i] += left
+            count[j.node] += 1
+            out[j.id] = Forecast(j.id, j.node, now, now + timedelta(seconds=slots[i]), 0)
+    for j in jobs:
+        if j.status != "queued":
+            continue
+        want = [j.node_pref] if j.node_pref in free else urls
+        best_url, best_i, best_t = None, 0, None
+        for u in want:
+            rate, _n = history.s_per_image(u)
+            t0 = min(free[u])
+            dur = estimate_s(j.image_count or 0, j.preset or default_preset, rate) if j.image_count else OVERHEAD_S
+            if best_t is None or t0 + dur < best_t[0] + best_t[1]:
+                best_url, best_i, best_t = u, free[u].index(t0), (t0, dur)
+        t0, dur = best_t
+        free[best_url][best_i] = t0 + dur
+        out[j.id] = Forecast(j.id, best_url, now + timedelta(seconds=t0), now + timedelta(seconds=t0 + dur),
+                             count[best_url])
+        count[best_url] += 1
+    return out
+
+
+def when_text(dt: datetime | None, now: datetime | None = None) -> str:
+    """'14:30', 'tomorrow 09:10', 'Fri 11 Dec 16:00'."""
+    if dt is None:
+        return "–"
+    now = now or datetime.now()
+    days = (dt.date() - now.date()).days
+    if days == 0:
+        return f"{dt:%H:%M}"
+    if days == 1:
+        return f"tomorrow {dt:%H:%M}"
+    return f"{dt:%a} {dt.day} {dt:%b %H:%M}"

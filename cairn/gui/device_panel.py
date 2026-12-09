@@ -107,8 +107,13 @@ class DeviceCard(QtWidgets.QFrame):
             est = d.job_s(images, preset)
             learnt = (f"learnt from {d.learnt_from} run{'s' if d.learnt_from != 1 else ''}"
                       if d.learnt_from else "rough guess")
+            wait = d.wait_s()
+            ahead = len(d.tasks)
+            done = datetime.now() + timedelta(seconds=wait + est)
+            queue = (f"after {ahead} ahead ({W.short_duration(wait)}), " if ahead and wait >= 60 else "starts now, ")
             e = QtWidgets.QLabel(f"This survey: <b>{W.duration_text(est)}</b>"
-                                 f"  <span style='color:{T['ink2']}'>({learnt})</span>")
+                                 f"  <span style='color:{T['ink2']}'>({learnt})</span><br>"
+                                 f"{queue}done <b>{W.when_text(done)}</b>")
             e.setStyleSheet(f"color:{T['accent_text']}")
             e.setWordWrap(True)
             e.setContentsMargins(26, 4, 0, 0)

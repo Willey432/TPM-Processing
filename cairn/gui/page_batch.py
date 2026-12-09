@@ -18,7 +18,7 @@ def status_color(status: str) -> str:
     return {"uploading": T["accent_text"], "processing": T["accent_text"], "downloading": T["accent_text"],
             "reporting": T["accent_text"], "review": T["review"], "delivered": STATUS["good"],
             "failed": STATUS["critical"]}.get(status, T["ink2"])
-COLS = ["#", "Site", "Customer", "Images", "Status", "Progress", "Server", "Est. time", "Details"]
+COLS = ["#", "Site", "Customer", "Images", "Status", "Progress", "Server", "Est. time", "Done", "Details"]
 
 
 def default_queue_path() -> str:
@@ -388,16 +388,25 @@ class BatchPage(QtWidgets.QWidget):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setItemDelegateForColumn(5, ProgressDelegate(self.table))
         hh = self.table.horizontalHeader()
-        for i, w in enumerate((32, 150, 150, 60, 125, 110, 110, 95)):
+        for i, w in enumerate((32, 140, 120, 60, 110, 100, 105, 85, 105)):
             self.table.setColumnWidth(i, w)
         hh.setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._show_details)
         self.table.doubleClicked.connect(lambda *_: self.open_selected())
+        self.table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._job_menu)
+        # drag a row up or down to change the order
+        self.table.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
+        self.table.setDragEnabled(True)
+        self.table.setAcceptDrops(True)
+        self.table.setDropIndicatorShown(True)
+        self.table.viewport().installEventFilter(self)
         ll.addWidget(self.table, 1)
 
         bar = QtWidgets.QHBoxLayout()
         for text, fn in (("Add site…", self.add_site), ("Add folder of sites…", self.add_many),
-                         ("Remove", self.remove), ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1)),
+                         ("Remove", self.remove), ("Process next", self.prioritize),
+                         ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1)),
                          ("Hold / release", self.hold), ("Retry", self.retry), ("Cancel", self.cancel)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
@@ -449,8 +458,31 @@ class BatchPage(QtWidgets.QWidget):
                                  "the number of nodes behind it.")
         hl.setWordWrap(True)
         hl.setOpenExternalLinks(True)
+        hl.hide()
+        how = QtWidgets.QToolButton()
+        how.setText("How to set up a server")
+        how.setCheckable(True)
+        how.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        how.setArrowType(QtCore.Qt.RightArrow)
+        how.toggled.connect(lambda on: (hl.setVisible(on), how.setArrowType(
+            QtCore.Qt.DownArrow if on else QtCore.Qt.RightArrow)))
+        nb.addWidget(how)
         gl.addWidget(hl)
         rl.addWidget(g)
+        sq = QtWidgets.QGroupBox("Server queues")
+        sql = QtWidgets.QVBoxLayout(sq)
+        sql.setContentsMargins(8, 8, 8, 8)
+        self.srv_scroll = QtWidgets.QScrollArea()
+        self.srv_scroll.setWidgetResizable(True)
+        self.srv_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.srv_box = QtWidgets.QWidget()
+        self.srv_lay = QtWidgets.QVBoxLayout(self.srv_box)
+        self.srv_lay.setContentsMargins(0, 0, 0, 0)
+        self.srv_lay.setSpacing(8)
+        self.srv_scroll.setWidget(self.srv_box)
+        sql.addWidget(self.srv_scroll)
+        self._srv_sig = None
+        rl.addWidget(sq, 3)
         d = QtWidgets.QGroupBox("Selected site")
         dl = QtWidgets.QVBoxLayout(d)
         self.details = QtWidgets.QTextBrowser()
@@ -550,10 +582,18 @@ class BatchPage(QtWidgets.QWidget):
         with self.q.lock:
             jobs = list(self.q.jobs)
             nodes = {n.url: n.label or n.url.split("://", 1)[-1] for n in self.q.nodes}
+        with self.q.lock:
+            node_list = list(self.q.nodes)
+        fc = W.queue_forecast(jobs, node_list, self.q.settings.preset, self.history)
+        self._forecast = fc
         self.table.setRowCount(len(jobs))
         for r, j in enumerate(jobs):
+            f = fc.get(j.id)
+            done_by = W.when_text(f.done) if f and f.done else ""
             vals = [str(r + 1), j.site, j.customer, f"{j.image_count:,}" if j.image_count else "",
-                    j.status_label, None, nodes.get(j.node, j.node) if j.node else "", self._estimate(j),
+                    j.status_label, None, nodes.get(j.node, j.node) if j.node else (
+                        ("→ " + nodes.get(f.server, f.server)) if f and f.server and len(nodes) > 1 else ""),
+                    self._estimate(j), done_by,
                     j.message if j.status != "review" else j.summary + (f"  ·  {len(j.review_notes)} to check"
                                                                          if j.review_notes else "")]
             for c, v in enumerate(vals):
@@ -583,7 +623,123 @@ class BatchPage(QtWidgets.QWidget):
         self.kpis["review"].setText(str(c.get("review", 0)))
         self.kpis["failed"].setText(str(c.get("failed", 0)))
         self.queue_lbl.setText(f"Queue file: {self.q.path}")
+        self._render_servers(jobs, node_list, nodes, fc)
         self._show_details()
+
+    # ------------------------------------------------------------- server queues
+    def _render_servers(self, jobs, node_list, names, fc):
+        """One card per server: what it is running and what waits for it, each with when it is done."""
+        rows = {n.url: [] for n in node_list if n.enabled}
+        for j in jobs:
+            f = fc.get(j.id)
+            if f and f.server in rows:
+                rows[f.server].append((j, f))
+        sig = tuple((u, tuple((j.id, j.status, int(j.progress), f.done.strftime("%H%M") if f.done else "")
+                              for j, f in v)) for u, v in rows.items())
+        if sig == self._srv_sig:
+            return
+        self._srv_sig = sig
+        while self.srv_lay.count():
+            it = self.srv_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not rows:
+            self.srv_lay.addWidget(muted("Add a processing server above to see its queue here."))
+            self.srv_lay.addStretch(1)
+            return
+        for url, items in rows.items():
+            fr = QtWidgets.QFrame()
+            fr.setObjectName("srvcard")
+            fr.setStyleSheet(f"QFrame#srvcard {{ background:{T['surface2']}; border:1px solid {T['border']}; "
+                             "border-radius:12px; } QFrame#srvcard QLabel { background: transparent; }")
+            fl = QtWidgets.QVBoxLayout(fr)
+            fl.setContentsMargins(12, 9, 12, 10)
+            fl.setSpacing(3)
+            top = QtWidgets.QHBoxLayout()
+            nm = QtWidgets.QLabel(names.get(url, url))
+            nm.setStyleSheet("font-weight:600")
+            top.addWidget(nm)
+            top.addStretch(1)
+            last = max((f.done for _j, f in items if f.done), default=None)
+            top.addWidget(muted(f"{len(items)} site{'s' if len(items) != 1 else ''} · clear by {W.when_text(last)}"
+                                if items else "Free"))
+            fl.addLayout(top)
+            for k, (j, f) in enumerate(items):
+                run = j.status in B.ACTIVE
+                what = f"{j.status_label} {j.progress:.0f}%" if run else f"#{k + 1} waiting"
+                lab = QtWidgets.QLabel(f"{'▶ ' if run else ''}{j.site}  <span style='color:{T['ink2']}'>"
+                                       f"{j.image_count:,} photos · {what} · done ~{W.when_text(f.done)}</span>")
+                lab.setTextFormat(QtCore.Qt.RichText)
+                lab.setWordWrap(True)
+                lab.setContentsMargins(4, 0, 0, 0)
+                fl.addWidget(lab)
+            self.srv_lay.addWidget(fr)
+        self.srv_lay.addStretch(1)
+
+    def _job_menu(self, pos):
+        r = self.table.rowAt(pos.y())
+        if r < 0:
+            return
+        self.table.selectRow(r)
+        j = self.selected()
+        if j is None:
+            return
+        m = QtWidgets.QMenu(self)
+        waiting = j.status in ("queued", "held")
+        a = m.addAction("Process next", self.prioritize)
+        a.setEnabled(waiting)
+        m.addAction("Move up", lambda: self.move(-1)).setEnabled(waiting)
+        m.addAction("Move down", lambda: self.move(1)).setEnabled(waiting)
+        m.addAction("Move to the end", lambda: self._move_to(j, len(self.q.jobs))).setEnabled(waiting)
+        sm = m.addMenu("Run on")
+        sm.setEnabled(waiting)
+        g = QtGui.QActionGroup(sm)
+        for url, label in [("", "Whichever server is free first")] + [
+                (n.url, n.label or n.url.split("://", 1)[-1]) for n in self.q.nodes if n.enabled]:
+            act = sm.addAction(label, lambda u=url: self._send_to(j, u))
+            act.setCheckable(True)
+            act.setChecked(j.node_pref == url)
+            g.addAction(act)
+        m.addSeparator()
+        m.addAction("Hold / release", self.hold)
+        m.addAction("Retry", self.retry)
+        m.addAction("Cancel", self.cancel)
+        m.addAction("Remove", self.remove)
+        m.addSeparator()
+        m.addAction("Open project", self.open_selected)
+        m.addAction("View log", self.view_log)
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _reselect(self, job_id):
+        self._render()
+        for r in range(self.table.rowCount()):
+            if self.table.item(r, 0).data(QtCore.Qt.UserRole) == job_id:
+                self.table.selectRow(r)
+
+    def prioritize(self):
+        j = self.selected()
+        if j and j.status in ("queued", "held"):
+            self.q.prioritize(j.id)
+            self._reselect(j.id)
+
+    def _move_to(self, j, index):
+        self.q.move_to(j.id, index)
+        self._reselect(j.id)
+
+    def _send_to(self, j, url):
+        self.q.send_to(j.id, url)
+        self._reselect(j.id)
+
+    def eventFilter(self, obj, ev):
+        """Rows dragged in the table reorder the queue itself (only waiting sites move)."""
+        if obj is self.table.viewport() and ev.type() == QtCore.QEvent.Drop:
+            j = self.selected()
+            if j is not None and j.status in ("queued", "held"):
+                r = self.table.rowAt(ev.position().toPoint().y())
+                self._move_to(j, r if r >= 0 else len(self.q.jobs))
+            ev.ignore()
+            return True
+        return super().eventFilter(obj, ev)
 
     def _show_details(self):
         j = self.selected()

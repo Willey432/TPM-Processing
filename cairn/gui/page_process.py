@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core import workload as W
 from ..core.pointcloud import rasterize_cloud
 from ..engine import odm
-from .common import ValueCombo, h1, hint, muted, open_path, run_task, settings
+from .common import STATUS, ValueCombo, h1, hint, muted, open_path, run_task, settings
 from .device_panel import DevicePicker
 from .gcp_panel import GcpCard
 from .page_images import PhotosPanel
@@ -72,6 +72,11 @@ class ProcessPage(QtWidgets.QWidget):
         self.place.changed.connect(self._place_changed)
         self.date = self.place.day                 # the flight date: picked on a calendar
         dl.addWidget(self.place)
+        self.place_hint = QtWidgets.QLabel("")
+        self.place_hint.setWordWrap(True)
+        self.place_hint.setStyleSheet(f"color:{STATUS['warning']}; font-weight:600")
+        self.place_hint.hide()
+        dl.addWidget(self.place_hint)
         self.month_line = muted("")
         self.month_line.setWordWrap(True)
         dl.addWidget(self.month_line)
@@ -307,6 +312,8 @@ class ProcessPage(QtWidgets.QWidget):
         if new == old:
             return
         p.report.customer, p.report.site, p.report.section, p.report.survey_date = new
+        if new[0].strip() and new[1].strip():
+            self.place_hint.hide()
         self._auto_name()
         self.state.mark_dirty()
         self.state.detailsChanged.emit()
@@ -415,6 +422,8 @@ class ProcessPage(QtWidgets.QWidget):
         p = odm.PRESETS[self.preset.currentData()]
         self.dem_res.setValue(p["dem"])
         self.ortho_res.setValue(p["ortho"])
+        if hasattr(self, "devices"):
+            self.devices._fill()           # the times on each device follow the quality
 
     def options(self) -> odm.OdmOptions:
         return odm.OdmOptions(
@@ -512,11 +521,21 @@ class ProcessPage(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------- run
     def _require_saved(self) -> bool:
-        if not self.state.project.path:
-            QtWidgets.QMessageBox.information(self, "Process", "Save the project first - results are written next "
-                                                               "to the project file.")
-            self.window().save_project_as()
-        return bool(self.state.project.path)
+        """Save the survey by itself into its place in the projects folder (Customer/Site/Section/date).
+        Only when step 2 has no customer or site yet is there nowhere to put it: then point there."""
+        p = self.state.project
+        if p.path:
+            if self.state.dirty:
+                self.window().save_project()
+            return True
+        if not (p.report.customer.strip() and p.report.site.strip()):
+            self.place_hint.setText("Pick the customer and site here first, so the survey can be filed "
+                                    "in its folder.")
+            self.place_hint.show()
+            self.place.setFocus()
+            return False
+        self.place_hint.hide()
+        return bool(self.window().save_project()) and bool(p.path)
 
     def start(self):
         p = self.state.project
