@@ -1,0 +1,300 @@
+"""Stockpile volume computation.
+
+Method
+------
+1. Read the surface (DSM) inside the pile boundary at full resolution (or a
+   chosen cell size).
+2. Sample the surface densely along the boundary ("toe") and reject outlier
+   samples (trucks, loaders, vegetation sitting on the boundary line).
+3. Build a *base surface* under the pile with one of these methods:
+
+   ``tin``      Toe TIN - a triangulated surface through the toe samples.
+                Best general-purpose choice for piles on uneven ground.
+   ``plane``    Least-squares plane through the toe samples.  Good for piles
+                on a graded pad; insensitive to small toe bumps.
+   ``lowest``   Horizontal plane at the lowest toe sample.
+   ``highest``  Horizontal plane at the highest toe sample.
+   ``fixed``    Horizontal plane at a user elevation (e.g. a bin floor).
+   ``surface``  Another surface: a prior survey of the empty pad, or a DTM.
+
+4. Height above base ``dh = surface - base`` per cell.  Volume above the base is
+   the pile volume ("cut", i.e. material you could remove); volume below the
+   base is reported separately as "fill" (a hole or a mis-drawn boundary).
+
+Uncertainty (1 sigma, documented in the report)
+-----------------------------------------------
+   sigma_V^2 = (A * s_toe / sqrt(n_eff))^2 + (A * s_sys)^2
+
+``s_toe`` is the robust high-frequency roughness of the toe profile, ``n_eff``
+the number of independent toe samples (perimeter / 2 m), and ``s_sys`` an
+absolute vertical accuracy term that only applies when the base does *not*
+come from the same surface (fixed elevation or reference surface).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, asdict
+
+import numpy as np
+from rasterio import features
+from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+from shapely.geometry import Polygon, mapping
+from shapely.validation import make_valid
+
+from .surface import Grid, Surface
+
+BASE_METHODS = {
+    "tin": "Toe TIN (triangulated toe)",
+    "plane": "Best-fit plane through toe",
+    "lowest": "Level at lowest toe point",
+    "highest": "Level at highest toe point",
+    "fixed": "Fixed base elevation",
+    "surface": "Reference surface (prior survey / DTM)",
+}
+
+METHOD_DESCRIPTIONS = {
+    "tin": "the base is a triangulated surface through elevations sampled every few centimetres along the pile toe "
+           "(outliers such as equipment on the toe line are rejected)",
+    "plane": "the base is the least-squares plane through elevations sampled along the pile toe",
+    "lowest": "the base is a level plane at the lowest elevation found along the pile toe",
+    "highest": "the base is a level plane at the highest elevation found along the pile toe",
+    "fixed": "the base is a level plane at a specified elevation (e.g. bin or pad floor)",
+    "surface": "the base is a separate surface (an earlier survey of the empty pad, or a bare-ground model)",
+}
+
+BASE_METHOD_SHORT = {
+    "tin": "Toe TIN", "plane": "Toe plane", "lowest": "Lowest toe", "highest": "Highest toe",
+    "fixed": "Fixed elev.", "surface": "Ref. surface",
+}
+
+
+@dataclass
+class VolumeResult:
+    method: str
+    area_m2: float = 0.0
+    cut_m3: float = 0.0           # material above the base (the pile)
+    fill_m3: float = 0.0          # voids below the base
+    max_height_m: float = 0.0
+    mean_height_m: float = 0.0
+    base_min: float = float("nan")    # CRS vertical units
+    base_max: float = float("nan")
+    top_elev: float = float("nan")
+    toe_roughness_m: float = 0.0
+    toe_samples: int = 0
+    toe_rejected: int = 0
+    uncertainty_m3: float = 0.0
+    void_pct: float = 0.0
+    cell_m: float = 0.0
+    n_cells: int = 0
+    perimeter_m: float = 0.0
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def net_m3(self) -> float:
+        return self.cut_m3 - self.fill_m3
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "VolumeResult":
+        known = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
+        return cls(**known)
+
+
+@dataclass
+class VolumeGrids:
+    """Per-cell rasters kept for maps (not saved in the project file)."""
+    grid: Grid            # surface
+    base: np.ndarray      # base elevations (NaN outside)
+    dh: np.ndarray        # height above base (NaN outside)
+    mask: np.ndarray      # inside polygon
+
+
+def clean_polygon(coords) -> Polygon:
+    poly = Polygon(coords)
+    if not poly.is_valid:
+        poly = make_valid(poly)
+        if poly.geom_type != "Polygon":
+            polys = [g for g in getattr(poly, "geoms", []) if g.geom_type == "Polygon"]
+            if not polys:
+                raise ValueError("Boundary polygon is not valid")
+            poly = max(polys, key=lambda g: g.area)
+    return poly
+
+
+def polygon_mask(poly: Polygon, grid: Grid) -> np.ndarray:
+    """True for cells whose centre lies inside the polygon."""
+    return features.geometry_mask([mapping(poly)], out_shape=grid.shape,
+                                  transform=grid.transform, invert=True, all_touched=False)
+
+
+def densify_ring(poly: Polygon, spacing: float) -> np.ndarray:
+    ring = poly.exterior
+    n = max(int(math.ceil(ring.length / spacing)), 12)
+    d = np.linspace(0, ring.length, n, endpoint=False)
+    pts = [ring.interpolate(v) for v in d]
+    return np.array([[p.x, p.y] for p in pts])
+
+
+def _circular_running_median(z: np.ndarray, half: int) -> np.ndarray:
+    n = len(z)
+    if n < 3:
+        return z.copy()
+    half = max(1, min(half, n // 2 - 1 if n > 3 else 1))
+    idx = (np.arange(n)[:, None] + np.arange(-half, half + 1)[None, :]) % n
+    return np.nanmedian(z[idx], axis=1)
+
+
+def toe_profile(grid: Grid, poly: Polygon, unit_m: float):
+    """Sample the surface along the boundary and flag outliers.
+
+    Returns (xy, z, keep_mask, roughness_m).
+    """
+    spacing = max(2.0 * grid.cell, 0.10 / unit_m)
+    xy = densify_ring(poly, spacing)
+    z = grid.sample(xy[:, 0], xy[:, 1])
+    ok = ~np.isnan(z)
+    xy, z = xy[ok], z[ok]
+    if len(z) < 3:
+        raise ValueError("The boundary does not overlap the surface data")
+    # Running median along the toe.  The window must be several times longer
+    # than equipment sitting on the line (a truck is 2.5-10 m) so the median
+    # follows the ground, not the truck: 10 m, or 1/4 of the perimeter for
+    # small piles.
+    win = min(10.0 / unit_m, poly.length / 4.0)
+    half = max(2, int(round(win / spacing / 2)))
+    med = _circular_running_median(z, half)
+    resid = z - med
+    mad = np.median(np.abs(resid - np.median(resid))) * 1.4826
+    tol = max(4.0 * mad, 0.05 / unit_m)
+    keep = np.abs(resid) <= tol
+    if keep.sum() < 3:
+        keep[:] = True
+    rough_units = float(np.sqrt(np.mean(resid[keep] ** 2))) if keep.any() else 0.0
+    return xy, z, keep, rough_units * unit_m
+
+
+def compute_volume(surface: Surface, polygon, method: str = "tin",
+                   fixed_elevation: float | None = None,
+                   reference: Surface | None = None,
+                   cell: float | None = None,
+                   vertical_accuracy_m: float = 0.03,
+                   keep_grids: bool = False):
+    """Compute the volume of one pile.
+
+    ``polygon``          sequence of (x, y) in the surface CRS.
+    ``fixed_elevation``  CRS vertical units (used by method 'fixed').
+    ``reference``        Surface used by method 'surface'.
+    ``cell``             optional resampling cell (CRS units); default native.
+    Returns VolumeResult (and VolumeGrids when keep_grids=True).
+    """
+    if method not in BASE_METHODS:
+        raise ValueError(f"Unknown base method {method!r}")
+    u = surface.unit_m
+    poly = clean_polygon(polygon)
+    res = VolumeResult(method=method)
+    res.area_m2 = poly.area * u * u
+    res.perimeter_m = poly.length * u
+
+    cell = cell or surface.res
+    pad = 4 * max(cell, surface.res)
+    xmin, ymin, xmax, ymax = poly.bounds
+    grid = surface.read((xmin - pad, ymin - pad, xmax + pad, ymax + pad), cell)
+    mask = polygon_mask(poly, grid)
+    if mask.sum() == 0:
+        raise ValueError("The boundary is smaller than one surface cell")
+    sb = surface.bounds
+    if xmin < sb[0] or ymin < sb[1] or xmax > sb[2] or ymax > sb[3]:
+        res.warnings.append("Boundary extends beyond the surface; uncovered area is excluded")
+
+    z = grid.data
+    void = mask & np.isnan(z)
+    res.void_pct = 100.0 * void.sum() / mask.sum()
+    if void.any():
+        z = grid.filled()
+        still = mask & np.isnan(z)
+        mask = mask & ~still
+    xs, ys = grid.mesh()
+
+    # ---- toe profile --------------------------------------------------------
+    toe_xy, toe_z, keep, rough_m = toe_profile(grid, poly, u)
+    res.toe_samples = int(len(toe_z))
+    res.toe_rejected = int((~keep).sum())
+    res.toe_roughness_m = rough_m
+    txy, tz = toe_xy[keep], toe_z[keep]
+
+    # ---- base surface ---------------------------------------------------------
+    base = np.full(z.shape, np.nan)
+    px, py = xs[mask], ys[mask]
+    sys_sigma_m = 0.0
+    if method == "tin":
+        lin = LinearNDInterpolator(txy, tz)
+        b = lin(px, py)
+        bad = np.isnan(b)
+        if bad.any():
+            b[bad] = NearestNDInterpolator(txy, tz)(px[bad], py[bad])
+        base[mask] = b
+    elif method == "plane":
+        cx, cy = txy[:, 0].mean(), txy[:, 1].mean()
+        A = np.c_[txy[:, 0] - cx, txy[:, 1] - cy, np.ones(len(tz))]
+        coef, *_ = np.linalg.lstsq(A, tz, rcond=None)
+        base[mask] = coef[0] * (px - cx) + coef[1] * (py - cy) + coef[2]
+    elif method == "lowest":
+        base[mask] = float(tz.min())
+    elif method == "highest":
+        base[mask] = float(tz.max())
+    elif method == "fixed":
+        if fixed_elevation is None or not np.isfinite(fixed_elevation):
+            raise ValueError("Fixed base elevation is not set")
+        base[mask] = float(fixed_elevation)
+        sys_sigma_m = vertical_accuracy_m
+    elif method == "surface":
+        if reference is None:
+            raise ValueError("No reference surface selected for this pile")
+        b = reference.sample(px, py)
+        if np.isnan(b).all():
+            raise ValueError("The reference surface does not cover this pile")
+        if np.isnan(b).any():
+            frac = np.isnan(b).mean() * 100
+            res.warnings.append(f"Reference surface missing under {frac:.1f}% of the pile (excluded)")
+            keep_cells = ~np.isnan(b)
+            mm = np.zeros_like(mask)
+            mm[mask] = keep_cells
+            mask = mm
+            b = b[keep_cells]
+        base[mask] = b
+        sys_sigma_m = vertical_accuracy_m * math.sqrt(2.0)
+
+    dh = np.full(z.shape, np.nan)
+    dh[mask] = z[mask] - base[mask]
+    v = dh[mask]
+    ca = grid.cell_area
+    res.cut_m3 = float(v[v > 0].sum() * ca * u ** 3)
+    res.fill_m3 = float(-v[v < 0].sum() * ca * u ** 3)
+    res.max_height_m = float(np.nanmax(v) * u) if v.size else 0.0
+    above = v[v > 0]
+    res.mean_height_m = float(above.mean() * u) if above.size else 0.0
+    res.base_min = float(np.nanmin(base[mask]))
+    res.base_max = float(np.nanmax(base[mask]))
+    res.top_elev = float(np.nanmax(z[mask]))
+    res.cell_m = grid.cell * u
+    res.n_cells = int(mask.sum())
+
+    n_eff = max(1.0, res.perimeter_m / 2.0)
+    s_toe = res.toe_roughness_m if method in ("tin", "plane", "lowest", "highest") else 0.0
+    res.uncertainty_m3 = math.hypot(res.area_m2 * s_toe / math.sqrt(n_eff), res.area_m2 * sys_sigma_m)
+
+    # ---- warnings -------------------------------------------------------------
+    if res.void_pct > 5:
+        res.warnings.append(f"{res.void_pct:.1f}% of the pile has no surface data (filled from neighbours)")
+    if res.toe_samples and res.toe_rejected / res.toe_samples > 0.2:
+        res.warnings.append(f"{res.toe_rejected} of {res.toe_samples} toe samples rejected as outliers - check the boundary")
+    if res.cut_m3 > 0 and res.fill_m3 > 0.10 * res.cut_m3:
+        res.warnings.append("Large volume below base: the boundary may cut across the pile or the pile sits in a hollow")
+    if res.toe_roughness_m > 0.25:
+        res.warnings.append(f"Rough toe ({res.toe_roughness_m:.2f} m RMS): consider a different base method")
+
+    if keep_grids:
+        return res, VolumeGrids(grid=grid, base=base, dh=dh, mask=mask)
+    return res

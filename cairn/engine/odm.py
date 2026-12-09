@@ -1,0 +1,608 @@
+"""Photogrammetry processing via OpenDroneMap (ODM).
+
+ODM (https://opendronemap.org, AGPL-3.0) is run as a separate program; TPM Processing
+only builds its command line, streams its log, and collects its outputs.
+Three ways to run it:
+
+* ``docker``  - ``docker run opendronemap/odm`` (Windows: Docker Desktop + WSL2).
+* ``native``  - a native ODM install (Windows installer / Linux build): run.bat / run.sh.
+* ``nodeodm`` - a NodeODM server (local or a bigger box on your network) over HTTP.
+
+Pipeline (what the ODM stages do):
+  dataset -> opensfm (feature matching, camera alignment using the RTK/GPS
+  tags) -> openmvs (dense point cloud) -> filterpoints -> meshing ->
+  georeferencing -> dem (DSM/DTM) -> orthophoto -> report
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from dataclasses import dataclass, field, asdict
+
+DOCKER_IMAGE = "opendronemap/odm"
+
+PRESETS = {
+    "draft": {"label": "Draft - quick look", "pc-quality": "low", "feature-quality": "medium",
+              "dem": 10.0, "ortho": 10.0},
+    "standard": {"label": "Standard", "pc-quality": "medium", "feature-quality": "high",
+                 "dem": 5.0, "ortho": 5.0},
+    "volumetric": {"label": "Volumetric (recommended for stockpiles)", "pc-quality": "high",
+                   "feature-quality": "high", "dem": 3.0, "ortho": 3.0},
+    "max": {"label": "Maximum detail (slow)", "pc-quality": "ultra", "feature-quality": "ultra",
+            "dem": 2.0, "ortho": 2.0},
+}
+
+# progress (%) at which each ODM stage starts
+STAGES = [
+    ("dataset", 2, "Loading images"), ("split", 4, "Planning"), ("merge", 4, "Planning"),
+    ("opensfm", 5, "Aligning cameras"), ("openmvs", 40, "Densifying point cloud"),
+    ("odm_filterpoints", 70, "Filtering points"), ("odm_meshing", 74, "Meshing"),
+    ("mvs_texturing", 78, "Texturing"), ("odm_georeferencing", 82, "Georeferencing"),
+    ("odm_dem", 86, "Building DSM / DTM"), ("odm_orthophoto", 92, "Building orthomosaic"),
+    ("odm_report", 97, "Writing processing report"), ("odm_postprocess", 99, "Finishing"),
+]
+
+
+@dataclass
+class OdmOptions:
+    preset: str = "volumetric"
+    dem_resolution_cm: float = 3.0
+    ortho_resolution_cm: float = 3.0
+    dtm: bool = True
+    gpu: bool = False
+    auto_boundary: bool = True
+    skip_3dmodel: bool = True
+    gcp_file: str = ""
+    gps_accuracy_m: float = 0.0       # 0 = let ODM read RTK accuracy from the image tags
+    max_concurrency: int = 0          # 0 = all cores
+    extra_args: str = ""
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(**{k: v for k, v in (d or {}).items() if k in cls.__dataclass_fields__})
+
+
+def odm_args(opt: OdmOptions, gcp_path_in_runtime: str | None = None) -> list[str]:
+    p = PRESETS.get(opt.preset, PRESETS["standard"])
+    a = ["--dsm", "--cog", "--pc-quality", p["pc-quality"], "--feature-quality", p["feature-quality"],
+         "--dem-resolution", f"{opt.dem_resolution_cm:g}", "--orthophoto-resolution", f"{opt.ortho_resolution_cm:g}"]
+    if opt.dtm:
+        a.append("--dtm")
+    if opt.auto_boundary:
+        a.append("--auto-boundary")
+    if opt.skip_3dmodel:
+        a.append("--skip-3dmodel")
+    if opt.gps_accuracy_m and opt.gps_accuracy_m > 0:
+        a += ["--gps-accuracy", f"{opt.gps_accuracy_m:g}"]
+    if opt.max_concurrency:
+        a += ["--max-concurrency", str(int(opt.max_concurrency))]
+    if gcp_path_in_runtime:
+        a += ["--gcp", gcp_path_in_runtime]
+    if opt.extra_args.strip():
+        import shlex
+        a += shlex.split(opt.extra_args, posix=os.name != "nt")
+    return a
+
+
+def nodeodm_options(opt: OdmOptions) -> list[dict]:
+    """Same settings as name/value pairs for the NodeODM API."""
+    p = PRESETS.get(opt.preset, PRESETS["standard"])
+    o = [{"name": "dsm", "value": True}, {"name": "cog", "value": True},
+         {"name": "pc-quality", "value": p["pc-quality"]}, {"name": "feature-quality", "value": p["feature-quality"]},
+         {"name": "dem-resolution", "value": opt.dem_resolution_cm},
+         {"name": "orthophoto-resolution", "value": opt.ortho_resolution_cm}]
+    if opt.dtm:
+        o.append({"name": "dtm", "value": True})
+    if opt.auto_boundary:
+        o.append({"name": "auto-boundary", "value": True})
+    if opt.skip_3dmodel:
+        o.append({"name": "skip-3dmodel", "value": True})
+    if opt.gps_accuracy_m and opt.gps_accuracy_m > 0:
+        o.append({"name": "gps-accuracy", "value": opt.gps_accuracy_m})
+    if opt.max_concurrency:
+        o.append({"name": "max-concurrency", "value": int(opt.max_concurrency)})
+    o += parse_extra_args(opt.extra_args)
+    return o
+
+
+def parse_extra_args(text: str) -> list[dict]:
+    """'--split 400 --split-overlap 100 --fast-orthophoto' -> NodeODM name/value pairs."""
+    import shlex
+    toks = shlex.split(text or "", posix=os.name != "nt")
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if not t.startswith("--"):
+            i += 1
+            continue
+        name = t[2:]
+        if "=" in name:
+            name, val = name.split("=", 1)
+            i += 1
+        elif i + 1 < len(toks) and not toks[i + 1].startswith("--"):
+            val = toks[i + 1]
+            i += 2
+        else:
+            val = True
+            i += 1
+        if isinstance(val, str):
+            try:
+                val = int(val)
+            except ValueError:
+                try:
+                    val = float(val)
+                except ValueError:
+                    pass
+        out = [x for x in out if x["name"] != name] + [{"name": name, "value": val}]
+    return out
+
+
+def unique_names(paths: list[str]) -> list[str]:
+    """File names for one flat folder. Photos with the same name in different
+    folders (100MEDIA/DJI_0001.JPG and 101MEDIA/DJI_0001.JPG) get their
+    folder's name in front, so none is lost. Case-insensitive (Windows)."""
+    from collections import Counter
+    base = [os.path.basename(p) for p in paths]
+    count = Counter(b.lower() for b in base)
+    out, used = [], set()
+    for p, b in zip(paths, base):
+        name = f"{os.path.basename(os.path.dirname(p)) or 'images'}_{b}" if count[b.lower()] > 1 else b
+        stem, ext = os.path.splitext(name)
+        k, n = name, 2
+        while k.lower() in used:
+            k = f"{stem}_{n}{ext}"
+            n += 1
+        used.add(k.lower())
+        out.append(k)
+    return out
+
+
+def prepare_workspace(work_dir: str, image_paths: list[str], link: bool = True) -> str:
+    """Create <work_dir>/images with the input images (hard links when
+    possible so no disk space is used; copies otherwise)."""
+    img_dir = os.path.join(work_dir, "images")
+    os.makedirs(img_dir, exist_ok=True)
+    for src, name in zip(image_paths, unique_names(image_paths)):
+        dst = os.path.join(img_dir, name)
+        if os.path.exists(dst):
+            continue
+        try:
+            if link:
+                os.link(src, dst)
+            else:
+                raise OSError
+        except OSError:
+            shutil.copy2(src, dst)
+    return img_dir
+
+
+def docker_command(work_dir: str, opt: OdmOptions, image_dir: str | None = None) -> list[str]:
+    """`docker run` command. The project work dir is mounted at /datasets/code.
+    If the images live elsewhere they are mounted read-only at
+    /datasets/code/images, avoiding a copy."""
+    wd = os.path.abspath(work_dir)
+    # A fixed name per processing folder lets TPM Processing find the run again if it is
+    # closed while processing, and stop it properly on Cancel.
+    cmd = ["docker", "run", "--rm", "--name", container_name(wd), "-v", f"{wd}:/datasets/code"]
+    if image_dir:
+        cmd += ["-v", f"{os.path.abspath(image_dir)}:/datasets/code/images:ro"]
+    if opt.gpu:
+        cmd += ["--gpus", "all"]
+    gcp = None
+    if opt.gcp_file:
+        shutil.copy2(opt.gcp_file, os.path.join(wd, "gcp_list.txt"))
+        gcp = "/datasets/code/gcp_list.txt"
+    image = DOCKER_IMAGE + (":gpu" if opt.gpu else "")
+    return cmd + [image, "--project-path", "/datasets"] + odm_args(opt, gcp)
+
+
+def native_command(odm_root: str, work_dir: str, opt: OdmOptions) -> list[str]:
+    """Native ODM: run.bat (Windows) / run.sh (Linux) --project-path <parent> <name>."""
+    script = os.path.join(odm_root, "run.bat" if os.name == "nt" else "run.sh")
+    wd = os.path.abspath(work_dir)
+    gcp = None
+    if opt.gcp_file:
+        shutil.copy2(opt.gcp_file, os.path.join(wd, "gcp_list.txt"))
+        gcp = os.path.join(wd, "gcp_list.txt")
+    cmd = [script, "--project-path", os.path.dirname(wd), os.path.basename(wd)] + odm_args(opt, gcp)
+    if os.name == "nt":  # batch files must run through the command interpreter
+        cmd = ["cmd", "/c"] + cmd
+    return cmd
+
+
+def stage_from_line(line: str):
+    """Return (percent, label) if the ODM log line starts a stage."""
+    if "Running" in line and "stage" in line:
+        for key, pct, label in STAGES:
+            if f"Running {key} stage" in line:
+                return pct, label
+    if "ODM app finished" in line:
+        return 100, "Finished"
+    return None
+
+
+def collect_outputs(work_dir: str) -> dict:
+    """Locate ODM products in a finished project folder."""
+    cand = {
+        "dsm": ["odm_dem/dsm.tif"],
+        "dtm": ["odm_dem/dtm.tif"],
+        "ortho": ["odm_orthophoto/odm_orthophoto.tif"],
+        "cloud": ["odm_georeferencing/odm_georeferenced_model.laz",
+                  "odm_georeferencing/odm_georeferenced_model.las",
+                  "entwine_pointcloud/ept.json"],
+        "report": ["odm_report/report.pdf"],
+        "stats": ["odm_report/stats.json", "opensfm/stats/stats.json"],
+    }
+    out = {}
+    for k, rels in cand.items():
+        for r in rels:
+            p = os.path.join(work_dir, *r.split("/"))
+            if os.path.exists(p) and not p.endswith("ept.json"):
+                out[k] = p
+                break
+    return out
+
+
+def read_stats(path: str) -> dict:
+    """Pull a few headline numbers from ODM's stats.json (best effort)."""
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except Exception:
+        return {}
+    out = {}
+    try:
+        rs = s.get("reconstruction_statistics", {})
+        out["images_aligned"] = rs.get("reconstructed_shots_count")
+        out["images_total"] = rs.get("initial_shots_count")
+        out["tie_points"] = rs.get("reconstructed_points_count")
+        out["reproj_error_px"] = s.get("reprojection_errors", {}).get("average_error") or \
+            rs.get("reprojection_error_normalized")
+        out["gsd_cm"] = s.get("odm_processing_statistics", {}).get("average_gsd")
+        out["area_m2"] = s.get("processing_statistics", {}).get("area")
+        gps = s.get("gps_errors", {})
+        if gps:
+            out["gps_rmse_m"] = {k: gps.get("error", {}).get(k) for k in ("x", "y", "z")} if "error" in gps else gps
+    except Exception:
+        pass
+    return {k: v for k, v in out.items() if v is not None}
+
+
+# ------------------------------------------------------------------ NodeODM
+# What TPM Processing takes back from a server. NodeODM's all.zip then holds only these
+# (not its 3D tiles, textured model, …): a much smaller download.
+RESULT_OUTPUTS = ["odm_georeferencing/odm_georeferenced_model.laz", "odm_dem/dsm.tif", "odm_dem/dtm.tif",
+                  "odm_orthophoto/odm_orthophoto.tif", "odm_report/report.pdf", "odm_report/stats.json",
+                  "task_output.txt", "images.json"]
+
+
+class NodeOdmError(RuntimeError):
+    """The server answered, with an error (not a network problem)."""
+
+
+class TaskGone(NodeOdmError):
+    """The server doesn't have the task: removed, cleaned up after some days, or the server was reset."""
+
+
+def is_network_error(exc: BaseException) -> bool:
+    """True for problems that go away by themselves: no network, server restarting, timeouts."""
+    try:
+        import requests
+    except ImportError:                     # pragma: no cover
+        return isinstance(exc, (ConnectionError, TimeoutError, OSError))
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code >= 500 or exc.response.status_code in (408, 429)
+    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+        return True
+    return False
+
+
+class NodeOdmClient:
+    """NodeODM REST client: resumable upload in batches, poll, download.
+
+    Network trouble during one request is retried a few times here; longer
+    outages (a laptop that is offline for hours) are the caller's to wait out
+    (see core.batch). NodeODM reports most errors as {"error": …} with HTTP 200;
+    those raise NodeOdmError (TaskGone when the task is unknown)."""
+
+    STATUS = {10: "Queued", 20: "Running", 30: "Failed", 40: "Completed", 50: "Canceled"}
+
+    def __init__(self, url: str, token: str = "", retries: int = 4, retry_wait: float = 3.0):
+        import requests
+        self.url = url.rstrip("/")
+        if not self.url.startswith(("http://", "https://")):
+            self.url = "http://" + self.url
+        self.token = token
+        self.retries, self.retry_wait = retries, retry_wait
+        self.s = requests.Session()
+
+    def _p(self, path):
+        sep = "&" if "?" in path else "?"
+        return f"{self.url}{path}{sep}token={self.token}" if self.token else f"{self.url}{path}"
+
+    @staticmethod
+    def _json(r):
+        try:
+            d = r.json()
+        except ValueError:
+            d = None
+        if r.status_code < 500 and isinstance(d, dict) and d.get("error"):
+            msg = str(d["error"])
+            low = msg.lower()
+            if "not found" in low or "invalid uuid" in low or "no task" in low:
+                raise TaskGone(msg)
+            if "token" in low or "unauthorized" in low:
+                raise NodeOdmError(f"The server refused the token ({msg}). Check the token in the server list.")
+            raise NodeOdmError(msg)
+        r.raise_for_status()                      # (5xx: the server is restarting or overloaded; retried)
+        if d is None:
+            raise NodeOdmError(f"Unexpected answer from the server: {r.text[:200]!r}")
+        return d
+
+    def _retry(self, fn, cancelled=lambda: False):
+        """fn() with a few quick retries on network errors."""
+        for k in range(self.retries + 1):
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001
+                if k >= self.retries or not is_network_error(exc) or cancelled():
+                    raise
+                time.sleep(self.retry_wait * (2 ** k))
+
+    def info(self) -> dict:
+        return self._json(self.s.get(self._p("/info"), timeout=15))
+
+    def init_task(self, name: str, opt: OdmOptions, outputs=RESULT_OUTPUTS, skip_post_processing=True) -> str:
+        data = {"name": name, "options": json.dumps(nodeodm_options(opt))}
+        if skip_post_processing:
+            data["skipPostProcessing"] = "true"         # no web tiles: TPM Processing doesn't need them
+        if outputs:
+            data["outputs"] = json.dumps(list(outputs))
+        d = self._retry(lambda: self._json(self.s.post(self._p("/task/new/init"), data=data, timeout=60)))
+        return d["uuid"]
+
+    def upload(self, uuid: str, images: list[str], start: int = 0, batch: int = 10, gcp_file: str = "",
+               on_upload=None, cancelled=lambda: False) -> int:
+        """Send images[start:] to an initialised task, ``batch`` per request.
+        on_upload(done, total, bytes_done, bytes_total) after each batch."""
+        names = unique_names(images)
+        sizes = [os.path.getsize(p) for p in images]
+        total_b = sum(sizes)
+        done_b = sum(sizes[:start])
+        for i in range(start, len(images), batch):
+            if cancelled():
+                raise RuntimeError("Cancelled")
+            chunk = list(range(i, min(i + batch, len(images))))
+
+            def send(chunk=chunk, first=(i == 0)):
+                files = [("images", (names[k], open(images[k], "rb"), "image/jpeg")) for k in chunk]
+                if gcp_file and first:
+                    files.append(("images", ("gcp_list.txt", open(gcp_file, "rb"), "text/plain")))
+                try:
+                    return self._json(self.s.post(self._p(f"/task/new/upload/{uuid}"), files=files,
+                                                  timeout=(15, 900)))
+                finally:
+                    for _n, (_fn, fh, _t) in files:
+                        fh.close()
+
+            self._retry(send, cancelled)
+            done_b += sum(sizes[k] for k in chunk)
+            if on_upload:
+                on_upload(chunk[-1] + 1, len(images), done_b, total_b)
+        return len(images)
+
+    def commit(self, uuid: str):
+        try:
+            self._retry(lambda: self._json(self.s.post(self._p(f"/task/new/commit/{uuid}"), timeout=120)))
+        except NodeOdmError:
+            # An earlier try may have reached the server with only its answer lost: then the task
+            # exists and a second commit fails. If the server has the task, the commit went through.
+            try:
+                self.task_info(uuid)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    def create(self, name: str, images: list[str], opt: OdmOptions, log=None, cancelled=lambda: False,
+               on_upload=None) -> str:
+        """init + upload + commit in one go (the task's uuid)."""
+        uuid = self.init_task(name, opt)
+
+        def prog(done, total, *_b):
+            if log:
+                log(f"Uploaded {done}/{total} images")
+            if on_upload:
+                on_upload(done, total)
+
+        self.upload(uuid, images, 0, gcp_file=opt.gcp_file, on_upload=prog, cancelled=cancelled)
+        self.commit(uuid)
+        return uuid
+
+    def task_info(self, uuid: str) -> dict:
+        d = self._retry(lambda: self._json(self.s.get(self._p(f"/task/{uuid}/info"), timeout=30)))
+        if not isinstance(d, dict) or "status" not in d:
+            raise NodeOdmError(f"Unexpected task information: {str(d)[:200]}")
+        return d
+
+    def output(self, uuid: str, line: int = 0) -> list[str]:
+        d = self._retry(lambda: self._json(self.s.get(self._p(f"/task/{uuid}/output?line={line}"), timeout=30)))
+        return [str(x) for x in d] if isinstance(d, list) else []
+
+    def cancel(self, uuid: str):
+        self.s.post(self._p("/task/cancel"), data={"uuid": uuid}, timeout=30)
+
+    def remove(self, uuid: str):
+        """Delete the task and its files from the node (frees its disk)."""
+        try:
+            self.s.post(self._p("/task/remove"), data={"uuid": uuid}, timeout=30)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def download(self, uuid: str, dest_dir: str, progress=None, cancelled=lambda: False) -> str:
+        """Fetch all.zip (into a .part file first) and unpack it into dest_dir.
+        progress(percent, bytes_done, bytes_total)."""
+        import zipfile
+        os.makedirs(dest_dir, exist_ok=True)
+        zpath = os.path.join(dest_dir, "all.zip")
+        part = zpath + ".part"
+
+        def fetch():
+            with self.s.get(self._p(f"/task/{uuid}/download/all.zip"), stream=True, timeout=(15, 600)) as r:
+                r.raise_for_status()
+                if "json" in r.headers.get("content-type", ""):
+                    self._json(r)                    # {"error": "Asset not ready"} and the like
+                    raise NodeOdmError("The server sent no results file.")
+                total = int(r.headers.get("content-length", 0) or 0)
+                done = 0
+                with open(part, "wb") as f:
+                    for chunk in r.iter_content(1 << 20):
+                        if cancelled():
+                            raise RuntimeError("Cancelled")
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(int(100 * done / total) if total else 0, done, total)
+                if total and done != total:
+                    import requests
+                    raise requests.exceptions.ChunkedEncodingError(
+                        f"Download stopped at {done:,} of {total:,} bytes")
+
+        self._retry(fetch, cancelled)
+        if not zipfile.is_zipfile(part):
+            raise NodeOdmError("The downloaded results are not a valid zip file.")
+        os.replace(part, zpath)
+        with zipfile.ZipFile(zpath) as z:
+            z.extractall(dest_dir)
+        os.remove(zpath)
+        return dest_dir
+
+    def run(self, name, images, opt, dest_dir, log, progress, cancelled) -> dict:
+        uuid = self.create(name, images, opt, log, cancelled)
+        log(f"NodeODM task {uuid} created")
+        line = 0
+        while True:
+            if cancelled():
+                self.cancel(uuid)
+                raise RuntimeError("Cancelled")
+            ti = self.task_info(uuid)
+            for ln in self.output(uuid, line):
+                log(ln)
+                line += 1
+            code = ti.get("status", {}).get("code")
+            progress(int(ti.get("progress", 0)), self.STATUS.get(code, ""))
+            if code == 40:
+                break
+            if code in (30, 50):
+                raise RuntimeError(ti.get("status", {}).get("errorMessage") or "Processing failed")
+            time.sleep(5)
+        log("Downloading results...")
+        self.download(uuid, dest_dir, lambda p, *_: progress(99, f"Downloading {p}%"))
+        return collect_outputs(dest_dir)
+
+
+def container_names(work_dir: str) -> list[str]:
+    """The processing container's name for this folder, then the one the program used under its
+    earlier name (Cairn), so a run started before the rename is still found."""
+    import hashlib
+    key = hashlib.sha1(os.path.normcase(os.path.abspath(work_dir)).encode("utf-8")).hexdigest()[:12]
+    return ["tpm-" + key, "cairn-" + key]
+
+
+def container_name(work_dir: str) -> str:
+    return container_names(work_dir)[0]
+
+
+def running_container(work_dir: str) -> str:
+    """The name of this folder's processing container if one is running, else ""."""
+    return next((n for n in container_names(work_dir) if docker_container_running(n)), "")
+
+
+def _docker(args: list[str], timeout: float = 20):
+    """Run a docker CLI command without flashing a console window on Windows."""
+    import subprocess
+    exe = shutil.which("docker")
+    if not exe:
+        raise FileNotFoundError("docker")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run([exe] + args, capture_output=True, text=True, timeout=timeout, creationflags=flags)
+
+
+def docker_container_running(name: str) -> bool:
+    """True if the named ODM container is still running (e.g. TPM Processing was closed mid-run)."""
+    try:
+        r = _docker(["ps", "-q", "--filter", f"name=^/{name}$"], timeout=10)
+        return r.returncode == 0 and bool(r.stdout.strip())
+    except Exception:
+        return False
+
+
+def docker_running_odm() -> list[str]:
+    """Names of all running OpenDroneMap containers (from any project or tool)."""
+    names = []
+    for img in (DOCKER_IMAGE, DOCKER_IMAGE + ":gpu"):
+        try:
+            r = _docker(["ps", "--filter", f"ancestor={img}", "--format", "{{.Names}}"], timeout=10)
+            names += [n.strip() for n in r.stdout.splitlines() if n.strip()]
+        except Exception:
+            pass
+    return sorted(set(names))
+
+
+def docker_stop(name: str) -> bool:
+    """Stop and remove the named container. Returns True if one was stopped."""
+    try:
+        r = _docker(["rm", "-f", name], timeout=90)
+        return r.returncode == 0 and bool(r.stdout.strip())
+    except Exception:
+        return False
+
+
+def log_finished_ok(text: str) -> bool:
+    return "ODM app finished" in text
+
+
+def docker_available() -> tuple[bool, str]:
+    import subprocess
+    exe = shutil.which("docker")
+    if not exe:
+        return False, "Docker is not installed (or not on PATH)."
+    try:
+        r = _docker(["info", "--format", "{{.ServerVersion}}"], timeout=15)
+        if r.returncode != 0:
+            return False, "Docker is installed but not running. Start Docker Desktop."
+        return True, f"Docker {r.stdout.strip()}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def locked_outputs(wd: str) -> list[str]:
+    """Earlier results in ``wd`` that another program has open. On Windows ODM cannot replace an open
+    file and stops near the end of a run ("Permission denied ... dsm.tif"), so check before starting."""
+    out = []
+    for sub in ("odm_dem", "odm_orthophoto", "odm_georeferencing", "odm_texturing", "odm_meshing"):
+        d = os.path.join(wd, sub)
+        if not os.path.isdir(d):
+            continue
+        for f in sorted(os.listdir(d)):
+            p = os.path.join(d, f)
+            if not os.path.isfile(p):
+                continue
+            tmp = p + ".tpm_check"
+            try:
+                os.replace(p, tmp)
+            except OSError:
+                out.append(p)
+                continue
+            try:
+                os.replace(tmp, p)
+            except OSError:
+                out.append(p)
+    return out

@@ -1,0 +1,380 @@
+# TPM Processing — drone volumetrics for aggregate sites
+
+TPM Processing is a desktop program for turning RTK drone flights into stockpile inventories and earthwork
+quantities:
+
+**images → point cloud / DSM / orthomosaic → stockpile volumes & cut/fill → customer report (CSV, Excel, PDF, map)**
+
+![Stockpiles page](docs/screenshot_stockpiles.png)
+
+It runs on Windows (and Linux/macOS). Photogrammetry is done by the open-source
+[OpenDroneMap](https://opendronemap.org) engine. TPM Processing drives it (on this computer, or on another
+one such as a desktop at the office), then does all the volumetrics, mapping and reporting itself.
+
+*(The program used to be called Cairn. Everything made with Cairn still opens; see
+[Updating from Cairn](#updating-from-cairn).)*
+
+---
+
+## What it does
+
+| Area | Features |
+|---|---|
+| **Projects** | Every survey in one place, by **customer → site → month**: each month's flight photos, point cloud, surfaces and reports. Select a site to see how each pile changed from month to month; select a survey to compare it with the site's previous one. *New survey…* files a flight in the right folder and links it to last month's survey. |
+| **Look** | Rounded cards, a sidebar with icons, the Inter font. **Dark** by default; *View → Appearance* switches to **Light** or **Follow Windows** at once (nothing restarts). Every page has a short **Next:** line saying what to do next. |
+| **Photos & processing** | One page, top to bottom. **Photos**: drag the flight's photos (or their folder) onto the page; reads DJI EXIF + XMP (GPS, altitude, gimbal, **RTK fix status and σ accuracy**), flags float/single solutions, mixed cameras and nadir-only flights, estimates GSD, and draws the flight path colored by RTK status. **Survey date**: read automatically from the date the drone stamps on every photo; it sets the report month (typed in only if the photos carry no date). **Ground control points** (optional): import the surveyed coordinates (CSV/TXT, PNEZD/PENZD/NEZ/ENZ, any EPSG coordinate system); the checkerboard targets are **found in the photos automatically**; check the marks photo by photo, click to move one or to mark a target that wasn't found; a `gcp_list.txt` goes to ODM. **Point cloud settings**: quality preset, Advanced for resolutions, DTM, GPS accuracy, extra ODM options. **Process on**: this computer or any processing server, each with what it is running and waiting on, and how long this survey would take there, when it would start and finish. Estimates start as a rough guess and learn each device's speed from finished runs. |
+| **Processing** | OpenDroneMap via **Docker**, a **native install**, or a **processing server**: your desktop, reached from anywhere (with [Tailscale](https://tailscale.com)), processes the big sites while the laptop is closed. Presets from Draft to Maximum; DSM/DTM/ortho resolution; GPU; ground control points; crop to flight boundary; live log and progress; resumes interrupted runs and uploads. Or **load** results you already have: a **point cloud** made before (LAS/LAZ/XYZ, by this program, ODM, Pix4D, DJI Terra…), an ODM/WebODM folder, or DSM/DTM/ortho GeoTIFFs. |
+| **Stockpiles** | 2D map, 3D, or both. Draw toes on the orthomosaic/hillshade/elevation map **or in 3D** on the surface or the point cloud, where the toe is easier to see; edit vertices in either. **Detect piles** by clicking one or dragging a box over several (buildings, vehicles, trees, brush and berms are left out), **turn the map** to any angle, measure distance/area, live elevation readout. Piles are numbered 1, 2, 3… and labelled on maps and in reports by number and material ("3 Concrete Sand"); a Name column appears only when you give a pile a name of your own. Per-pile material, colour and base method. Volume, tonnage, ± uncertainty, footprint, max height, toe roughness, and warnings (data voids, rejected toe samples, volume below base…). The uncertainty and the warnings are for you while you work: they never appear on the customer's reports. |
+| **Month to month (3D)** | The site's surveys on a **month strip** at the bottom; two of them laid over each other in 3D with a **split you slide** across the view: the earlier month left of it, the later month right of it. Turn and zoom the view and the split stays where you put it. Click a month to compare it with the one before (Shift+click picks the earlier side), ◀ ▶ step through the months. Photo colours, or **height colours on one scale for both months** so a change in height shows as a change in colour. Uses each survey's point cloud, or its surface and photo map when it has none. |
+| **Pile changes** | Finds this month's piles from last month's: names, materials and colours carry over; piles that **grew, shrank, moved, split, merged, appeared or were used up** are listed with their volume change. The old toe is kept while the pile still fits inside it. |
+| **Base methods** | Toe TIN (triangulated toe) · best-fit toe plane · lowest toe point · highest toe point · fixed elevation · reference surface (prior survey of the empty pad or the DTM). Equipment parked on the toe line is rejected automatically. |
+| **Cut / fill** | Survey vs **LandXML design TIN** (with optional re-projection from e.g. State Plane), vs a **flat design grade**, or vs an **earlier survey** (monthly change). Boundary, grid cell, on-grade tolerance, per-stockpile regions. Red/blue depth map, depth GeoTIFF export. |
+| **Reports** | One click → **CSV** (opens cleanly in Excel, with header block, totals and inventory by material), formatted **Excel** workbook with the map embedded, customer **PDF** (summary tiles, color-coded map, table, method & accuracy notes, your logo), and a standalone **PNG map**. US (ft, yd³, tons) or metric. Optional $ inventory value. |
+| **Batch queue** | Load a folder of flights (one sub-folder per site) and leave it running. Sites are uploaded to one or more **processing servers** (NodeODM / ClusterODM), processed, downloaded and turned into a project and report automatically: pile toes, materials and customer details come from the site's **previous survey** (or piles are **auto-detected**), plus a **change report** against that survey. Large sites are split into sub-models automatically. Each site shows an **estimated time** (to take, left, or taken), learnt from the server's finished runs. Survives restarts and lost connections. Each site stops at *Ready for review* with a list of things to check, then *Approve & deliver* copies the report into a per-customer delivery folder. |
+| **Check & export** | Checkpoint comparison (PNEZD/PENZD/NEZ/ENZ files) with RMSE/mean/std; **contour maps** (PDF/PNG: lines at a regular step, bold index lines with their elevations, drawn from the bare ground, for quarries and pits); contours to DXF/GeoJSON; pile boundaries to DXF (3D toe lines), GeoJSON and KML. |
+
+Sample deliverables generated from the demo project are in [`sample_output/`](sample_output).
+
+Try it without flying: **File → Open demo project** builds a simulated quarry with seven piles of
+exactly known volume, an earlier survey, a design pad and checkpoints.
+
+---
+
+## Installing on Windows
+
+1. Install **Python 3.12** from python.org and tick **"Add python.exe to PATH"**.
+2. Copy this folder to your PC (e.g. `C:\TPM Processing`) and double-click **`setup_windows.bat`** (once).
+3. Start the program with **`TPM Processing.bat`**, or double-click **`create_shortcut.bat`** once to put a
+   *TPM Processing* shortcut on your desktop that opens it without any black window.
+
+To make a standalone `TPM Processing.exe` you can copy to other PCs, run `build_windows.bat` after setup
+(output: `dist\TPM Processing\`).
+
+### Updating from Cairn
+
+The program used to be called Cairn. After updating:
+
+* Your **settings, library folders, recent files, processing servers and batch queue carry over**, and the
+  folders made under the old name keep being used (e.g. `Documents\Cairn Surveys`, `Documents\Cairn Batch`).
+  Keep those folders where they are: surveys link to last month's survey by its path.
+* Projects saved as **`.cairn` files still open** and show on the Projects page. New surveys are saved as
+  **`.tpm`** files.
+* Run **`create_shortcut.bat`** again: it puts a *TPM Processing* shortcut on the desktop and removes the old
+  *Cairn* one. `Cairn.bat` and `cairn\gui\page_view3d.py` (the old 3D page) can be deleted.
+* Keep the program's folder where it is (its `.venv` and the shortcut depend on it). The folder's name doesn't
+  matter.
+
+### Installing the photogrammetry engine (pick one)
+
+* **Docker (easiest):** install [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+  (WSL 2 backend). TPM Processing runs `opendronemap/odm` for you; the first run downloads it (~2.5 GB).
+  Docker gets half of the PC's memory by default; for big sites give it more in `%USERPROFILE%\.wslconfig`
+  (e.g. `[wsl2]` `memory=56GB` `swap=16GB` on a 64 GB PC), then restart Docker Desktop.
+  An NVIDIA GPU can be used with the *Use NVIDIA GPU* option.
+* **Native:** install ODM for Windows from the
+  [ODM releases page](https://github.com/OpenDroneMap/ODM/releases) and point *ODM folder* at it.
+* **Processing server:** another computer does the processing; see
+  [Processing on another computer](#processing-on-another-computer-laptop--desktop).
+
+**Hardware guide:** 16 GB RAM handles ~200 images at the Volumetric preset; 32–64 GB for 500–1,000;
+128 GB for ~2,500 (or let the batch queue split the site). Processing time is roughly 1–3 hours per
+500 images on a modern 8-core CPU. These are planning estimates: time a real site on your hardware.
+
+---
+
+## Projects: customers, sites and months
+
+The **Projects** page lists every survey in your library folders, grouped by customer, then site, then
+month. Open a month to see its photos, point cloud, surfaces and reports; double-click a file to open it.
+
+New surveys are filed like this (surveys saved elsewhere under a library folder are found too):
+
+```
+<library>\<Customer>\<Site>\<YYYY-MM-DD>\
+    <Site> <YYYY-MM-DD>.tpm      the project
+    Images\                      the flight's photos (when copied in)
+    processing\                  OpenDroneMap's working folder and results
+    Results\                     a point cloud / DSM / orthomosaic processed before
+    Report\                      reports for the customer
+```
+
+The default library is `Documents\TPM Processing Surveys`; *Library folders…* adds others (e.g. a shared
+drive).
+
+**New survey…** asks for the customer, site and date, and what you have:
+
+* **Flight photos** – copied into the survey's `Images` folder, then processed on this computer (Photos &
+  processing page) or **on your processing server** (see below).
+* **A point cloud or results processed before** – LAS/LAZ/XYZ, a DSM GeoTIFF or an ODM folder. A point cloud
+  is turned into a surface (DSM) automatically. *File → Open point cloud…* does the same from anywhere.
+* **Nothing yet** – just the folder.
+
+It also picks the site's **previous survey**. Standing settings (materials, densities, colours, report
+details) come from it, and *Find this month's piles from the previous survey's* finds each pile again: names,
+materials and colours carry over, and anything that changed is listed on the Stockpiles page's **Changes**
+tab (*grew*, *shrank*, *moved*, *split*, *merged*, *new*, *gone*). Check those piles before sending the report.
+
+Select a **site** to see its history: every pile's volume month by month and the change since last time.
+Select a **survey** to compare it with the site's previous survey. To **see** the changes, open **Month to
+month** in the sidebar: two months of the site in 3D with a split you slide between them.
+
+---
+
+## Workflow
+
+1. **Projects** – *New survey…* (or **File → Open project / Open point cloud…**).
+2. **Photos & processing** – drag the photos in and check that RTK fixed is ~100%; check the survey date;
+   add GCP coordinates if you set targets; keep the *Volumetric* quality; pick the device; *Start processing*
+   (or *Send to Desktop*).
+   Engine, resolutions, GPS accuracy, control points and extra options are under **Advanced**.
+   Outputs land in `<survey folder>\processing\` and load automatically. With Docker you can close the
+   program while it processes: reopen the project later and it follows the run again, or loads the results if
+   it finished in the meantime.
+4. **Stockpiles** – choose **2D map**, **2D + 3D** or **3D** in the toolbar (the **3** key switches). In 3D,
+   show the surface (photo or elevation colours) or the point cloud, and raise *Vertical ×* to make the break
+   in slope at the toe stand out. In 3D, left-drag turns the view and right-drag pans it; if you prefer it the
+   other way round, pick **Left-drag pans** in the 3D toolbar (or **View → 3D view: left-drag pans,
+   right-drag turns**). The choice is remembered. Ctrl-drag and middle-drag always pan; the wheel zooms.
+   * **Draw a pile:** press **D** and click around the toe, on the map or in 3D (double-click, right-click or
+     Enter to finish, Backspace to undo a point, Esc to cancel). Drag to turn the 3D view while drawing.
+   * **Edit a toe:** press **E**. Drag the points on the map or in 3D; click an edge (map) or double-click the
+     ground (3D) to add a point, right-click a point to remove it. Map and 3D edit the same toe, and the volume
+     is recomputed after each change.
+   * **Find piles with 🎯 Detect:** press **A**, then click a pile (on the map or in 3D) and its toe is
+     outlined and measured. To find several at once, drag a box around them on the map (in 3D, hold
+     **Shift** and drag). See [Detecting piles](#detecting-piles) below.
+   * **After each Detect click** a window shows the outline found over the photo, with its area and volume,
+     and any other way the pile could be outlined (two piles that may be one, a pile running into higher
+     ground), each numbered. Click the one that follows the toe (or press its number) and *Use this
+     outline*, or press **✕ Not a pile** (N) for a truck, a building or brush. A box or whole-site search
+     asks only about piles whose outline is in doubt, one after another; *Keep the suggested one* moves on.
+     Both are switched in the *Find piles* menu (*Show me the outline after each Detect click*, *Ask me when
+     an outline is in doubt*).
+   * **Not a pile** is remembered with the survey: box and whole-site searches leave that spot out from then
+     on. *Find piles ▸ Forget the spots marked Not a pile* lets them look there again; adding a pile there
+     with Detect also clears the mark.
+   * *⟲ From last survey…* finds this month's piles from last month's; *✨ On the whole site* finds every pile
+     on the site at once, with no settings to change: it measures each pile the way a Detect click would, then
+     looks again from every hump no outline covers yet, so a small pile beside a big one is found too (piles
+     from about 0.75 m / 2.5 ft tall and 10 m² / 110 ft² up; click smaller ones). It skips the piles already
+     outlined and the spots marked Not a pile. It uses all but one of the computer's cores and takes a
+     minute or two on a big site. Set each pile's material; the default **Toe TIN** base suits most piles.
+   * **Zoom to pile** (under the Selected pile box) is on or off: when it is on (filled, with a ✓), the map
+     and the 3D view zoom to each pile you select; when off, they stay where they are. Right-click a pile
+     ▸ *Zoom to* zooms once either way.
+   * **Colours:** each material has a colour (Project → Materials & densities, click the swatch), and any
+     pile can have its own (*Colour* in the Selected pile box, or right-click the pile in the table). The
+     same colours are used on the map, in 3D, in the PDF/Excel reports, the report map's colour key and the
+     KML export, so customers can match "the yellow pile" on paper to the yard.
+   * **Elevation background:** colours are *equalized* by default so the small differences on a flat yard
+     show up. Click the elevation legend (or *Colours…* in the map toolbar) to change the stretch, the
+     colour scale (Viridis, Cividis, Blue, Gray), the relief shading, or to remove the site's overall tilt.
+
+   ![Drawing a pile in 3D on the Stockpiles page](docs/screenshot_3d.png)
+
+5. **Cut / fill** – choose a LandXML design, a flat grade, or last month's DSM; optionally draw a boundary.
+6. **Report** – enter customer details, choose units and map style, *Export report…*.
+7. **Check & export** – import checkpoints to document vertical accuracy; export contours/boundaries for CAD.
+   **Contour map (PDF/PNG)…** makes a printable contour map of the site: contour lines every few feet
+   (**Auto** picks a step that suits the site's height, about 25 lines top to bottom) and a bold **index line**
+   every 5th line with its elevation written on it, so benches, faces and the pit floor stand out. It is drawn
+   from the ground surface (DTM) when processing made one, so trees, buildings and machines don't clutter it
+   with little rings; pick *Surface (DSM)* to draw everything the drone saw. Backgrounds: elevation colours,
+   the photo, shaded relief or plain; Letter or Tabloid pages.
+
+### Detecting piles
+
+**🎯 Detect** (Stockpiles toolbar, second row, or the **A** key) finds only the piles you point to:
+
+* **Click a pile** and its toe is outlined and its volume computed. The click can be anywhere on the
+  pile, even near its toe. Piles that touch are split along the low line between them, and a pile pushed
+  up against a wall or a bench face stops where the higher ground starts.
+* **The outline stops at the floor.** Detect walks down the pile from its top in every direction to where
+  it meets the ground (its slope eases off, or the ground rises again) and measures the pile from the
+  ground right around it, so ruts, tracks and uneven ground around the pile are left out. Clicking ground
+  that is only uneven says so instead of adding a "pile". A big pile dozed flat on top (tracks all over it)
+  is outlined whole, wherever on it you click.
+* **Save a sample…** (on the *Find piles* row) saves the part of the site the map shows now, with its pile
+  outlines and the photo, as one small zip file. If Detect gets a pile wrong, zoom in on it and send that
+  file in with a screenshot, so the fix can be checked on the real survey.
+* **Drag a box** around several piles: every pile whose top is inside the box is outlined (the whole
+  pile, even where it reaches outside the box). In 3D, hold **Shift** and drag. On the map, **Ctrl-drag** or
+  middle-drag pans while Detect is on. **Esc** leaves the tool.
+* **What is not a pile is left out.** Every outline found is checked on a fine grid: a stockpile's
+  sides stand at its angle of repose (20–35°), it has no near-vertical faces except perhaps a loader's
+  face on one side, and it is smooth at the scale of a metre or two. So trucks, buildings and machines
+  (vertical sides all round), trees, brush and rubble (rough, or green in the orthomosaic), rises in the
+  ground (sides too gentle), berms (long, thin and low) and anything under 1 m (box) or 0.75 m
+  (whole site) tall are left out. Grey rip-rap is rough too, but stays a pile. Nothing is drawn on the
+  map for what is left out. If something really is a pile (for example material in a bin
+  with walls), click it with Detect: you are asked whether to add it anyway.
+* **Clicking a pile that is already outlined** offers to give it the new outline; its name, material and
+  base method stay. A detected pile never overlaps the piles already there.
+* A pile that runs off the edge of the survey is added with a note in the status bar: only the part that
+  was flown is measured.
+* New piles are called *Pile 1, Pile 2…* with material *Unassigned*: rename them and set the material in the
+  table or the Selected pile box. Delete a wrong one with the **Delete** key.
+
+Where two piles touch, or a pile leans on a wall, the Toe TIN base runs along the line where they meet, so
+those volumes come out a little low (5–20%); for those piles choose a different base method, or draw the
+toe by hand.
+
+![Detecting piles: a box dragged over the yard; the piles in it are added, everything else is left out](docs/screenshot_detect.png)
+
+### Turning the map
+
+The 2D map can be turned so the site sits the way you know it (along the haul road, the bench, the
+fence line). Use **↺ / ↻** in the map toolbar (15° a step, or the **[** and **]** keys), or type an angle
+in the box between them. While it is turned, a north arrow shows in the top right corner: click it, or
+**North up**, to put north back at the top. Every tool works on the turned map (draw, edit, measure,
+Detect); a box dragged with Detect is square to the screen, so it is turned on the ground. The angle is
+saved with the project and used on the Cut / fill map too.
+
+![The map turned 30°: north arrow at top right, piles found with a box on the turned map](docs/screenshot_rotate.png)
+
+### Getting accurate volumes with a DJI RTK drone
+* Fly with an RTK fix the whole mission (D-RTK 2, NTRIP, or a network RTK service).
+* 70–80% front / 65–75% side overlap; 60–90 m AGL for 2–3 cm GSD.
+* Add an **oblique / crosshatch pass** (gimbal −60° to −70°) for steep pile faces and highwalls.
+* Shoot **3–5 checkpoints** with a rover on hard ground and load them on *Check & export*. With RTK,
+  expect 2–4 cm vertical RMSE. If the checkpoints show a consistent offset, add them as GCPs and reprocess.
+* Draw the toe slightly outside the pile on clean floor. Don't cut across neighbouring piles: where piles
+  touch, use *best-fit plane* or a *reference surface* of the empty pad.
+* Calibrate **densities** (Project → Materials & densities) with scale tickets. The defaults are
+  typical loose-stockpile values only.
+* **Vertical datum:** DJI writes ellipsoidal heights on RTK models. Stockpile volumes are unaffected
+  (the base comes from the same surface), but for **cut/fill against a design**, the survey and the
+  design must use the same horizontal and vertical datum. Process with GCPs in the design coordinate
+  system, or set *Design EPSG* so the LandXML is re-projected.
+
+---
+
+## Processing on another computer (laptop → desktop)
+
+A desktop PC makes the point clouds for the big sites; you make the reports on the laptop. Start a survey on
+the laptop, wherever you are: the photos are sent to the desktop, it processes them, and the point cloud,
+surfaces and piles come back into that survey on the laptop when they are ready.
+
+**On the desktop (once):**
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/). In its Settings → General,
+   tick *Start Docker Desktop when you sign in*. Give it most of the memory (see `.wslconfig` above).
+2. Copy the TPM Processing folder to the desktop (or just `processing_server.bat`). Right-click
+   **`processing_server.bat` → Run as administrator**. It starts the processing server (NodeODM, with the
+   NVIDIA GPU if there is one), lets your own computers through Windows Firewall, and shows the **address**
+   and **token** to enter on the laptop. It starts again by itself whenever Docker Desktop starts.
+3. Windows Settings → System → Power: **never sleep** when plugged in. After Windows restarts for an update,
+   sign in once so Docker Desktop starts.
+
+`processing_server.bat status` shows the address and token again; `update` gets the newest NodeODM; `stop`
+stops it; `cpu` starts it without the GPU.
+
+**On both computers:** install [Tailscale](https://tailscale.com/download) and sign in with the same account
+(the free personal plan is enough). It connects the two computers securely from any network – home, office,
+hotel or phone hotspot – without changing anything on your router. **Never forward port 3000** on a router:
+the server would be open to the internet.
+
+**On the laptop (once):** **Batch queue → Processing servers → Add…**: name *Desktop*, the address shown by
+`processing_server.bat` (e.g. `http://100.101.102.103:3000`, the Tailscale address), and the token. *Test
+connection* should say *Connected* with the server's version, CPU cores and free memory.
+
+![Batch queue with the desktop as processing server](docs/screenshot_batch.png)
+
+**Each survey:** **Projects → New survey…** → *Flight photos* → **Process them on Desktop**. Or, for a survey
+that's already open, pick the server under *Process on* on the Photos & processing page and press *Send to …*.
+
+* The photos are **uploaded while the program is open and the laptop is online**. If the connection drops,
+  the upload waits and carries on where it stopped. Once the photos are uploaded, the laptop can be closed.
+* The desktop processes the site by itself. The Batch queue page shows its progress whenever the laptop can
+  reach it.
+* The results are **downloaded the next time the program is open and can reach the desktop**, into the
+  survey's own folder, and the piles are found from last month's survey. The site shows *Ready for review*;
+  open it from the Batch queue or the Projects page. Results that haven't been fetched yet wait on the desktop
+  for 14 days.
+
+Rough transfer times: a 20 MP drone camera's photos are about 10 MB each, so 2,500 photos are about 25 GB – about 3 hours at
+20 Mbit/s upload (much faster on the same network as the desktop). The results (point cloud, surfaces and
+orthomosaic, a few GB) come back at the speed of the desktop's internet *upload*.
+
+If processing fails on a new graphics card, start the server without the GPU: `processing_server.bat cpu`.
+
+---
+
+## Processing many sites (batch queue)
+
+1. On each processing PC, start a processing server once (see above: `processing_server.bat`, or on Linux
+   `docker run -d --restart unless-stopped -p 3000:3000 opendronemap/nodeodm`; NVIDIA GPU:
+   `docker run -d --restart unless-stopped --gpus all -p 3000:3000 opendronemap/nodeodm:gpu`).
+   With several PCs you can put [ClusterODM](https://github.com/OpenDroneMap/ClusterODM) in front of them and
+   add only its address, or add each PC separately.
+2. Open **Batch queue** (Ctrl+B), *Add…* each server, and set *Jobs* (sites at once per server; 1 per 128 GB
+   of RAM is a safe start).
+3. *Settings…* - default quality, where site folders go, the **delivery folder** (e.g. a OneDrive/Dropbox
+   folder shared with customers), report files, your company header.
+4. *Add folder of sites…* - pick a folder with one sub-folder of images per site (the sub-folder name becomes
+   the site name), or *Add site…* for one site with its own options. A site name used before brings back its
+   customer and its **previous survey** automatically.
+5. *Start queue* and leave it. Each site goes: uploading → processing → downloading → building report →
+   **Ready for review**.
+6. For each finished site: *Open project*, check the toes, materials and the items listed under
+   *Check before delivering*, save, then **Approve & deliver**. The report is re-exported from the saved
+   project and copied to `<delivery folder>\<customer>\<site>_<date>\`.
+
+Notes:
+* Closing the program pauses the queue. Sites already on a server keep processing there and are picked up
+  when the program is started again; an interrupted upload carries on where it stopped.
+* While a server can't be reached (laptop offline, desktop restarting), its sites wait and try again; they
+  don't fail.
+* Sites over the *split* size (default 1,500 images) are processed in 400-image sub-models, which keeps
+  the RAM needed by a 2,500-image site within a 128 GB machine.
+* Failed sites keep their server log in `<site folder>\processing_log.txt`; *Retry* sends them again (or only
+  rebuilds the report if the processing had already finished).
+* Headless, e.g. on a server: `python -m cairn --batch` runs the queue until it is empty.
+* Nothing is sent to customers without someone approving it: auto-detected toes and reused toes from last
+  month both need a human look.
+
+---
+
+## How volumes are computed
+
+1. The DSM inside the toe polygon is read at full resolution (or the *Volume grid* in project settings).
+2. The surface is sampled every few centimetres along the toe. A 10 m running median rejects samples
+   on equipment or debris sitting on the line.
+3. A base surface is built (see the base methods above) and *height = surface − base* is summed per cell.
+   Material above the base is the **volume**; any volume below the base is reported separately.
+4. **Uncertainty (1σ)** = √[(A·σ_toe/√n)² + (A·σ_sys)²], where σ_toe is the toe-profile roughness,
+   n ≈ perimeter / 2 m, and σ_sys is the stated vertical accuracy (only when the base is a fixed elevation
+   or another survey).
+
+The test suite (`tests/`) checks the engine against analytic cone, frustum and windrow volumes on
+sloped ground. Toe TIN and best-fit plane agree to within 0.5%. Piles found with 🎯 Detect are checked on a
+simulated yard (touching piles, a lumpy pile, a windrow, piles by a truck, a building and a bench face, a
+pile cut by the survey edge): their outlines match the true toes closely (about 90–97% overlap) and the
+volumes of free-standing piles are within 1–2%.
+
+---
+
+## Development
+
+```
+python -m venv .venv && .venv\Scripts\activate       (Linux/macOS: source .venv/bin/activate)
+pip install -r requirements.txt pytest
+python -m pytest            # engine tests
+python -m cairn             # run the app
+python -m cairn.demo DIR    # build the simulated demo project in DIR
+python -m cairn --batch     # run the batch queue headless
+```
+
+Code layout: `cairn/core` (engine: surfaces, volumes, cut/fill, detection, survey library, month-to-month
+matching, reports, maps), `cairn/core/batch.py` (batch queue), `cairn/engine/odm.py` (OpenDroneMap runner and
+processing-server client), `cairn/gui` (Qt interface). The Python package keeps its original name, `cairn`.
+The product name is set in one place: `cairn/__init__.py` (`APP_NAME`).
+
+## Licenses of the parts
+
+TPM Processing's own code is yours. It uses: Qt for Python / PySide6 (LGPL-3.0), NumPy/SciPy/matplotlib (BSD),
+rasterio/GDAL (BSD/MIT), PROJ/pyproj (MIT), shapely (BSD), pyqtgraph (MIT), laspy/lazrs (BSD/Apache-2.0),
+ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), and the Inter typeface (SIL Open Font License 1.1, see
+`cairn/gui/fonts/OFL.txt`). **OpenDroneMap is AGPL-3.0.** TPM Processing calls it as a
+separate program (also over the network, as NodeODM) and doesn't include or link its code. If you sell or
+distribute TPM Processing, keep it that way, and include these license notices.

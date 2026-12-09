@@ -1,0 +1,20 @@
+﻿Cut / Fill Report
+Company,Your Drone Services LLC
+Customer,Example Aggregates Inc.
+Site,Demo Quarry - Yard 1
+Location,(simulated site)
+Survey date,2026-11-30
+Prepared by,Pilot name
+Coordinate system,WGS 84 / UTM zone 17N (EPSG:32617)
+Units,"US customary (ft, yd³, tons)"
+Report generated,2026-12-07 22:43
+Comparison,Survey vs design grade
+Reference surface,design_pad.xml (Phase 2 pad)
+Grid cell,0.82 ft
+
+Region,Cut (yd³),Fill (yd³),Net fill - cut (yd³),Cut area (ft²),Fill area (ft²),Total area (ft²)
+TOTAL,4964.2,0.0,-4964.2,47058,0,47058
+
+Max cut depth,6.59 ft
+Max fill depth,0.00 ft
+Data coverage,100.0%

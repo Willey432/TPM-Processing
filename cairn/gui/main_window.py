@@ -1,0 +1,538 @@
+"""Main window: navigation, menus, project lifecycle."""
+from __future__ import annotations
+
+import os
+import sys
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import APP_NAME, APP_TAGLINE, PROJECT_EXT, PROJECT_EXTS, __version__, documents_folder, is_project_file, project_filter
+from ..core.project import Project
+from .common import (T, THEME_CHOICES, AppState, apply_theme, nav_icon, open_path, resolve_theme, run_task, settings,
+                     theme_bus, theme_choice)
+from .dialogs import MaterialsDialog, ProjectSettingsDialog
+from .page_batch import BatchPage
+from .page_cutfill import CutFillPage
+from .page_piles import PilesPage
+from .page_process import ProcessPage
+from .page_projects import ProjectsPage
+from .page_qa import QAPage
+from .page_report import ReportPage
+from .page_timeline import TimelinePage
+
+# side bar: (key, label, icon); a header line goes before the keys in SECTIONS
+PAGES = [("projects", "Projects"), ("process", "Photos & processing"), ("piles", "Stockpiles"),
+         ("cutfill", "Cut / fill"), ("report", "Report"), ("qa", "Check & export"),
+         ("timeline", "Month to month"), ("batch", "Batch queue")]
+SECTIONS = {"process": "SURVEY", "timeline": "OVER TIME", "batch": "MORE"}
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.state = AppState()
+        self.resize(1440, 900)
+        scr = QtGui.QGuiApplication.primaryScreen()
+        if scr is not None:      # laptops: never open bigger than the screen
+            g = scr.availableGeometry()
+            if g.width() < 1500 or g.height() < 950:
+                self.resize(min(1440, int(g.width() * 0.96)), min(900, int(g.height() * 0.92)))
+                self._start_maximized = True
+        root = QtWidgets.QWidget()
+        hl = QtWidgets.QHBoxLayout(root)
+        hl.setContentsMargins(10, 10, 0, 10)
+        hl.setSpacing(10)
+        side = QtWidgets.QWidget()
+        side.setObjectName("side")
+        side.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+        side.setFixedWidth(220)
+        sl = QtWidgets.QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 6)
+        sl.setSpacing(0)
+        brand = QtWidgets.QLabel(APP_NAME)
+        brand.setObjectName("brand")
+        brand.ensurePolished()                  # (the style sheet's font) - then shrink it if the name
+        bf, room = QtGui.QFont(brand.font()), side.width() - 2 * 16 - 4     # doesn't fit the sidebar
+        while bf.pointSizeF() > 9 and QtGui.QFontMetrics(bf).horizontalAdvance(APP_NAME) > room:
+            bf.setPointSizeF(bf.pointSizeF() - 0.5)
+        if bf.pointSizeF() < brand.font().pointSizeF():
+            brand.setStyleSheet(f"font-size: {bf.pointSizeF():g}pt;")
+        sub = QtWidgets.QLabel(APP_TAGLINE)
+        sub.setObjectName("brandsub")
+        sub.setWordWrap(True)
+        sl.addWidget(brand)
+        sl.addWidget(sub)
+        self.nav = QtWidgets.QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setIconSize(QtCore.QSize(18, 18))
+        self.nav.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._nav_items = {}
+        self._headers = []
+        for key, label in PAGES:
+            if key in SECTIONS:
+                hd = QtWidgets.QListWidgetItem(SECTIONS[key])
+                hd.setFlags(QtCore.Qt.NoItemFlags)
+                f = hd.font()
+                f.setPointSizeF(7.5)
+                f.setBold(True)
+                f.setLetterSpacing(QtGui.QFont.PercentageSpacing, 106)
+                hd.setFont(f)
+                hd.setSizeHint(QtCore.QSize(10, 32))
+                self.nav.addItem(hd)
+                self._headers.append(hd)
+            it = QtWidgets.QListWidgetItem(label)
+            self.nav.addItem(it)
+            self._nav_items[key] = it
+        sl.addWidget(self.nav, 1)
+        self.proj_label = QtWidgets.QLabel("")
+        self.proj_label.setObjectName("projlabel")
+        self.proj_label.setWordWrap(True)
+        sl.addWidget(self.proj_label)
+        hl.addWidget(side)
+        self.stack = QtWidgets.QStackedWidget()
+        hl.addWidget(self.stack, 1)
+        self.setCentralWidget(root)
+        self._paint_nav()
+        theme_bus().changed.connect(self._retheme)
+
+        s = self.state
+        self.pages = {
+            "projects": ProjectsPage(s, self.open_survey, self._batch_library,
+                                     batch=lambda: getattr(self, "pages", {}).get("batch")),
+            "process": ProcessPage(s),
+            "piles": PilesPage(s, library=lambda: self.pages["projects"].lib),
+            "cutfill": CutFillPage(s), "report": ReportPage(s), "qa": QAPage(s),
+            "timeline": TimelinePage(s, library=lambda: self.pages["projects"].lib, open_survey=self.open_survey),
+            "batch": BatchPage(s, self.open_from_batch),
+        }
+        self._row_page = {}
+        for key, _label in PAGES:
+            self._row_page[self.nav.row(self._nav_items[key])] = self.stack.count()
+            self.stack.addWidget(self.pages[key])
+        self.nav.currentRowChanged.connect(
+            lambda r: self.stack.setCurrentIndex(self._row_page[r]) if r in self._row_page else None)
+
+        self.status_lbl = QtWidgets.QLabel("")
+        self.statusBar().addWidget(self.status_lbl, 1)
+        self.units_lbl = QtWidgets.QLabel("")
+        self.statusBar().addPermanentWidget(self.units_lbl)
+        s.status.connect(self.status_lbl.setText)
+        s.projectLoaded.connect(self._update_title)
+        s.unitsChanged.connect(self._update_title)
+        s.surfacesChanged.connect(self._update_title)
+        self._title_timer = QtCore.QTimer(self, singleShot=True, interval=250, timeout=self._update_title)
+        for sig in (s.edited, s.pilesChanged, s.imagesChanged):
+            sig.connect(self._title_timer.start)       # pile and photo counts in the sidebar
+        self._build_menus()
+        self._prime_opengl()
+        self.state.set_project(Project())
+        self.nav.setCurrentRow(0)
+
+    # ------------------------------------------------------------- menus
+    def _build_menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        m.addAction("New &survey…", lambda: (self.show_page("projects"), self.pages["projects"].new_survey()),
+                    QtGui.QKeySequence("Ctrl+Shift+N"))
+        m.addAction("&New project", self.new_project, QtGui.QKeySequence.New)
+        m.addAction("&Open project…", self.open_project, QtGui.QKeySequence.Open)
+        m.addAction("&Projects", lambda: self.show_page("projects"), QtGui.QKeySequence("Ctrl+P"))
+        m.addAction("Open point &cloud…", self.open_point_cloud)
+        self.recent_menu = m.addMenu("Open recent")
+        self._fill_recent()
+        m.addSeparator()
+        m.addAction("&Save", self.save_project, QtGui.QKeySequence.Save)
+        m.addAction("Save &as…", self.save_project_as, QtGui.QKeySequence.SaveAs)
+        m.addSeparator()
+        m.addAction("Open demo project (simulated quarry)", self.open_demo)
+        m.addAction("Batch queue", lambda: self.show_page("batch"), QtGui.QKeySequence("Ctrl+B"))
+        m.addSeparator()
+        m.addAction("E&xit", self.close, QtGui.QKeySequence.Quit)
+        t = mb.addMenu("&Project")
+        t.addAction("Materials && densities…", self.edit_materials)
+        t.addAction("Project settings && units…", self.edit_settings)
+        t.addAction("Open project folder", lambda: open_path(self.state.project.folder))
+        v = mb.addMenu("&View")
+        tm = v.addMenu("Appearance")
+        grp = QtGui.QActionGroup(self)
+        cur = theme_choice()
+        for key, label in THEME_CHOICES:
+            a = tm.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(key == cur)
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+        from .toe3d import mouse_bus
+        bus = mouse_bus()
+        self.act_left_pans = v.addAction("3D view: left-drag pans, right-drag turns")
+        self.act_left_pans.setCheckable(True)
+        self.act_left_pans.setChecked(bus.left_pans)
+        self.act_left_pans.setToolTip("Off: left-drag turns the 3D view and right-drag pans it. On: the other way round.")
+        self.act_left_pans.toggled.connect(bus.set_left_pans)
+        bus.changed.connect(lambda on: self.act_left_pans.setChecked(on))
+        h = mb.addMenu("&Help")
+        h.addAction("Quick start", self.quick_start)
+        h.addAction("About", self.about)
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        for p in settings().value("recent", []) or []:
+            if os.path.exists(p):
+                self.recent_menu.addAction(p, lambda path=p: self.load(path))
+
+    def _push_recent(self, path):
+        s = settings()
+        rec = [p for p in (s.value("recent", []) or []) if p != path]
+        s.setValue("recent", [path] + rec[:9])
+        self._fill_recent()
+
+    def _update_title(self):
+        p = self.state.project
+        name = os.path.basename(p.path) if p.path else "unsaved project"
+        self.setWindowTitle(f"{p.name} — {name} — {APP_NAME}")
+        u = p.unit_system
+        self.units_lbl.setText(f"Units: {u.length}, {u.volume}, {u.mass}  ")
+        dsm = p.dsm()
+        from ..core.surface import crs_label
+        self.proj_label.setText(f"<b style='color:{T['nav_text']}'>{p.name}</b><br>{len(p.images)} images · "
+                                f"{len(p.stockpiles)} piles<br>{crs_label(dsm.crs) if dsm else 'no surface'}")
+
+    # ----------------------------------------------------------- lifecycle
+    def _confirm_discard(self) -> bool:
+        if not self.state.dirty:
+            return True
+        r = QtWidgets.QMessageBox.question(self, APP_NAME, "Save changes to the current project?",
+                                           QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard |
+                                           QtWidgets.QMessageBox.Cancel)
+        if r == QtWidgets.QMessageBox.Save:
+            return self.save_project()
+        return r == QtWidgets.QMessageBox.Discard
+
+    def _prime_opengl(self):
+        """The 3D views draw with OpenGL. When the first one appears in a window that is already open,
+        Qt has to rebuild the whole window for it, which on Windows looks like the program closing and
+        opening again. A 1-pixel OpenGL widget from the start makes the window OpenGL-ready, so
+        switching pages never rebuilds it."""
+        if os.environ.get("TPM_NO_GL_PRIME"):
+            return
+        try:
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget
+        except ImportError:
+            return
+        gl = QOpenGLWidget(self)
+        gl.setFixedSize(1, 1)
+        gl.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        gl.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.statusBar().addPermanentWidget(gl)
+        self._gl_prime = gl
+
+    def new_project(self):
+        if not self._confirm_discard():
+            return
+        p = Project()
+        p.units = settings().value("default_units", "us")
+        self.state.set_project(p)
+        self.show_page("process")
+
+    def open_project(self):
+        if not self._confirm_discard():
+            return
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open project", "", project_filter())
+        if f:
+            self.load(f)
+
+    def load(self, path):
+        try:
+            p = Project.load(path)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, f"Could not open project:\n{exc}")
+            return
+        missing = [x for x in (p.dsm_path, p.ortho_path) if x and not os.path.exists(x)]
+        self.state.set_project(p)
+        self._push_recent(os.path.abspath(path))
+        self.show_page("piles" if p.stockpiles or p.dsm_path else "process")
+        if missing:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, "These files were not found (moved?):\n" + "\n".join(missing))
+
+    def save_project(self) -> bool:
+        if not self.state.project.path:
+            return self.save_project_as()
+        if self.state.changed_on_disk():
+            r = QtWidgets.QMessageBox.warning(
+                self, APP_NAME, f"{os.path.basename(self.state.project.path)} was changed by something else since "
+                "you opened it (for example the batch queue brought in processing results).\n\nSave your version "
+                "over it? (Cancel, then reopen the survey, to see the other version.)",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Cancel)
+            if r != QtWidgets.QMessageBox.Save:
+                return False
+        try:
+            self.state.project.save()
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, f"Save failed:\n{exc}")
+            return False
+        self.state.note_disk()
+        self.state.dirty = False
+        self._push_recent(self.state.project.path)
+        self.state.status.emit(f"Saved {self.state.project.path}")
+        self._update_title()
+        self.pages["projects"].note_saved(self.state.project.path)
+        return True
+
+    def save_project_as(self) -> bool:
+        p = self.state.project
+        start = p.path or self.pages["projects"].default_save_path(p)
+        if not p.path:
+            os.makedirs(os.path.dirname(start), exist_ok=True)
+        f, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save project", start, project_filter())
+        if not f:
+            return False
+        if not is_project_file(f):
+            f += PROJECT_EXT
+        p.path = os.path.abspath(f)
+        return self.save_project()
+
+    def set_theme(self, key):
+        """Dark / Light / Follow Windows - switches at once, nothing restarts."""
+        settings().setValue("appearance", key)
+        settings().sync()
+        apply_theme(QtWidgets.QApplication.instance(), resolve_theme(key))
+
+    def _paint_nav(self):
+        for key, it in self._nav_items.items():
+            ic = nav_icon(key, T["ink2"])
+            ic.addPixmap(nav_icon(key, "#ffffff").pixmap(40, 40), QtGui.QIcon.Selected)
+            it.setIcon(ic)
+        for hd in self._headers:
+            hd.setForeground(QtGui.QColor(T["nav_muted"]))
+
+    def _retheme(self):
+        self._paint_nav()
+        self._update_title()
+
+    def show_page(self, key):
+        idx = self.stack.indexOf(self.pages[key])
+        for r, i in self._row_page.items():
+            if i == idx:
+                self.nav.setCurrentRow(r)
+
+    def open_from_batch(self, path):
+        if self._confirm_discard():
+            self.load(path)
+
+    def open_survey(self, path, page=None, view3d=False, cloud=False):
+        """Open a survey from the Projects page (unless it is already open)."""
+        cur = self.state.project.path
+        same = cur and os.path.normcase(os.path.abspath(cur)) == os.path.normcase(os.path.abspath(path))
+        if not same:
+            if not self._confirm_discard():
+                return
+            self.load(path)
+            now = self.state.project.path
+            if not now or os.path.normcase(now) != os.path.normcase(os.path.abspath(path)):
+                return                      # could not be opened
+        if page:
+            self.show_page(page)
+        elif same:
+            self.show_page("piles" if self.state.project.stockpiles or self.state.project.dsm_path else "process")
+        if view3d or cloud:
+            piles = self.pages["piles"]
+            piles.show_view("3d" if piles._view_key() == "3d" else "both", cloud=cloud)
+
+    def open_point_cloud(self):
+        """A point cloud made before (by TPM Processing, ODM, Pix4D, DJI Terra…), shown in 3D on the Stockpiles page.
+
+        A survey without a surface yet takes it (its surface is built from the cloud);
+        otherwise it starts a new survey, filed in the library like any other."""
+        from .page_piles import CLOUD_FILTER
+        p = self.state.project
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open point cloud", p.folder if p.path else "",
+                                                     CLOUD_FILTER)
+        if not f:
+            return
+        has_surface = bool(p.dsm_path and os.path.exists(p.dsm_path))
+        if has_surface:
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, "Open point cloud",
+                                        f"<b>{os.path.basename(f)}</b><br><br>The open survey "
+                                        f"({p.name}) already has a surface. Start a new survey from this point "
+                                        "cloud (filed under its customer and site), or view it with the open "
+                                        "survey?", parent=self)
+            new = box.addButton("New survey…", QtWidgets.QMessageBox.AcceptRole)
+            here = box.addButton("View with this survey", QtWidgets.QMessageBox.ActionRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.setDefaultButton(new)
+            box.exec()
+            if box.clickedButton() is new:
+                self.show_page("projects")
+                self.pages["projects"].new_survey(results=f)
+                return
+            if box.clickedButton() is not here:
+                return
+        self.show_page("piles")
+        self.pages["piles"].load_point_cloud(f)
+
+    def send_open_to_server(self):
+        """Process the open survey's photos on a processing server (batch queue)."""
+        p = self.state.project
+        if not p.images:
+            QtWidgets.QMessageBox.information(self, "Process on a server", "Add the flight's photos on the Photos & "
+                                                                           "processing page first.")
+            return
+        if (not p.path or self.state.dirty) and not self.save_project():
+            return
+        self.pages["projects"].send_to_server(p.path)
+
+    def _batch_library(self):
+        """The batch queue's output folder is part of the survey library too."""
+        b = getattr(self, "pages", {}).get("batch")
+        return [b.q.settings.output_root] if b is not None and b.q.settings.output_root else []
+
+    def open_demo(self):
+        if not self._confirm_discard():
+            return
+        dest = documents_folder("Demo")
+        path = next((q for q in (os.path.join(dest, "Demo Quarry" + e) for e in PROJECT_EXTS) if os.path.exists(q)),
+                    os.path.join(dest, "Demo Quarry" + PROJECT_EXT))
+        if os.path.exists(path):
+            self.load(path)
+            return
+
+        def job(progress):
+            from ..demo import make_demo
+            progress(10, "Building a simulated quarry (about 20 seconds)…")
+            return make_demo(dest)
+
+        run_task(self, job, self.load, "Demo project")
+
+    def edit_materials(self):
+        d = MaterialsDialog(self.state.project, self)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            d.apply()
+            self.state.mark_dirty()
+            self.state.pilesChanged.emit()
+
+    def edit_settings(self):
+        d = ProjectSettingsDialog(self.state.project, self)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            recompute = d.apply()
+            self.state.mark_dirty()
+            self.state.unitsChanged.emit()
+            self._update_title()
+            if recompute:
+                self.pages["piles"].compute_all()
+
+    def quick_start(self):
+        QtWidgets.QMessageBox.information(self, "Quick start", (
+            "Projects - every survey by customer, site and month. New survey… files it as "
+            "Customer \\ Site \\ date and links it to the site's previous survey.\n"
+            "1. Photos & processing - drag in the photos from your RTK flight, check the flight path and RTK "
+            "fix rate, set the survey date (it decides the report month), add ground control points if you have "
+            "them (they are found in the photos for you), pick the quality and where to process - this computer "
+            "or a server, with how busy each one is and when it would finish - then press Start. "
+            "Or import an existing DSM / point cloud.\n"
+            "3. Stockpiles - 2D map and 3D view side by side. Find this month's piles from last survey's, "
+            "auto-detect, or draw each toe (D) on the map or in 3D; set the material; see what changed.\n"
+            "4. Cut / fill - compare against a design LandXML, a flat grade, or last month's survey.\n"
+            "5. Report - fill in the customer details and export CSV / Excel / PDF / PNG.\n"
+            "6. Check & export - checkpoint accuracy, contour maps and CAD/GIS boundaries.\n"
+            "Month to month - two months of a site laid over each other in 3D; slide the split between them.\n"
+            "View → Appearance - Dark, Light or Follow Windows.\n\n"
+            "Try File → Open demo project to explore with simulated data."))
+
+    def about(self):
+        QtWidgets.QMessageBox.about(self, f"About {APP_NAME}", (
+            f"<b>{APP_NAME}</b> {__version__}<br>{APP_TAGLINE}<br><br>"
+            "Photogrammetry engine: OpenDroneMap (AGPL-3.0), run as a separate program.<br>"
+            "Built with Qt for Python (LGPL), NumPy, SciPy, GDAL/rasterio, PROJ, shapely, "
+            "matplotlib, pyqtgraph, laspy, ReportLab and openpyxl. Typeface: Inter (SIL Open Font License)."))
+
+    def closeEvent(self, ev):
+        proc = self.pages["process"]
+        if proc.is_processing():
+            box = QtWidgets.QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setIcon(QtWidgets.QMessageBox.Question)
+            box.setText("Processing is still running.")
+            box.setInformativeText(f"It can carry on in the background while {APP_NAME} is closed. Open this project "
+                                   f"again later and {APP_NAME} picks it up (or loads the results if it has finished).")
+            keep = box.addButton("Keep processing", QtWidgets.QMessageBox.AcceptRole)
+            stop = box.addButton("Stop processing", QtWidgets.QMessageBox.DestructiveRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.setDefaultButton(keep)
+            box.exec()
+            if box.clickedButton() is stop:
+                proc.stop_processing()
+            elif box.clickedButton() is keep:
+                if proc.engine.currentData() == "docker" or proc._attached:
+                    proc.detach()
+                else:   # a native run is a child of TPM Processing and cannot outlive it
+                    QtWidgets.QMessageBox.information(self, APP_NAME, f"This engine stops when {APP_NAME} closes. "
+                                                      "It carries on from the last finished stage next time.")
+                    proc.detach()
+            else:
+                ev.ignore()
+                return
+        if self._confirm_discard():
+            self.state.project.close()
+            self.pages["batch"].shutdown()
+            ev.accept()
+        else:
+            ev.ignore()
+
+
+def cli(argv) -> int | None:
+    """Headless commands (also work in the frozen .exe, "TPM Processing.exe --report …"):
+         python -m cairn --report <project file> <output folder>   recompute piles + write CSV/XLSX/PDF/PNG
+         python -m cairn --demo <folder>                           build the simulated demo project
+         python -m cairn --batch [queue.json]                      run the batch queue until it is empty
+                                                                   (default: Documents/TPM Processing Batch/queue.json)
+    Returns an exit code, or None when no CLI command was given."""
+    if len(argv) >= 2 and argv[1] in ("--help", "-h"):
+        print(f"{APP_NAME} {__version__}\n" + cli.__doc__)
+        return 0
+    if len(argv) >= 4 and argv[1] == "--report":
+        from ..core.reports import export_stockpile_report
+        p = Project.load(argv[2])
+        p.apply_results(p.compute_piles(list(p.stockpiles)))
+        for f in export_stockpile_report(p, argv[3]):
+            print(f)
+        p.save()
+        p.close()
+        return 0
+    if len(argv) >= 2 and argv[1] == "--batch":
+        from ..core.batch import BatchQueue, BatchRunner
+        path = argv[2] if len(argv) >= 3 else os.path.join(documents_folder("Batch"), "queue.json")
+        q = BatchQueue.load(path)
+        if not any(n.enabled for n in q.nodes):
+            print(f"No processing servers in {path}. Add one on the Batch queue page.")
+            return 1
+        BatchRunner(q).run_until_idle()
+        for j in q.jobs:
+            print(f"{j.status_label:18} {j.site:30} {j.summary or j.message}")
+        return 0
+    if len(argv) >= 3 and argv[1] == "--demo":
+        from ..demo import make_demo
+        print(make_demo(argv[2]))
+        return 0
+    return None
+
+
+def main(argv=None):
+    argv = argv if argv is not None else sys.argv
+    code = cli(argv)
+    if code is not None:
+        return code
+    if hasattr(QtCore.Qt, "HighDpiScaleFactorRoundingPolicy"):
+        QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)   # one GL context for all 3D views
+    app = QtWidgets.QApplication(argv)
+    app.setApplicationName(APP_NAME)
+    apply_theme(app)
+    w = MainWindow()
+    if getattr(w, "_start_maximized", False):
+        w.showMaximized()
+    else:
+        w.show()
+    if len(argv) > 1 and is_project_file(argv[1]) and os.path.exists(argv[1]):
+        w.load(argv[1])
+    return app.exec()

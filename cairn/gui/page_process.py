@@ -1,0 +1,861 @@
+"""Photos & processing: add the flight's photos, set the survey date, the ground
+control points and the quality, pick the device, and make the 3D model."""
+from __future__ import annotations
+
+import os
+import time
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..core import workload as W
+from ..core.pointcloud import rasterize_cloud
+from ..engine import odm
+from .common import ValueCombo, h1, hint, muted, open_path, run_task, settings
+from .device_panel import DevicePicker
+from .gcp_panel import GcpCard
+from .page_images import PhotosPanel
+from .. import APP_NAME, named_folder
+
+
+class ProcessPage(QtWidgets.QWidget):
+    def __init__(self, state, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self.proc: QtCore.QProcess | None = None
+        self.node_worker = None
+        self.t0 = 0.0
+        self._attached = False      # following a run started before TPM Processing was last closed
+        self._saw_finish = False
+        self._checked_dirs: set[str] = set()
+        self._bg_worker = None
+        self._run_info = None       # {name, images, preset} of the local run in progress
+        self._loading = False
+        self.setAcceptDrops(True)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.addWidget(h1("Photos & processing"))
+        self.next_hint = hint("")
+        lay.addWidget(self.next_hint)
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(14)
+        lay.addLayout(row, 1)
+        self.photos = PhotosPanel(state, self)
+
+        # -------- left column: the steps, top to bottom
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(510)
+        scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOn)
+        lw = QtWidgets.QWidget()
+        left = QtWidgets.QVBoxLayout(lw)
+        left.setContentsMargins(0, 0, 8, 0)
+        scroll.setWidget(lw)
+        row.addWidget(scroll, 0)
+
+        g1 = QtWidgets.QGroupBox("1  Photos")
+        QtWidgets.QVBoxLayout(g1).addWidget(self.photos.box)
+        left.addWidget(g1)
+
+        g2 = QtWidgets.QGroupBox("2  Survey date")
+        dl = QtWidgets.QVBoxLayout(g2)
+        self.flown = QtWidgets.QLabel("")          # read from the photos
+        self.flown.setStyleSheet("font-weight:600")
+        dl.addWidget(self.flown)
+        self.date_row = QtWidgets.QWidget()        # only when the photos carry no date
+        dh = QtWidgets.QHBoxLayout(self.date_row)
+        dh.setContentsMargins(0, 0, 0, 0)
+        dh.addWidget(QtWidgets.QLabel("Flown on"))
+        self.date = QtWidgets.QDateEdit()
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("d MMM yyyy")
+        self.date.dateChanged.connect(self._date_changed)
+        dh.addWidget(self.date)
+        dh.addStretch(1)
+        dl.addWidget(self.date_row)
+        self.month_line = muted("")
+        dl.addWidget(self.month_line)
+        left.addWidget(g2)
+
+        self.gcps = GcpCard(state)
+        self.gcps.setTitle("3  Ground control points (optional)")
+        self.gcps.gcpFileChanged.connect(lambda _f: self._update_next_hint())
+        left.addWidget(self.gcps)
+
+        main = QtWidgets.QGroupBox("4  Point cloud settings")
+        ml = QtWidgets.QVBoxLayout(main)
+        ml.addWidget(muted("The photos become a point cloud, a surface (DSM) and a photo map (orthomosaic)."))
+        pr = QtWidgets.QFormLayout()
+        self.preset = QtWidgets.QComboBox()
+        for k, v in odm.PRESETS.items():
+            self.preset.addItem(v["label"], k)
+        self.preset.currentIndexChanged.connect(self._preset_changed)
+        pr.addRow("Quality", self.preset)
+        ml.addLayout(pr)
+        self.btn_adv = QtWidgets.QToolButton()
+        self.btn_adv.setText("Advanced")
+        self.btn_adv.setCheckable(True)
+        self.btn_adv.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.btn_adv.setArrowType(QtCore.Qt.RightArrow)
+        self.btn_adv.setToolTip("Engine on this computer, resolutions, GPS accuracy and extra ODM options")
+        ml.addWidget(self.btn_adv)
+        self.advanced = QtWidgets.QWidget()
+        al = QtWidgets.QVBoxLayout(self.advanced)
+        al.setContentsMargins(0, 0, 0, 0)
+        ml.addWidget(self.advanced)
+        left.addWidget(main)
+        self.btn_adv.toggled.connect(self._show_advanced)
+
+        opts = QtWidgets.QWidget()
+        ol = QtWidgets.QFormLayout(opts)
+        ol.setContentsMargins(0, 0, 0, 0)
+        res = (1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20)
+        self.dem_res = ValueCombo(res, "{:g} cm/px", 5, exact=True)
+        self.ortho_res = ValueCombo(res, "{:g} cm/px", 2, exact=True)
+        ol.addRow("DSM resolution", self.dem_res)
+        ol.addRow("Ortho resolution", self.ortho_res)
+        self.dtm = QtWidgets.QCheckBox("Bare-ground model (DTM) - used by auto-detect")
+        self.boundary = QtWidgets.QCheckBox("Crop to flight boundary")
+        self.skip3d = QtWidgets.QCheckBox("Skip textured 3D mesh (faster)")
+        self.gpu = QtWidgets.QCheckBox("Use NVIDIA GPU (Docker :gpu image)")
+        self.rerun = QtWidgets.QCheckBox("Start over (ignore earlier partial results)")
+        for w in (self.dtm, self.boundary, self.skip3d, self.gpu, self.rerun):
+            ol.addRow(w)
+        self.gps_acc = ValueCombo((0, 0.02, 0.03, 0.05, 0.1, 0.2, 0.5, 1, 2, 3, 5, 10), "{:g} m", 0,
+                                  labels={0: "Auto (from RTK tags)"}, exact=True)
+        ol.addRow("GPS accuracy", self.gps_acc)
+        self.extra = QtWidgets.QLineEdit()
+        self.extra.setPlaceholderText("e.g. --matcher-neighbors 12")
+        ol.addRow("Extra ODM args", self.extra)
+        al.addWidget(opts)
+
+        eng = QtWidgets.QGroupBox("This computer's engine")
+        el = QtWidgets.QFormLayout(eng)
+        self.engine = QtWidgets.QComboBox()
+        self.engine.addItem("Docker (opendronemap/odm)", "docker")
+        self.engine.addItem("Native ODM install", "native")
+        self.engine.addItem("NodeODM server", "nodeodm")
+        self.engine.currentIndexChanged.connect(self._engine_changed)
+        el.addRow("Run with", self.engine)
+        self.odm_root = QtWidgets.QLineEdit()
+        b = QtWidgets.QToolButton()
+        b.setText("…")
+        b.clicked.connect(self._pick_root)
+        h = QtWidgets.QHBoxLayout()
+        h.addWidget(self.odm_root)
+        h.addWidget(b)
+        self.row_root = QtWidgets.QWidget()
+        self.row_root.setLayout(h)
+        h.setContentsMargins(0, 0, 0, 0)
+        el.addRow("ODM folder", self.row_root)
+        self.node_url = QtWidgets.QLineEdit("http://localhost:3000")
+        self.node_token = QtWidgets.QLineEdit()
+        self.node_token.setEchoMode(QtWidgets.QLineEdit.Password)
+        el.addRow("NodeODM URL", self.node_url)
+        el.addRow("Token", self.node_token)
+        self.engine_status = muted("")
+        el.addRow(self.engine_status)
+        chk = QtWidgets.QPushButton("Check engine")
+        chk.clicked.connect(self.check_engine)
+        el.addRow(chk)
+        al.addWidget(eng)
+
+        self.devices = DevicePicker(self)
+        self.devices.setTitle("5  Process on")
+        self.devices.changed.connect(self._device_changed)
+        left.addWidget(self.devices)
+
+        go = QtWidgets.QWidget()
+        gl = QtWidgets.QVBoxLayout(go)
+        gl.setContentsMargins(0, 4, 0, 0)
+        btns = QtWidgets.QHBoxLayout()
+        self.btn_start = QtWidgets.QPushButton("Start processing")
+        self.btn_start.setObjectName("big")
+        self.btn_start.clicked.connect(self.start)
+        self.btn_cancel = QtWidgets.QPushButton("Cancel")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self.cancel)
+        btns.addWidget(self.btn_start, 1)
+        btns.addWidget(self.btn_cancel)
+        gl.addLayout(btns)
+        self.engine_line = muted("")
+        gl.addWidget(self.engine_line)
+        imp_btn = QtWidgets.QPushButton("Already processed? Import results ▾")
+        imp_menu = QtWidgets.QMenu(imp_btn)
+        imp_menu.addAction("ODM / WebODM results folder…", self.import_odm_folder)
+        imp_menu.addAction("Point cloud (LAS / LAZ / XYZ)…", self.import_cloud)
+        imp_menu.addSeparator()
+        imp_menu.addAction("Surface (DSM GeoTIFF)…", lambda: self.import_raster("dsm"))
+        imp_menu.addAction("Photo map (orthomosaic GeoTIFF)…", lambda: self.import_raster("ortho"))
+        imp_menu.addAction("Bare ground (DTM GeoTIFF)…", lambda: self.import_raster("dtm"))
+        imp_btn.setMenu(imp_menu)
+        gl.addWidget(imp_btn)
+        left.addWidget(go)
+        left.addStretch(1)
+        self.btn_adv.setChecked(settings().value("process_advanced", "false") in ("true", True))
+        self._show_advanced(self.btn_adv.isChecked())
+
+        # -------- right column: flight path / photo list above, progress and log below
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        row.addWidget(split, 1)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.addTab(self.photos.plot, "Flight path")
+        self.tabs.addTab(self.photos.table, "Photo list")
+        split.addWidget(self.tabs)
+        bottom = QtWidgets.QWidget()
+        right = QtWidgets.QVBoxLayout(bottom)
+        right.setContentsMargins(0, 6, 0, 0)
+        self.stage = QtWidgets.QLabel("Idle")
+        self.stage.setStyleSheet("font-weight:600")
+        self.elapsed = muted("")
+        sh = QtWidgets.QHBoxLayout()
+        sh.addWidget(self.stage)
+        sh.addStretch(1)
+        sh.addWidget(self.elapsed)
+        right.addLayout(sh)
+        self.bar = QtWidgets.QProgressBar()
+        self.bar.setRange(0, 100)
+        right.addWidget(self.bar)
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setObjectName("log")
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(20000)
+        right.addWidget(self.log, 1)
+        self.outputs = muted("")
+        right.addWidget(self.outputs)
+        ob = QtWidgets.QHBoxLayout()
+        self.btn_folder = QtWidgets.QPushButton("Open processing folder")
+        self.btn_folder.clicked.connect(lambda: open_path(self.work_dir()))
+        self.btn_report = QtWidgets.QPushButton("Open processing report (PDF)")
+        self.btn_report.clicked.connect(self._open_report)
+        ob.addWidget(self.btn_folder)
+        ob.addWidget(self.btn_report)
+        ob.addStretch(1)
+        right.addLayout(ob)
+        split.addWidget(bottom)
+        split.setSizes([480, 360])
+
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self._load_settings()
+        state.projectLoaded.connect(self.refresh)
+        state.surfacesChanged.connect(self.refresh)
+        state.imagesChanged.connect(self._images_changed)
+        sig = getattr(state, "detailsChanged", None)
+        if sig is not None:
+            sig.connect(self._load_date)
+
+    # ------------------------------------------------------------ drag & drop
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.photos.import_paths(paths)
+
+    def add_folder(self):
+        self.photos.add_folder()
+
+    # ------------------------------------------------------------ survey date
+    def _load_date(self):
+        """The flight date comes from the photos' DJI tags; it is typed in only when they carry none."""
+        p = self.state.project
+        days = p.flight_days()
+        q = lambda iso: QtCore.QDate.fromString(iso, "yyyy-MM-dd")
+        if days:
+            if p.report.survey_date != days[0]:        # keep the stored date (library, reports) in step
+                p.report.survey_date = days[0]
+                self.state.mark_dirty()
+                self.state.detailsChanged.emit()
+            txt = f"Flown on {q(days[0]).toString('ddd d MMMM yyyy')}"
+            if len(days) > 1:
+                txt += f" to {q(days[-1]).toString('ddd d MMMM')}"
+            self.flown.setText(txt)
+            self.month_line.setText(f"Report month: <b>{q(days[0]).toString('MMMM yyyy')}</b>. Read from the "
+                                    "photos (the date the drone stamps on each one).")
+        else:
+            self._loading = True
+            try:
+                self.date.setDate(q(p.survey_date()))
+            finally:
+                self._loading = False
+            self.flown.setText("No date in the photos" if p.images else "Read from the photos once they are added")
+            self.month_line.setText(f"Report month: <b>{self.date.date().toString('MMMM yyyy')}</b>."
+                                    + (" These photos carry no date, so pick the day the site was flown."
+                                       if p.images else ""))
+        self.flown.setVisible(bool(days) or not p.images)
+        self.date_row.setVisible(bool(p.images) and not days)
+
+    def _date_changed(self, d):
+        if self._loading:
+            return
+        p = self.state.project
+        iso = d.toString("yyyy-MM-dd")
+        if iso == p.report.survey_date:
+            return
+        p.report.survey_date = iso
+        self.state.mark_dirty()
+        self.state.detailsChanged.emit()
+        self._load_date()
+
+    def _images_changed(self):
+        self._load_date()
+        self._update_next_hint()
+        self.devices._fill()
+
+    # ------------------------------------------------------------ devices
+    def job_size(self) -> tuple[int, str]:
+        return len(self.state.project.images), self.preset.currentData() or "volumetric"
+
+    def engine_label(self) -> str:
+        return self.engine.currentText()
+
+    def local_running(self):
+        if not self._run_info or not self.btn_cancel.isEnabled():
+            return None
+        return dict(self._run_info, elapsed=time.time() - self.t0, progress=float(self.bar.value()))
+
+    def _device_changed(self):
+        d = self.devices.selected()
+        if d is None or d.kind == "local":
+            self.btn_start.setText("Start processing")
+            self.engine_line.setText(f"Runs on this computer with {self.engine.currentText()} "
+                                     "· change it under Advanced")
+        else:
+            self.btn_start.setText(f"Send to {d.name}")
+            self.engine_line.setText(f"The photos are uploaded to {d.name} through the batch queue. Once uploaded "
+                                     f"you can close {APP_NAME}; the results come back into this survey.")
+        self._update_next_hint()
+
+    def _show_advanced(self, on):
+        self.advanced.setVisible(on)
+        self.btn_adv.setArrowType(QtCore.Qt.DownArrow if on else QtCore.Qt.RightArrow)
+        settings().setValue("process_advanced", bool(on))
+
+    # -------------------------------------------------------------- settings
+    def _load_settings(self):
+        s = settings()
+        i = self.engine.findData(s.value("engine", "docker"))
+        self.engine.setCurrentIndex(max(i, 0))
+        self.odm_root.setText(s.value("odm_root", "C:\\ODM" if os.name == "nt" else ""))
+        self.node_url.setText(s.value("nodeodm_url", "http://localhost:3000"))
+        self.node_token.setText(s.value("nodeodm_token", ""))
+        self._engine_changed()
+
+    def _save_settings(self):
+        s = settings()
+        s.setValue("engine", self.engine.currentData())
+        s.setValue("odm_root", self.odm_root.text())
+        s.setValue("nodeodm_url", self.node_url.text())
+        s.setValue("nodeodm_token", self.node_token.text())
+
+    def _engine_changed(self):
+        e = self.engine.currentData()
+        self.row_root.setEnabled(e == "native")
+        self.node_url.setEnabled(e == "nodeodm")
+        self.node_token.setEnabled(e == "nodeodm")
+        self.gpu.setEnabled(e == "docker")
+        self._device_changed()
+
+    def _preset_changed(self):
+        p = odm.PRESETS[self.preset.currentData()]
+        self.dem_res.setValue(p["dem"])
+        self.ortho_res.setValue(p["ortho"])
+
+    def options(self) -> odm.OdmOptions:
+        return odm.OdmOptions(
+            preset=self.preset.currentData(), dem_resolution_cm=self.dem_res.value(),
+            ortho_resolution_cm=self.ortho_res.value(), dtm=self.dtm.isChecked(), gpu=self.gpu.isChecked(),
+            auto_boundary=self.boundary.isChecked(), skip_3dmodel=self.skip3d.isChecked(),
+            gcp_file=self.gcp_file(), gps_accuracy_m=self.gps_acc.value(),
+            extra_args=self.extra.text().strip() + (" --rerun-all" if self.rerun.isChecked() else ""))
+
+    def refresh(self):
+        o = odm.OdmOptions.from_dict(self.state.project.processing)
+        i = self.preset.findData(o.preset)
+        self.preset.setCurrentIndex(max(i, 0))
+        self.dem_res.setValue(o.dem_resolution_cm)
+        self.ortho_res.setValue(o.ortho_resolution_cm)
+        self.dtm.setChecked(o.dtm)
+        self.boundary.setChecked(o.auto_boundary)
+        self.skip3d.setChecked(o.skip_3dmodel)
+        self.gpu.setChecked(o.gpu)
+        self.gps_acc.setValue(o.gps_accuracy_m)
+        self._gcp_stored = o.gcp_file
+        self._load_date()
+        self.devices._fill()
+        self.extra.setText(o.extra_args.replace("--rerun-all", "").strip())
+        p = self.state.project
+        lines = []
+        for label, path in (("DSM", p.dsm_path), ("DTM", p.dtm_path), ("Orthomosaic", p.ortho_path),
+                            ("Point cloud", p.cloud_path)):
+            if path:
+                lines.append(f"<b>{label}</b>: {path}")
+        self.outputs.setText("<br>".join(lines) if lines else "No surfaces loaded yet.")
+        self._update_next_hint()
+        self.btn_report.setEnabled(bool(p.odm_dir and os.path.exists(os.path.join(p.odm_dir, "odm_report", "report.pdf"))))
+        QtCore.QTimer.singleShot(300, self.check_background)
+
+    def _update_next_hint(self):
+        p = self.state.project
+        if self.btn_cancel.isEnabled():
+            txt = "Processing… you can keep working on other surveys; the results load here when it ends."
+        elif p.dsm_path and os.path.exists(p.dsm_path):
+            txt = "Done. Next: find the piles on the Stockpiles page."
+        elif not p.images:
+            txt = "Start by adding the flight's photos (drag them onto this page), or import results you processed before."
+        else:
+            d = self.devices.selected()
+            where = "this computer" if d is None or d.kind == "local" else d.name
+            txt = (f"{len(p.images):,} photos ready. Check the survey date, add GCPs if you have them, pick the "
+                   f"quality, then start on {where}.")
+        self.next_hint.setText(txt)
+
+    def work_dir(self) -> str:
+        p = self.state.project
+        if p.odm_dir:
+            return p.odm_dir
+        base = p.folder if p.path else named_folder(os.path.expanduser("~"), "Projects")
+        return os.path.join(base, "processing")
+
+    # ---------------------------------------------------------------- engine
+    def check_engine(self):
+        self._save_settings()
+        e = self.engine.currentData()
+        if e == "docker":
+            ok, msg = odm.docker_available()
+        elif e == "native":
+            root = self.odm_root.text().strip()
+            script = os.path.join(root, "run.bat" if os.name == "nt" else "run.sh")
+            ok, msg = os.path.exists(script), (f"Found {script}" if os.path.exists(script) else f"{script} not found")
+        else:
+            try:
+                info = odm.NodeOdmClient(self.node_url.text(), self.node_token.text()).info()
+                ok, msg = True, f"NodeODM {info.get('version', '')}, engine {info.get('engineVersion', '')}, " \
+                                f"queue {info.get('taskQueueCount', 0)}"
+            except Exception as exc:
+                ok, msg = False, f"Cannot reach server: {exc}"
+        self.engine_status.setText(("✔ " if ok else "✖ ") + msg)
+        return ok
+
+    def _pick_root(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "ODM install folder (contains run.bat / run.sh)")
+        if d:
+            self.odm_root.setText(d)
+
+    def gcp_file(self) -> str:
+        """The GCP card's gcp_list.txt, else one set on an earlier version of this page."""
+        f = self.gcps.gcp_file()
+        if f:
+            return f
+        old = getattr(self, "_gcp_stored", "")
+        return old if old and os.path.exists(old) else ""
+
+    def _open_report(self):
+        p = os.path.join(self.state.project.odm_dir, "odm_report", "report.pdf")
+        if os.path.exists(p):
+            open_path(p)
+
+    # ------------------------------------------------------------------- run
+    def _require_saved(self) -> bool:
+        if not self.state.project.path:
+            QtWidgets.QMessageBox.information(self, "Process", "Save the project first - results are written next "
+                                                               "to the project file.")
+            self.window().save_project_as()
+        return bool(self.state.project.path)
+
+    def start(self):
+        p = self.state.project
+        imgs = [m.path for m in p.images if os.path.exists(m.path)]
+        if len(imgs) < 5:
+            QtWidgets.QMessageBox.information(self, "Process", "Add at least 5 of the flight's photos first (step 1).")
+            return
+        if not self._require_saved():
+            return
+        self._save_settings()
+        if not self.devices.is_local():
+            self.send_to_server()
+            return
+        opt = self.options()
+        p.processing = opt.to_dict()
+        p.processing["extra_args"] = self.extra.text().strip()
+        wd = self.work_dir()
+        os.makedirs(wd, exist_ok=True)
+        # let go of the last run's surface and photo, so ODM can replace them (Windows locks open files)
+        p.close()
+        locked = odm.locked_outputs(wd)
+        if locked:
+            names = "\n".join(os.path.relpath(f, wd) for f in locked[:8])
+            QtWidgets.QMessageBox.warning(
+                self, "Process",
+                "These results from the last run are open in another program, so processing could not "
+                f"replace them and would stop near the end:\n\n{names}\n\nClose any other program that has "
+                f"them open (QGIS, another {APP_NAME} window, a File Explorer preview, a photo viewer), then "
+                "press Start again.")
+            return
+        p.odm_dir = wd
+        self._run_info = {"name": p.name, "images": len(imgs), "preset": opt.preset}
+        self.state.mark_dirty()
+        self.log.clear()
+        self.bar.setValue(0)
+        e = self.engine.currentData()
+        self.t0 = time.time()
+        self.timer.start(1000)
+        if e == "nodeodm":
+            self._start_nodeodm(imgs, opt, wd)
+            return
+        if e == "docker":
+            ok, msg = odm.docker_available()
+            if not ok:
+                QtWidgets.QMessageBox.warning(self, "Docker", msg + "\n\nInstall Docker Desktop (with WSL2 on "
+                                              "Windows) or choose another engine.")
+                self.timer.stop()
+                return
+            name = odm.running_container(wd)
+            if name:
+                r = QtWidgets.QMessageBox.question(
+                    self, "Already processing",
+                    f"This project is already being processed in the background (it was started before {APP_NAME} "
+                    "was closed).\n\nYes = follow that run\nNo = stop it and start again")
+                if r == QtWidgets.QMessageBox.Yes:
+                    self.attach(name)
+                    return
+                self._log("Stopping the earlier run…")
+                odm.docker_stop(name)
+            others = [n for n in odm.docker_running_odm() if n != name]
+            if others:
+                r = QtWidgets.QMessageBox.question(
+                    self, "Another run is going",
+                    f"{len(others)} other processing run(s) are already going in Docker (for example one started "
+                    f"before {APP_NAME} was updated, or for another project). Running two at once makes both slower "
+                    "and can run out of memory.\n\nYou can see and stop them in Docker Desktop → Containers.\n\n"
+                    "Start this one anyway?")
+                if r != QtWidgets.QMessageBox.Yes:
+                    self.timer.stop()
+                    return
+            dirs = {os.path.dirname(x) for x in imgs}
+            if len(dirs) == 1:
+                cmd = odm.docker_command(wd, opt, image_dir=dirs.pop())
+            else:
+                self._log("Gathering images from several folders (hard links, no extra disk space)…")
+                odm.prepare_workspace(wd, imgs)
+                cmd = odm.docker_command(wd, opt)
+        else:
+            odm.prepare_workspace(wd, imgs)
+            cmd = odm.native_command(self.odm_root.text().strip(), wd, opt)
+        self._log("$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
+        self._attached = False
+        self._saw_finish = False
+        self.proc = QtCore.QProcess(self)
+        self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._finished)
+        self.proc.errorOccurred.connect(lambda err: self._log(f"Process error: {err}"))
+        self.proc.start(cmd[0], cmd[1:])
+        self._running(True)
+
+    def send_to_server(self):
+        """Hand the survey to the batch queue for the chosen server, with this page's settings."""
+        p = self.state.project
+        d = self.devices.selected()
+        win = self.window()
+        bp = getattr(win, "pages", {}).get("batch")
+        if d is None or bp is None:
+            return
+        if self.state.dirty and hasattr(win, "save_project") and not win.save_project():
+            return
+        opt = self.options()
+        p.processing = opt.to_dict()
+        p.processing["extra_args"] = self.extra.text().strip()
+        try:
+            job = bp.add_survey(p.path, d.url, preset=opt.preset, gcp_file=opt.gcp_file,
+                                extra_args=opt.extra_args)
+        except Exception as exc:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "Process", str(exc))
+            return
+        self.log.clear()
+        self._log(f"Sent to {d.name} through the batch queue ({job.image_count or len(p.images):,} photos"
+                  + (", with GCPs" if opt.gcp_file else "") + ").")
+        self._log("The photos upload in the background. You can follow it on the Batch queue page, or close "
+                  f"{APP_NAME} once the upload is done: the results come back into this survey.")
+        self.stage.setText(f"Sent to {d.name} · see the Batch queue page")
+        self.state.status.emit(f"{job.site}: sending the photos to {d.name}…")
+        QtCore.QTimer.singleShot(500, self.devices.refresh)
+
+    def _start_nodeodm(self, imgs, opt, wd):
+        from .common import Worker
+        client = odm.NodeOdmClient(self.node_url.text(), self.node_token.text())
+        name = self.state.project.name
+
+        def job(progress):
+            def log(line):
+                progress(-1, "LOG:" + line)
+            return client.run(name, imgs, opt, wd, log, lambda p, t="": progress(p, t),
+                              lambda: worker.cancelled)
+
+        worker = Worker(job, self)
+        worker.progress.connect(self._node_progress)
+        worker.done.connect(lambda outs: self._done(outs))
+        worker.failed.connect(lambda msg: (self._log("FAILED: " + msg), self._running(False), self.timer.stop()))
+        self.node_worker = worker
+        worker.start()
+        self._running(True)
+
+    def _node_progress(self, p, text):
+        if text.startswith("LOG:"):
+            self._log(text[4:])
+            st = odm.stage_from_line(text)
+            if st:
+                self.stage.setText(st[1])
+            return
+        if p >= 0:
+            self.bar.setValue(p)
+        if text:
+            self.stage.setText(text)
+
+    def _running(self, on: bool):
+        self.btn_start.setEnabled(not on)
+        self.btn_cancel.setEnabled(on)
+        p = self.state.project
+        if on:
+            p.close()                    # ODM replaces the last run's files: keep them closed until it ends
+            p._hold_dir = self.work_dir()
+        elif p._hold_dir:
+            p._hold_dir = ""
+            self.state.surfacesChanged.emit()      # show the surface again (new or, if the run failed, old)
+        self._update_next_hint()
+
+    def _log(self, line: str):
+        self.log.appendPlainText(line.rstrip())
+
+    def _read(self):
+        data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+        if odm.log_finished_ok(data):
+            self._saw_finish = True
+        for line in data.splitlines():
+            self._log(line)
+            st = odm.stage_from_line(line)
+            if st:
+                self.bar.setValue(st[0])
+                self.stage.setText(st[1])
+
+    def _tick(self):
+        s = int(time.time() - self.t0)
+        self.elapsed.setText(f"Elapsed {s // 3600:d}:{(s // 60) % 60:02d}:{s % 60:02d}")
+
+    def detach(self):
+        """Stop following the log (TPM Processing is closing); the engine keeps running."""
+        if self.proc and self.proc.state() != QtCore.QProcess.NotRunning:
+            self.proc.finished.disconnect(self._finished)
+            self.proc.kill()
+            self.proc.waitForFinished(3000)
+
+    def is_processing(self) -> bool:
+        return bool(self.proc and self.proc.state() != QtCore.QProcess.NotRunning)
+
+    def cancel(self):
+        if QtWidgets.QMessageBox.question(self, "Cancel", "Stop processing? Work done so far is kept, so the next "
+                                          "run carries on from the last finished stage.") != QtWidgets.QMessageBox.Yes:
+            return
+        self.stop_processing()
+
+    def stop_processing(self):
+        uses_docker = self._attached or self.engine.currentData() == "docker"
+        if self.proc and self.proc.state() != QtCore.QProcess.NotRunning:
+            self.proc.finished.disconnect(self._finished)
+            self.proc.kill()
+        if uses_docker and self.state.project.odm_dir:
+            self._log("Stopping the processing engine…")
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            try:
+                for name in odm.container_names(self.work_dir()):
+                    odm.docker_stop(name)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        if self.node_worker:
+            self.node_worker.cancel()
+        self._log("Cancelled.")
+        self.stage.setText("Cancelled")
+        self._attached = False
+        self._running(False)
+        self.timer.stop()
+
+    # ------------------------------------------------- runs left in the background
+    def attach(self, name: str):
+        """Follow a container that was started before TPM Processing was last closed."""
+        self.log.clear()
+        self._log("Processing was started earlier and is still running in the background. Following it…")
+        self._attached = True
+        self._saw_finish = False
+        self.t0 = time.time()
+        self.elapsed.setText("")
+        self.stage.setText("Still processing (started earlier)")
+        self.proc = QtCore.QProcess(self)
+        self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._finished)
+        self.proc.start("docker", ["logs", "-f", "--tail", "400", name])
+        self._running(True)
+
+    def check_background(self):
+        """On opening a project: pick up a run that is still going, or results
+        that finished while TPM Processing was closed."""
+        p = self.state.project
+        if not p.path or not p.odm_dir or self.is_processing() or self.node_worker and self.node_worker.isRunning():
+            return
+        wd = self.work_dir()
+        if wd in self._checked_dirs or not os.path.isdir(wd):
+            return
+        self._checked_dirs.add(wd)
+        from .common import Worker
+        w = Worker(lambda _prog: odm.running_container(wd), self)
+
+        def done(name):
+            if self.state.project.path != p.path:
+                return
+            if name:
+                self.attach(name)
+                self.state.status.emit("Processing is still running in the background - following it on the Process page.")
+                return
+            outs = odm.collect_outputs(wd)
+            if "dsm" in outs and os.path.normcase(outs["dsm"]) != os.path.normcase(p.dsm_path or ""):
+                self._log(f"Processing finished while {APP_NAME} was closed. Results loaded.")
+                self.stage.setText(f"Finished (while {APP_NAME} was closed)")
+                self.bar.setValue(100)
+                self._apply_outputs(outs)
+                self.state.status.emit(f"Processing finished while {APP_NAME} was closed - results loaded.")
+
+        w.done.connect(done)
+        self._bg_worker = w
+        w.start()
+
+    def _finished(self, code, _status):
+        self.timer.stop()
+        self._running(False)
+        if self._attached:
+            self._attached = False
+            outs = odm.collect_outputs(self.work_dir())
+            if self._saw_finish and "dsm" in outs:
+                self._done(outs)
+            else:
+                self.stage.setText("The background run stopped - see log")
+                QtWidgets.QMessageBox.warning(self, "Processing", "The processing that was running in the background "
+                                              "stopped before finishing. The last lines of the log usually say why. "
+                                              "Press Start processing to carry on from the last finished stage.")
+            return
+        if code != 0:
+            if code == 137 or code == -9 or "Killed" in self.log.toPlainText()[-3000:]:
+                self.stage.setText("Ran out of memory - see log")
+            else:
+                self.stage.setText(f"Failed (exit code {code}) - see log")
+            QtWidgets.QMessageBox.warning(self, "Processing failed",
+                                          "The engine stopped with an error. The last lines of the log usually say why "
+                                          "(not enough overlap, out of memory, unreadable images…).")
+            return
+        self._done(odm.collect_outputs(self.work_dir()))
+
+    def _done(self, outs: dict):
+        self.timer.stop()
+        info, self._run_info = self._run_info, None
+        if info and "dsm" in outs and not self._attached and self.t0:
+            try:
+                self.devices.history.add(W.LOCAL, info["preset"], info["images"], time.time() - self.t0)
+            except Exception:  # noqa: BLE001
+                pass
+        self._running(False)
+        if "dsm" not in outs:
+            self.stage.setText("Finished, but no DSM was produced - check the log")
+            return
+        self.bar.setValue(100)
+        self.stage.setText("Finished")
+        self._apply_outputs(outs)
+
+    def _apply_outputs(self, outs: dict):
+        p = self.state.project
+        p.dsm_path = outs.get("dsm", p.dsm_path)
+        p.dtm_path = outs.get("dtm", p.dtm_path)
+        p.ortho_path = outs.get("ortho", p.ortho_path)
+        p.cloud_path = outs.get("cloud", p.cloud_path)
+        for pile in p.stockpiles:
+            pile.stale = True
+        if "stats" in outs:
+            st = odm.read_stats(outs["stats"])
+            if st:
+                self._log("Summary: " + ", ".join(f"{k}={v}" for k, v in st.items()))
+        self.state.mark_dirty()
+        self.state.surfacesChanged.emit()
+        self.refresh()
+
+    # ---------------------------------------------------------------- import
+    def import_odm_folder(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "ODM / WebODM project folder (or extracted all.zip)")
+        if not d:
+            return
+        outs = odm.collect_outputs(d)
+        if "dsm" not in outs:
+            QtWidgets.QMessageBox.warning(self, "Import", "No odm_dem/dsm.tif found in that folder.")
+            return
+        self.state.project.odm_dir = d
+        self._apply_outputs(outs)
+
+    def import_raster(self, kind: str):
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(self, f"Select {kind.upper()} GeoTIFF", "",
+                                                     "GeoTIFF (*.tif *.tiff);;All files (*)")
+        if not f:
+            return
+        p = self.state.project
+        setattr(p, {"dsm": "dsm_path", "dtm": "dtm_path", "ortho": "ortho_path"}[kind], f)
+        if kind == "dsm":
+            for pile in p.stockpiles:
+                pile.stale = True
+        self.state.mark_dirty()
+        self.state.surfacesChanged.emit()
+        self.refresh()
+
+    def import_cloud(self):
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Point cloud", "",
+                                                     "Point clouds (*.las *.laz *.xyz *.txt *.csv *.pts)")
+        if not f:
+            return
+        cell, ok = QtWidgets.QInputDialog.getDouble(self, "Surface from point cloud",
+                                                    "Grid cell size (in the cloud's units, e.g. 0.05 m):",
+                                                    0.05, 0.005, 10.0, 3)
+        if not ok:
+            return
+        crs = None
+        from ..core.pointcloud import cloud_info
+        try:
+            info = cloud_info(f)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Point cloud", str(exc))
+            return
+        if info.get("crs") is None:
+            epsg, ok = QtWidgets.QInputDialog.getInt(self, "Coordinate system",
+                                                     "The file has no coordinate system. EPSG code "
+                                                     "(e.g. 32617 = UTM 17N, 6494 = Michigan South ft):", 32617, 1000, 999999)
+            if not ok:
+                return
+            from rasterio.crs import CRS
+            crs = CRS.from_epsg(epsg)
+        if not self._require_saved():
+            return
+        out = os.path.join(self.state.project.folder, "surfaces",
+                           os.path.splitext(os.path.basename(f))[0] + "_dsm.tif")
+
+        def job(progress):
+            return rasterize_cloud(f, out, cell, "mean", crs, progress=lambda v: progress(v, "Gridding points"))
+
+        def done(path):
+            p = self.state.project
+            p.dsm_path = path
+            p.cloud_path = f
+            for pile in p.stockpiles:
+                pile.stale = True
+            self.state.mark_dirty()
+            self.state.surfacesChanged.emit()
+            self.refresh()
+
+        run_task(self, job, done, "Building surface from point cloud")

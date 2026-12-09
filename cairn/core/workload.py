@@ -1,0 +1,310 @@
+"""How busy each processing device is, and how long a job will take.
+
+Estimates come from a simple model, seconds = overhead + per-image time x
+images x quality factor, where the per-image time is learnt for each device
+from the runs it has finished (this computer's own runs, the batch queue's,
+and finished tasks the server itself lists, including other computers').
+Until a device has finished something the default below is used."""
+from __future__ import annotations
+
+import heapq
+import json
+import os
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+
+OVERHEAD_S = 120.0                 # start-up, loading, writing results
+DEFAULT_S_PER_IMAGE = 14.0         # at the Volumetric preset (97 photos in about 25 minutes)
+PRESET_FACTOR = {"draft": 0.3, "standard": 0.6, "volumetric": 1.0, "max": 2.5}
+PC_QUALITY_PRESET = {"lowest": "draft", "low": "draft", "medium": "standard", "high": "volumetric",
+                     "ultra": "max"}
+LOCAL = "local"
+HISTORY_KEEP = 200
+
+
+def device_key(url: str) -> str:
+    """'http://100.64.0.2:3000/' -> '100.64.0.2:3000' (this computer: 'local')."""
+    if not url or url == LOCAL:
+        return LOCAL
+    u = url.strip().lower()
+    u = u.split("://", 1)[-1]
+    return u.rstrip("/")
+
+
+def factor(preset: str) -> float:
+    return PRESET_FACTOR.get(preset or "volumetric", 1.0)
+
+
+def estimate_s(images: int, preset: str = "volumetric", s_per_image: float = DEFAULT_S_PER_IMAGE) -> float:
+    """Processing time of one job (seconds)."""
+    if images <= 0:
+        return 0.0
+    return OVERHEAD_S + s_per_image * images * factor(preset)
+
+
+def remaining_s(total_est: float, elapsed: float, progress: float) -> float:
+    """Time left on a running job: from its own progress once that means something,
+    else from the estimate."""
+    by_est = max(total_est - elapsed, 0.0)
+    if progress >= 15 and elapsed > 60:
+        by_prog = elapsed * (100.0 - progress) / max(progress, 1e-6)
+        w = min(1.0, (progress - 15) / 40)      # trust the progress more as it goes
+        return (1 - w) * by_est + w * by_prog
+    return by_est if by_est > 0 else 60.0 * (1 - progress / 100.0)
+
+
+def duration_text(sec: float | None) -> str:
+    if sec is None:
+        return "–"
+    sec = max(0.0, float(sec))
+    if sec < 90:
+        return "about 1 min"
+    m = int(round(sec / 60))
+    if m < 60:
+        return f"about {m} min"
+    h, m = divmod(m, 60)
+    m = int(round(m / 5) * 5)
+    if m == 60:
+        h, m = h + 1, 0
+    return f"about {h} h {m:02d} min" if m else f"about {h} h"
+
+
+def short_duration(sec: float | None) -> str:
+    return duration_text(sec).replace("about ", "~")
+
+
+def wait_before_start(running_left: list[float], queued: list[float], slots: int = 1) -> float:
+    """When would a new job start, with jobs running (time left each) and waiting
+    (time each) ahead of it, `slots` at a time?"""
+    slots = max(1, int(slots or 1))
+    free = sorted(list(running_left) + [0.0] * max(0, slots - len(running_left)))[:slots] if running_left \
+        else [0.0] * slots
+    # running jobs beyond the slots (shouldn't happen) are treated as waiting
+    extra = sorted(running_left)[slots:] if len(running_left) > slots else []
+    heapq.heapify(free)
+    for t in extra + list(queued):
+        s = heapq.heappop(free)
+        heapq.heappush(free, s + t)
+    return float(min(free))
+
+
+# ------------------------------------------------------------------ history
+class History:
+    """Finished runs per device: [{device, preset, images, seconds, key, when}]."""
+
+    def __init__(self, path: str | None = None):
+        if path is None:
+            from .library import app_data_dir
+            path = os.path.join(app_data_dir(), "processing_times.json")
+        self.path = path
+        self._lock = threading.Lock()
+        self.runs: list[dict] = []
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.runs = [r for r in d.get("runs", []) if isinstance(r, dict)]
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"runs": self.runs[-HISTORY_KEEP:]}, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def add(self, device: str, preset: str, images: int, seconds: float, key: str = "") -> bool:
+        """Record a finished run (once per key). Returns True if it was new."""
+        if images <= 0 or seconds <= 0:
+            return False
+        dev = device_key(device)
+        with self._lock:
+            if key and any(r.get("key") == key for r in self.runs):
+                return False
+            self.runs.append({"device": dev, "preset": preset or "volumetric", "images": int(images),
+                              "seconds": float(seconds), "key": key,
+                              "when": datetime.now().isoformat(timespec="seconds")})
+            self.runs = self.runs[-HISTORY_KEEP:]
+        self.save()
+        return True
+
+    def s_per_image(self, device: str) -> tuple[float, int]:
+        """(seconds per image at the Volumetric preset, number of runs it is learnt from)."""
+        dev = device_key(device)
+
+        def rate(r):
+            return max(r["seconds"] - OVERHEAD_S, r["seconds"] * 0.3) / (r["images"] * factor(r["preset"]))
+        mine = [rate(r) for r in self.runs if r.get("device") == dev and r.get("images", 0) >= 5][-10:]
+        if mine:
+            mine.sort()
+            return float(mine[len(mine) // 2]), len(mine)
+        return DEFAULT_S_PER_IMAGE, 0
+
+
+# ------------------------------------------------------------------ device loads
+@dataclass
+class TaskLoad:
+    name: str
+    images: int
+    status: str               # "running", "waiting", "uploading", "queued here"
+    progress: float = 0.0
+    left_s: float = 0.0       # time left (running) or time it will take (waiting)
+    mine: bool = False        # from this computer's batch queue
+
+
+@dataclass
+class DeviceLoad:
+    key: str
+    name: str
+    kind: str                 # "local" or "server"
+    url: str = ""
+    online: bool = True
+    error: str = ""
+    slots: int = 1
+    s_per_image: float = DEFAULT_S_PER_IMAGE
+    learnt_from: int = 0
+    tasks: list = field(default_factory=list)
+    detail: str = ""          # e.g. the engine, GPU, cores
+
+    @property
+    def running(self) -> list:
+        return [t for t in self.tasks if t.status == "running"]
+
+    @property
+    def waiting(self) -> list:
+        return [t for t in self.tasks if t.status != "running"]
+
+    def wait_s(self) -> float:
+        return wait_before_start([t.left_s for t in self.running], [t.left_s for t in self.waiting], self.slots)
+
+    def work_s(self) -> float:
+        return sum(t.left_s for t in self.tasks)
+
+    def job_s(self, images: int, preset: str) -> float:
+        return estimate_s(images, preset, self.s_per_image)
+
+    def summary(self) -> str:
+        if not self.online:
+            return "Can't be reached" + (f" ({self.error})" if self.error else "")
+        if not self.tasks:
+            return "Free now"
+        parts = []
+        if self.running:
+            parts.append(f"{len(self.running)} running")
+        if self.waiting:
+            parts.append(f"{len(self.waiting)} waiting")
+        return f"Busy: {', '.join(parts)} · {duration_text(self.work_s())} of work"
+
+
+def local_load(history: History, running: dict | None = None, engine_label: str = "") -> DeviceLoad:
+    """This computer. running: {name, images, preset, elapsed, progress} of the run in progress, if any."""
+    rate, n = history.s_per_image(LOCAL)
+    d = DeviceLoad(LOCAL, "This computer", "local", s_per_image=rate, learnt_from=n, detail=engine_label)
+    if running:
+        tot = estimate_s(running.get("images", 0), running.get("preset", "volumetric"), rate)
+        d.tasks.append(TaskLoad(running.get("name", "Processing"), running.get("images", 0), "running",
+                                running.get("progress", 0.0),
+                                remaining_s(tot, running.get("elapsed", 0.0), running.get("progress", 0.0)), True))
+    return d
+
+
+def _opt(task: dict, name: str) -> str:
+    for o in task.get("options") or []:
+        if isinstance(o, dict) and o.get("name") == name:
+            return str(o.get("value"))
+    return ""
+
+
+def server_load(name: str, url: str, token: str = "", history: History | None = None, queued_here=(),
+                client_factory=None, max_tasks: int = 40) -> DeviceLoad:
+    """Ask a NodeODM server what it is doing (every task on it, from any computer).
+
+    queued_here: [(name, images, preset)] of this computer's batch jobs for this server
+    that are not on it yet. Finished tasks the server lists teach `history` its speed."""
+    from ..engine.odm import NodeOdmClient
+    history = history or History()
+    rate, n = history.s_per_image(url)
+    d = DeviceLoad(device_key(url), name, "server", url=url, s_per_image=rate, learnt_from=n)
+    client = (client_factory or NodeOdmClient)(url, token)
+    try:
+        if hasattr(client, "retries"):
+            client.retries = 0
+        info = client.info()
+        d.slots = max(1, int(info.get("maxParallelTasks") or 1))
+        bits = []
+        if info.get("cpuCores"):
+            bits.append(f"{info['cpuCores']} cores")
+        if info.get("totalMemory"):
+            bits.append(f"{info['totalMemory'] / 2 ** 30:.0f} GB")
+        if info.get("engine"):
+            bits.append(f"{info['engine']} {info.get('engineVersion', '')}".strip())
+        d.detail = " · ".join(bits)
+        uuids = [t.get("uuid") for t in client._json(client.s.get(client._p("/task/list"), timeout=15))
+                 if isinstance(t, dict) and t.get("uuid")]
+    except Exception as exc:  # noqa: BLE001
+        d.online = False
+        d.error = str(exc).splitlines()[0][:80] if str(exc) else type(exc).__name__
+        rate_tasks = []
+        for nm, imgs, preset in queued_here:
+            rate_tasks.append(TaskLoad(nm, imgs, "queued here", 0.0, estimate_s(imgs, preset, rate), True))
+        d.tasks = rate_tasks
+        return d
+    learnt = False
+    for uid in uuids[:max_tasks]:
+        try:
+            t = client.task_info(uid)
+        except Exception:  # noqa: BLE001
+            continue
+        code = (t.get("status") or {}).get("code")
+        imgs = int(t.get("imagesCount") or 0)
+        preset = PC_QUALITY_PRESET.get(_opt(t, "pc-quality"), "volumetric")
+        elapsed = float(t.get("processingTime") or 0) / 1000.0
+        nm = t.get("name") or uid[:8]
+        if code == 40:                                   # completed: learn from it
+            learnt |= history.add(url, preset, imgs, elapsed, key=f"node:{uid}")
+            continue
+        if code not in (10, 20):
+            continue
+        tot = estimate_s(imgs, preset, rate)
+        if code == 20:
+            d.tasks.append(TaskLoad(nm, imgs, "running", float(t.get("progress") or 0),
+                                    remaining_s(tot, elapsed, float(t.get("progress") or 0))))
+        else:
+            d.tasks.append(TaskLoad(nm, imgs, "waiting", 0.0, tot))
+    if learnt:
+        d.s_per_image, d.learnt_from = history.s_per_image(url)
+    for nm, imgs, preset in queued_here:
+        d.tasks.append(TaskLoad(nm, imgs, "queued here", 0.0, estimate_s(imgs, preset, d.s_per_image), True))
+    return d
+
+
+def job_estimate(job, default_preset: str, history: History, now: datetime | None = None) -> tuple[str, float | None]:
+    """(kind, seconds) for a batch job: ("takes", s) waiting, ("left", s) running,
+    ("took", s) finished, or ("", None) when unknown."""
+    preset = job.preset or default_preset
+    rate, _n = history.s_per_image(job.node or job.node_pref or "")
+    tot = estimate_s(job.image_count, preset, rate) if job.image_count else None
+    now = now or datetime.now()
+
+    def secs(a, b):
+        try:
+            return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
+        except (TypeError, ValueError):
+            return None
+    if job.status in ("review", "delivered") and job.started and job.finished:
+        return "took", secs(job.started, job.finished)
+    if job.status in ("queued", "held"):
+        return ("takes", tot) if tot else ("", None)
+    if job.status in ("uploading", "processing", "downloading", "reporting") and tot:
+        elapsed = secs(job.started, now.isoformat(timespec="seconds")) or 0.0
+        prog = max(0.0, min(100.0, (job.progress - 10.0) / 0.8)) if job.status == "processing" else (
+            0.0 if job.status == "uploading" else 100.0)
+        left = remaining_s(tot, max(elapsed, 0.0), prog)
+        if job.status in ("downloading", "reporting"):
+            left = 120.0
+        return "left", left
+    return "", None

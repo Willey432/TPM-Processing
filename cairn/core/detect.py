@@ -1,0 +1,1256 @@
+"""Automatic stockpile detection.
+
+1. Read the DSM at a coarse cell (default 0.5 m).
+2. Estimate the yard floor with a morphological opening whose window is wider
+   than the widest pile (an opening removes bumps narrower than its window and
+   reproduces planar slopes exactly).  If a DTM exists it is used instead.
+3. Height above floor -> hysteresis threshold: seeds above ``min_height`` grow
+   into connected cells above ``toe_height`` so the outline reaches the toe.
+4. Every mound found is then classified, because trees, buildings, trucks and
+   loaders are mounds too:
+
+   * **Vertical sides** - a stockpile rises gradually from its toe (at the angle
+     of repose, ~30-40 deg), so 1 m inside its outline it is well under 1 m
+     tall. A building, vehicle, container or tree crown is at (nearly) full
+     height right at its edge.
+     Where the DSM has soft edges, the *steepness* of the sides tells the same
+     story: piles cannot stand steeper than ~40 deg, walls are near vertical.
+   * **Colour** (when an orthomosaic is available) - vegetation is green: green
+     clearly above both red and blue. Gravel, stone, sand and soil are grey,
+     tan or brown; painted equipment is not green-dominant either.
+   Trees (with or without leaves) are caught by their sides as well: a crown
+   sits on a trunk, so the surface jumps up at its edge.
+   (Surface roughness is reported for information but not used: at the 0.5 m
+   analysis grid it does not separate canopies from rough rip rap reliably.)
+   * Long thin shapes (berms, haul-road windrows) are skipped.
+
+5. Each kept region becomes a simplified polygon, slightly buffered to sit on
+   the toe. Results are suggestions; the user reviews and edits every outline.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+from affine import Affine
+from rasterio import features
+from scipy import ndimage
+from shapely.geometry import Polygon, shape
+
+from .surface import Surface
+
+# classification thresholds (metres / index values)
+EDGE_BAND_M = 1.0          # look this far inside the outline for vertical sides
+EDGE_MIN_HEIGHT_M = 1.0    # ... a mound this tall at its edge has vertical sides
+EDGE_RATIO = 0.35          # ... relative to its own height
+STEEP_DEG = 55.0           # piles stand at <= ~40 deg; walls are near vertical
+STEEP_FRACTION = 0.30      # share of the 2 m edge band steeper than STEEP_DEG
+STEEP_MIN_HEIGHT_M = 1.5
+TALL_RATIO = 1.2           # a pile is never taller than this times the radius of its footprint
+                           # (material stands at <= ~45 deg); trees, poles and machines can be
+GREEN_INDEX = 0.04         # mean (G-max(R,B))/(G+max(R,B)) above this = vegetation
+GREEN_FRACTION = 0.5       # ... and at least this share of its pixels green
+
+KIND_LABELS = {"pile": "stockpile", "structure": "building / equipment / tree",
+               "vegetation": "trees / vegetation", "thin": "berm / windrow",
+               "rough": "brush / trees / rubble", "ground": "rise in the ground"}
+
+
+@dataclass
+class Candidate:
+    polygon: list
+    kind: str                  # pile | structure | vegetation | thin
+    reason: str = ""
+    area_m2: float = 0.0
+    height_m: float = 0.0
+    edge_height_m: float = 0.0
+    roughness_m: float = 0.0
+    green: float | None = None
+    metrics: dict = field(default_factory=dict)
+
+    @property
+    def is_pile(self) -> bool:
+        return self.kind == "pile"
+
+
+def _ortho_on_grid(ortho_path: str, g, crs) -> np.ndarray | None:
+    """RGB of the orthomosaic resampled onto the detection grid (rows, cols, 3)
+    as floats, NaN where there is no image. Uses the file's overviews."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import from_bounds
+    try:
+        with rasterio.open(ortho_path) as src:
+            if src.count < 3:
+                return None
+            ds = src if (crs is None or src.crs == crs) else WarpedVRT(src, crs=crs, resampling=Resampling.bilinear)
+            try:
+                rows, cols = g.data.shape
+                x0, y0, x1, y1 = g.bounds
+                win = from_bounds(x0, y0, x1, y1, ds.transform)
+                idx = [1, 2, 3] + ([4] if ds.count >= 4 else [])
+                arr = ds.read(idx, window=win, out_shape=(len(idx), rows, cols),
+                              resampling=Resampling.average, boundless=True, fill_value=0).astype(np.float32)
+            finally:
+                if ds is not src:
+                    ds.close()
+    except Exception:
+        return None
+    rgb = np.moveaxis(arr[:3], 0, -1)
+    empty = rgb.sum(axis=-1) <= 0
+    if arr.shape[0] == 4:
+        empty |= arr[3] <= 0
+    rgb[empty] = np.nan
+    return rgb
+
+
+def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None) -> tuple[str, str, dict]:
+    """Decide whether one detected mound is a stockpile.
+
+    h_m: height above floor (m) on the grid; zr_m: surface roughness residual
+    (m); mask: the region; cell_m: grid cell (m); rgb: ortho on the grid;
+    slope_deg: surface slope on the grid."""
+    hv = h_m[mask]
+    height = float(np.percentile(hv, 99)) if hv.size else 0.0
+    dist_m = ndimage.distance_transform_edt(mask) * cell_m
+    band = mask & (dist_m <= EDGE_BAND_M + 1e-6)
+    band2 = mask & (dist_m <= 2 * EDGE_BAND_M + 1e-6)
+    interior = mask & (dist_m > EDGE_BAND_M + 1e-6)
+    edge_h = float(np.median(h_m[band])) if band.any() else 0.0
+    steep = float(np.mean(slope_deg[band2] > STEEP_DEG)) if slope_deg is not None and band2.any() else 0.0
+    rough = float(np.median(np.abs(zr_m[interior])) * 1.4826) if interior.sum() >= 8 else 0.0
+    m = {"height_m": height, "edge_height_m": edge_h, "steep_frac": steep, "roughness_m": rough,
+         "green": None, "green_frac": None}
+    if rgb is not None:
+        px = rgb[mask]
+        px = px[~np.isnan(px).any(axis=1)]
+        if len(px) >= 5:
+            r, gch, b = px[:, 0], px[:, 1], px[:, 2]
+            other = np.maximum(r, b)
+            gi = (gch - other) / np.maximum(gch + other, 1.0)
+            m["green"] = float(np.mean(gi))
+            m["green_frac"] = float(np.mean(gi > GREEN_INDEX))
+    if m["green"] is not None and m["green"] > GREEN_INDEX and m["green_frac"] >= GREEN_FRACTION:
+        return "vegetation", f"green in the orthomosaic (index {m['green']:+.2f})", m
+    if edge_h >= EDGE_MIN_HEIGHT_M and edge_h >= EDGE_RATIO * height:
+        return "structure", f"vertical sides ({edge_h:.1f} m tall at its edge, {height:.1f} m overall)", m
+    if steep >= STEEP_FRACTION and height >= STEEP_MIN_HEIGHT_M:
+        return "structure", f"steep sides ({steep:.0%} of its edge steeper than {STEEP_DEG:.0f}°)", m
+    radius = float(np.sqrt(mask.sum() * cell_m * cell_m / np.pi))
+    if height >= STEEP_MIN_HEIGHT_M and height > TALL_RATIO * radius:
+        return "structure", f"too tall for its footprint ({height:.1f} m tall, {2 * radius:.1f} m across)", m
+    return "pile", "", m
+
+
+# ----------------------------------------------------------------- is it a pile?
+# Checked on the outline found, at a fixed fine grid, so the answer does not depend on how big an
+# area was searched. Tuned on real aggregate yards (dozer-tracked piles among trucks, buildings,
+# brush, rubble and rises along the roads):
+#   * a pile's sides stand at its angle of repose: the median slope of the band inside its outline
+#     is well above that of a rise in the ground;
+#   * it has no near-vertical faces (vehicles, buildings and tree crowns do);
+#   * it is smooth at the scale of a metre or two (brush, trees and rubble are not);
+#   * it is not green in the orthomosaic.
+CHECK_CELL_M = 0.25
+CHECK_BAND_M = 3.0          # the band inside the outline where the sides are
+SIDE_MIN_DEG = 12.0         # median slope of that band at least this
+VERT_DEG = 60.0             # slopes above this are faces, not a pile's side
+VERT_MAX = 0.06             # ... on no more than this share of the band,
+VERT_AROUND = 0.5           # ... unless they are only on one side (a loader's face): on less than this share
+                            #     of the directions around it
+LUMP_M = 1.25               # roughness: departure from the middle of an opening and a closing this size
+ROUGH_MAX_M = 0.045         # ... at most this (robust spread) inside the outline (piles ~0.01, brush 0.05+)
+ROUGH_COLOUR_M = 0.03       # ... or this when the orthomosaic shows it in colour (brush), not grey (rip-rap)
+COLOUR_SAT = 0.12           # colour: median saturation of the pixels above this (aggregate is ~0.05)
+GREEN_SHARE = 0.5           # green pixels (G above R and B) at least this share ...
+GREEN_EXCESS = 0.15         # ... and excess green (2G-R-B over brightness) at least this
+
+
+def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tuple[str, str, dict]:
+    """(kind, reason, metrics) for an outline: kind 'pile' or what it more likely is."""
+    u = surface.unit_m
+    poly = Polygon(polygon)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    met: dict = {}
+    if poly.is_empty:
+        return "pile", "", met
+    pad = 4.0 / u
+    x0, y0, x1, y1 = poly.bounds
+    sx0, sy0, sx1, sy1 = surface.bounds
+    b = (max(x0 - pad, sx0), max(y0 - pad, sy0), min(x1 + pad, sx1), min(y1 + pad, sy1))
+    if b[2] <= b[0] or b[3] <= b[1]:
+        return "pile", "", met
+    cell = max(surface.res, CHECK_CELL_M / u)
+    try:
+        g = surface.read(b, cell)
+    except Exception:  # noqa: BLE001
+        return "pile", "", met
+    z = g.data
+    if z.size < 16:
+        return "pile", "", met
+    m = features.rasterize([poly], out_shape=z.shape, transform=g.transform).astype(bool)
+    valid = ~np.isnan(z)
+    if (m & valid).sum() < 16:
+        return "pile", "", met
+    cm = g.cell * u
+    zf = np.where(valid, z, np.nanmedian(z[m & valid])) * u
+    gy, gx = np.gradient(zf, cm)
+    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+    dist = ndimage.distance_transform_edt(m) * cm
+    band = m & valid & (dist <= CHECK_BAND_M)
+    inner = m & valid & (dist > 1.0)
+    if not band.any():
+        return "pile", "", met
+    k = max(3, int(round(LUMP_M / cm)) | 1)
+    lumps = zf - 0.5 * (ndimage.grey_opening(zf, size=k) + ndimage.grey_closing(zf, size=k))
+    rough = float(np.median(np.abs(lumps[inner])) * 1.4826) if inner.sum() >= 10 else 0.0
+    side = float(np.median(slope[band]))
+    vert = float(np.mean(slope[band] > VERT_DEG))
+    around = 0.0
+    if vert > VERT_MAX:
+        rr, cc = np.nonzero(band)
+        steep = slope[rr, cc] > VERT_DEG
+        ang = np.arctan2(rr - rr.mean(), cc - cc.mean())
+        sector = ((ang + np.pi) / (2 * np.pi) * 16).astype(int) % 16
+        around = float(np.mean([steep[sector == k].mean() > 0.03 for k in range(16) if (sector == k).any()]))
+    met.update(side_deg=side, vertical_share=vert, vertical_around=around, lumps_m=rough)
+    colour = False
+    if ortho_path and os.path.exists(ortho_path):
+        rgb = _ortho_on_grid(ortho_path, g, surface.crs)
+        if rgb is not None:
+            px = rgb[m]
+            px = px[~np.isnan(px).any(axis=1)]
+            if len(px) >= 10:
+                r_, g_, b_ = px[:, 0], px[:, 1], px[:, 2]
+                lum = max(float(px.mean()), 1.0)
+                met["green_share"] = float(np.mean(g_ > np.maximum(r_, b_)))
+                met["green_excess"] = float(np.mean(2 * g_ - r_ - b_) / lum)
+                mx, mn = px.max(axis=1), px.min(axis=1)
+                met["saturation"] = float(np.median((mx - mn) / np.maximum(mx, 1.0)))
+                colour = met["saturation"] > COLOUR_SAT or met["green_share"] > 0.3
+                if met["green_share"] >= GREEN_SHARE and met["green_excess"] >= GREEN_EXCESS:
+                    return "vegetation", "green in the orthomosaic", met
+    if vert > VERT_MAX and around >= VERT_AROUND:
+        return "structure", f"near-vertical sides all round ({vert:.0%} of its edge steeper than {VERT_DEG:.0f}°)", met
+    if rough > ROUGH_MAX_M or (colour and rough > ROUGH_COLOUR_M):
+        return "rough", f"rough surface (bumps of {rough:.2f} m), like brush, trees or rubble", met
+    if side < SIDE_MIN_DEG:
+        return "ground", f"its sides are too gentle for a pile ({side:.0f}° where a pile's are 20° or more)", met
+    return "pile", "", met
+
+
+def _checked(surface: Surface, c: Candidate | None, ortho_path=None) -> Candidate | None:
+    """The candidate, re-classified by pile_check when it was taken for a pile."""
+    if c is None or c.kind != "pile":
+        return c
+    kind, why, met = pile_check(surface, c.polygon, ortho_path)
+    c.metrics.update(met)
+    if kind != "pile":
+        c.kind, c.reason = kind, why
+    return c
+
+
+def detect_candidates(surface: Surface, ground: Surface | None = None,
+                      cell_m: float = 0.5, min_height_m: float = 1.0, toe_height_m: float = 0.25,
+                      min_area_m2: float = 30.0, max_width_m: float = 60.0,
+                      max_area_m2: float = 40000.0, ortho_path: str | None = None,
+                      progress=None) -> list[Candidate]:
+    """Every mound found, each classified (see the module notes)."""
+    u = surface.unit_m
+    cell = max(cell_m / u, surface.res)
+    g = surface.read(None, cell)
+    if progress:
+        progress(15)
+    valid = ~np.isnan(g.data)
+    if valid.sum() < 100:
+        return []
+    z = g.filled()
+    z = np.where(np.isnan(z), np.nanmin(z), z)
+    z = ndimage.median_filter(z, size=3)
+    if ground is not None:
+        xs, ys = g.mesh()
+        floor = ground.sample(xs.ravel(), ys.ravel()).reshape(z.shape)
+        floor = np.where(np.isnan(floor), z, floor)
+    else:
+        w = max(3, int(round((max_width_m / u) / g.cell)))
+        floor = ndimage.grey_opening(z, size=(w, w))
+        floor = ndimage.uniform_filter(floor, size=max(3, w // 6))
+    if progress:
+        progress(45)
+    h = (z - floor) * u
+    h[~valid] = 0.0
+    cell_m_real = g.cell * u
+    # roughness: departure from a median-smoothed surface (keeps planes, ridges
+    # and edges, removes lumps such as tree crowns)
+    zr = g.filled()
+    zr = np.where(np.isnan(zr), z, zr)
+    k = max(3, int(round(1.5 / cell_m_real)) | 1)
+    zr = (zr - ndimage.median_filter(zr, size=k)) * u
+    gy, gx = np.gradient(z * u, cell_m_real)
+    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+    rgb = _ortho_on_grid(ortho_path, g, surface.crs) if ortho_path and os.path.exists(ortho_path) else None
+    if progress:
+        progress(60)
+
+    seeds = h > min_height_m
+    grow = h > toe_height_m
+    grow = ndimage.binary_opening(grow, iterations=1)
+    lab, n = ndimage.label(grow)
+    if n == 0:
+        return []
+    seeded = np.unique(lab[seeds & (lab > 0)])
+    keep = np.isin(lab, seeded)
+    lab, n = ndimage.label(keep)
+    ca_m2 = g.cell_area * u * u
+    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1)) * ca_m2
+    edge_touch = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])).tolist())
+    objs = ndimage.find_objects(lab)
+    out: list[Candidate] = []
+    for i in range(1, n + 1):
+        if sizes[i - 1] < min_area_m2 or sizes[i - 1] > max_area_m2:
+            continue
+        if i in edge_touch:
+            continue  # cut off by the edge of the survey, usually a wall or berm
+        sl = objs[i - 1]
+        pad = 3
+        sl = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in sl)
+        m = ndimage.binary_fill_holes(lab[sl] == i)
+        tr = g.transform @ Affine.translation(sl[1].start, sl[0].start)
+        polys = [shape(geom) for geom, val in features.shapes(m.astype(np.uint8), mask=m, transform=tr)
+                 if val == 1]
+        if not polys:
+            continue
+        p = max(polys, key=lambda q: q.area)
+        p = Polygon(p.exterior)
+        p = p.buffer(g.cell * 0.75, join_style=1).simplify(g.cell * 0.8, preserve_topology=True)
+        if p.geom_type != "Polygon" or p.is_empty:
+            continue
+        coords = [(float(x), float(y)) for x, y in list(p.exterior.coords)[:-1]]
+        area = float(sizes[i - 1])
+        mrr = p.minimum_rotated_rectangle
+        xx, yy = mrr.exterior.coords.xy
+        sides = sorted([np.hypot(xx[k + 1] - xx[k], yy[k + 1] - yy[k]) for k in range(2)])
+        if sides[0] > 0 and sides[1] / sides[0] > 8:
+            out.append(Candidate(coords, "thin", "long and thin (berm or windrow)", area))
+            continue
+        kind, why, met = classify_region(h[sl], zr[sl], m, cell_m_real,
+                                         rgb[sl] if rgb is not None else None, slope[sl])
+        out.append(_checked(surface, Candidate(coords, kind, why, area, met["height_m"], met["edge_height_m"],
+                                               met["roughness_m"], met["green"], met), ortho_path))
+    if progress:
+        progress(100)
+    out.sort(key=lambda c: -c.area_m2)
+    return out
+
+
+def detect_stockpiles(surface: Surface, ground: Surface | None = None, ortho_path: str | None = None,
+                      **kw) -> list[list[tuple[float, float]]]:
+    """Outlines of the mounds classified as stockpiles."""
+    return [c.polygon for c in detect_candidates(surface, ground, ortho_path=ortho_path, **kw) if c.is_pile]
+
+
+# ================================================================ click / area
+# Finding one pile from a click, or the piles in an area the user highlights.
+#
+# 1. Read a window around the click (or area) and estimate the yard floor in it
+#    with a morphological opening the size of the window (it removes anything
+#    narrower than the window and keeps planar slopes).
+# 2. Height above the floor, lightly smoothed. Every peak starts a basin and a
+#    watershed grows the basins down to the toe, so two piles that touch are
+#    cut along the dip between them.
+# 3. Basins are humps of the same pile when the dip (saddle) between them stays
+#    well above the floor: at least MERGE_RATIO of the lower hump's height.
+#    Piles pushed together touch near the floor; a lumpy pile's humps join
+#    high up.
+# 4. A pile that runs off the window is read again in a window twice as big.
+#    Terrain that runs off every window (a bench, a quarry wall) is cut off
+#    at the dip between it and the pile.
+# 5. The outline is taken out over the gentle skirt to the true toe, so the
+#    toe-TIN base sits on the floor.
+CLICK_TOE_M = 0.15          # the pile starts where it is this far above the floor
+SKIRT_M = 0.04              # ... and the outline goes out to where it is this far above it
+SKIRT_REACH_M = 1.5         # ... but no further than this
+CLICK_MIN_HEIGHT_M = 0.3    # lowest hump that counts as a peak
+MERGE_RATIO = 0.5           # humps are one pile when the dip between them is above this share of the lower one
+MERGE_MIN_M = 0.3           # ... and at least this far above the floor
+MERGE_HIGH_RATIO = 0.25     # ... and above this share of the higher one (not a bump at its foot)
+TOE_SLOPE = 0.15            # going down a pile, its toe is where the slope eases below this (about 8.5 deg)
+TOE_LOW = 0.35              # ... in its lowest part: below this share of its height
+TOE_RISE_M = 0.2            # ... or where the ground starts to rise again
+RISE_LOW = 0.5              # ... from below this share of its height
+GROUND_RATIO = 0.05         # a rise less than this share of its radius tall (about 3 deg) ...
+GROUND_MAX_M = 1.5          # ... and lower than this is only uneven ground, not a pile
+TOE_REACH_M = 1.0           # the outline goes on past the toe points over the skirt, no further than this
+GRID_CELLS = 500            # analysis grid: about this many cells across the window
+
+
+class NoPileHere(ValueError):
+    """There is no pile under the click (the message says why)."""
+
+
+@dataclass
+class _Seg:
+    g: object                  # Grid of the window
+    unit_m: float
+    z: np.ndarray              # surface, median-filtered (CRS units)
+    valid: np.ndarray
+    h: np.ndarray              # height above the local floor (m)
+    hs: np.ndarray             # the same, smoothed (peaks and saddles)
+    lab: np.ndarray            # watershed basins, 0 = floor
+    n: int
+    pk: np.ndarray             # peak height of each basin (index = basin)
+    pairs: list                # (saddle m, basin a, basin b), highest saddle first
+    edge: set                  # basins that run off the window where the survey goes on
+    open_m: float = 0.0        # width of the opening that found the floor (m)
+    ends: np.ndarray | None = None   # border cells where the survey itself ends
+
+    @property
+    def cell_m(self) -> float:
+        return self.g.cell * self.unit_m
+
+    def rc(self, x, y):
+        r, c = self.g.rowcol(x, y)
+        return int(np.floor(r)), int(np.floor(c))
+
+    def xy(self, r, c):
+        t = self.g.transform
+        return t.c + t.a * (c + 0.5) + t.b * (r + 0.5), t.f + t.d * (c + 0.5) + t.e * (r + 0.5)
+
+
+def _lower_plane(z: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """A plane under the floor of the window (fitted to its lowest cells), so the opening below
+    works on a level surface: near the window's edges an opening cannot follow a slope."""
+    rows, cols = z.shape
+    step = max(1, int(np.sqrt(rows * cols / 20000)))
+    rr, cc = np.mgrid[0:rows:step, 0:cols:step]
+    ok = valid[rr, cc]
+    if ok.sum() < 10:
+        return np.full(z.shape, float(np.nanmin(z)))
+    a = np.c_[np.ones(ok.sum()), cc[ok], rr[ok]].astype(float)
+    b = z[rr, cc][ok]
+    keep = np.ones(len(b), bool)
+    coef = np.zeros(3)
+    for _ in range(5):
+        coef = np.linalg.lstsq(a[keep], b[keep], rcond=None)[0]
+        res = b - a @ coef
+        keep = res <= np.percentile(res[keep], 60)
+        if keep.sum() < 10:
+            break
+    r_, c_ = np.mgrid[0:rows, 0:cols]
+    return coef[0] + coef[1] * c_ + coef[2] * r_
+
+
+def _ascent(hs: np.ndarray, land: np.ndarray) -> np.ndarray:
+    """For every cell, the flat index of the peak reached by always stepping to the steepest
+    higher neighbour (itself for a peak and for cells off the land)."""
+    rows, cols = hs.shape
+    idx = np.arange(rows * cols).reshape(rows, cols)
+    hp = np.pad(np.where(land, hs, -np.inf), 1, constant_values=-np.inf)
+    ip = np.pad(idx, 1, constant_values=0)
+    best = idx.copy()
+    gain = np.zeros(hs.shape)
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr == 0 and dc == 0:
+                continue
+            nb = hp[1 + dr:1 + dr + rows, 1 + dc:1 + dc + cols]
+            g = (nb - hs) / (1.4142 if dr and dc else 1.0)
+            better = g > gain
+            gain = np.where(better, g, gain)
+            best = np.where(better, ip[1 + dr:1 + dr + rows, 1 + dc:1 + dc + cols], best)
+    ptr = np.where(land, best, idx).ravel()
+    for _ in range(64):                    # pointer jumping: each pass doubles how far a cell has climbed
+        nxt = ptr[ptr]
+        if np.array_equal(nxt, ptr):
+            break
+        ptr = nxt
+    return ptr.reshape(rows, cols)
+
+
+OPEN_MAX_M = 150.0          # the floor's opening is never wider than this
+
+
+def _segment(surface: Surface, bounds, cell: float, toe_m: float, min_h_m: float,
+             open_m: float | None = None) -> _Seg | None:
+    """Basins of everything standing on the floor of ``bounds``. The floor is a grey opening
+    ``open_m`` wide (default: most of the window); it must be wider than the widest pile."""
+    u = surface.unit_m
+    g = surface.read(bounds, cell)
+    valid = ~np.isnan(g.data)
+    if valid.sum() < 50:
+        return None
+    z = ndimage.median_filter(g.filled(), size=3)
+    rows, cols = z.shape
+    cell_m = g.cell * u
+    plane = _lower_plane(z, valid)
+    w_m = min(open_m if open_m else 0.8 * min(rows, cols) * cell_m, OPEN_MAX_M)
+    w = max(3, min(int(0.8 * min(rows, cols)), int(w_m / cell_m)))
+    floor = ndimage.grey_opening(z - plane, size=(w, w), mode="nearest")
+    k = max(1, int(round(1.0 / cell_m)))
+    if k > 1:
+        floor = ndimage.uniform_filter(floor, size=k, mode="nearest")
+    h = np.clip((z - plane - floor) * u, 0.0, None)
+    h[~valid] = 0.0
+    hs = ndimage.gaussian_filter(h, max(0.3 / cell_m, 0.5))
+    hs[~valid] = 0.0
+    land = (h > toe_m) & valid
+    # every land cell belongs to the top it climbs to; tops lower than min_h_m (bumps in the floor)
+    # count for nothing. A flat or rough top has many small tops: they are joined below.
+    top = _ascent(hs, land)
+    flat_idx = np.arange(top.size).reshape(top.shape)
+    peaks = (top == flat_idx) & land & (hs >= min_h_m)
+    markers, n = ndimage.label(peaks, structure=np.ones((3, 3)))
+    if n == 0:
+        lab = np.zeros(z.shape, np.int32)
+        return _Seg(g, u, z, valid, h, hs, lab, 0, np.zeros(1), [], set(), w * cell_m)
+    lab = markers.ravel()[top.ravel()].reshape(z.shape).astype(np.int32)
+    lab[~land] = 0
+    idx = np.arange(1, n + 1)
+    pk = np.zeros(n + 1)
+    pk[1:] = ndimage.maximum(hs, lab, index=idx)
+    # saddles: the highest point on the line where two basins meet
+    best: dict = {}
+    for a, b, va, vb in ((lab[:, :-1], lab[:, 1:], hs[:, :-1], hs[:, 1:]),
+                         (lab[:-1, :], lab[1:, :], hs[:-1, :], hs[1:, :]),
+                         (lab[:-1, :-1], lab[1:, 1:], hs[:-1, :-1], hs[1:, 1:]),
+                         (lab[:-1, 1:], lab[1:, :-1], hs[:-1, 1:], hs[1:, :-1])):
+        m = (a != b) & (a > 0) & (b > 0)
+        if not m.any():
+            continue
+        la, lb = a[m].astype(np.int64), b[m].astype(np.int64)
+        key = np.minimum(la, lb) * (n + 1) + np.maximum(la, lb)
+        sv = np.minimum(va[m], vb[m])
+        uk, inv = np.unique(key, return_inverse=True)
+        mx = np.full(len(uk), -np.inf)
+        np.maximum.at(mx, inv, sv)
+        for kk, vv in zip(uk.tolist(), mx.tolist()):
+            if vv > best.get(kk, -np.inf):
+                best[kk] = vv
+    pairs = sorted(((v, kk // (n + 1), kk % (n + 1)) for kk, v in best.items()), reverse=True)
+    # basins that reach the window's border, where the survey carries on beyond it
+    x0, y0, x1, y1 = bounds
+    gx0, gy0, gx1, gy1 = g.bounds
+    tol = 1.5 * g.cell
+    sides = []
+    ends = np.zeros(z.shape, bool)
+    for goes_on, sl in ((gy1 >= y1 - tol, np.s_[0, :]), (gy0 <= y0 + tol, np.s_[-1, :]),
+                        (gx0 <= x0 + tol, np.s_[:, 0]), (gx1 >= x1 - tol, np.s_[:, -1])):
+        if goes_on:
+            sides.append(lab[sl])
+        else:
+            ends[sl] = True
+    edge = set(np.unique(np.concatenate(sides)).tolist()) - {0} if sides else set()
+    return _Seg(g, u, z, valid, h, hs, lab, n, pk, pairs, edge, w * cell_m, ends)
+
+
+def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_MIN_M) -> np.ndarray:
+    """Join basins that are humps of one pile. Returns basin -> group (0 = floor).
+    Basins in ``frozen`` are never joined to basins outside it."""
+    parent = list(range(seg.n + 1))
+    top = list(seg.pk)
+    stuck = [i in frozen for i in range(seg.n + 1)]
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for s, a, b in seg.pairs:                       # highest saddle first
+        ra, rb = find(a), find(b)
+        if ra == rb or s < min_saddle or s < ratio * min(top[ra], top[rb]):
+            continue
+        if s < MERGE_HIGH_RATIO * max(top[ra], top[rb]):
+            continue                                # a bump in the ground at the foot of a pile
+        if frozen and stuck[ra] != stuck[rb]:
+            continue
+        parent[rb] = ra
+        top[ra] = max(top[ra], top[rb])
+        stuck[ra] = stuck[ra] or stuck[rb]
+    return np.array([find(i) for i in range(seg.n + 1)], np.int64)
+
+
+def _width_m(seg: _Seg, root: np.ndarray, gid: int) -> float:
+    """Width of a group: the diameter of the widest circle that fits inside it."""
+    members = root == gid
+    members[0] = False
+    full = members[seg.lab]
+    objs = ndimage.find_objects(full.astype(np.int32))
+    if not objs or objs[0] is None:
+        return 0.0
+    sub = np.pad(full[objs[0]], 1)
+    return 2.0 * float(ndimage.distance_transform_edt(sub).max()) * seg.cell_m
+
+
+def _disk(r_cells: float) -> np.ndarray:
+    r = max(1, int(round(r_cells)))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    return (xx * xx + yy * yy) <= r * r + 0.5
+
+
+def _peaks(seg: _Seg, members: np.ndarray, win, core: np.ndarray) -> list:
+    """(row, col, height) in the window of the main tops of a group: up to 10, 2 m apart."""
+    ids = np.nonzero(members)[0]
+    if not len(ids):
+        return []
+    lab = seg.lab[win]
+    hs = seg.hs[win]
+    top = max(seg.pk[i] for i in ids)
+    ids = [i for i in ids if seg.pk[i] >= 0.5 * top]
+    pos = ndimage.maximum_position(np.where(core, hs, -1.0), lab, index=ids)
+    pts = sorted(((hs[r, c], r, c) for (r, c) in pos if core[r, c]), reverse=True)
+    out = []
+    gap = 2.0 / seg.cell_m
+    for v, r, c in pts:
+        if all((r - r2) ** 2 + (c - c2) ** 2 > gap * gap for r2, c2, _ in out):
+            out.append((r, c, v))
+        if len(out) >= 10:
+            break
+    return out
+
+
+def _rays(seg: _Seg, win, peaks, stop: np.ndarray, n_rays: int = 120):
+    """Walk down from each top in every direction to the toe: where the slope eases off near the
+    bottom, or where the ground starts to rise again. Returns (star mask, toe points (r, c) where
+    the walk reached low ground)."""
+    hs = seg.hs[win]
+    cm = seg.cell_m
+    rows, cols = hs.shape
+    ang = np.linspace(0, 2 * np.pi, n_rays, endpoint=False)
+    length = int(np.hypot(rows, cols)) + 2
+    t = np.arange(length, dtype=float)
+    k = max(2, int(round(1.5 / cm)))
+    star = np.zeros(hs.shape, bool)
+    toes = []
+    from rasterio.features import rasterize
+    for pr, pc, ph in peaks:
+        rr = pr - np.outer(np.sin(ang), t)
+        cc = pc + np.outer(np.cos(ang), t)
+        inside = (rr >= 0) & (rr <= rows - 1) & (cc >= 0) & (cc <= cols - 1)
+        ri = np.clip(np.rint(rr).astype(int), 0, rows - 1)
+        ci = np.clip(np.rint(cc).astype(int), 0, cols - 1)
+        blocked = ~inside | stop[ri, ci]
+        blocked[:, 0] = False
+        end = np.where(blocked.any(axis=1), np.argmax(blocked, axis=1) - 1, length - 1)
+        v = ndimage.map_coordinates(hs, [np.clip(rr, 0, rows - 1), np.clip(cc, 0, cols - 1)], order=1)
+        ends = []
+        for i in range(n_rays):
+            e = max(int(end[i]), 1)
+            p = v[i, :e + 1]
+            low = p.min() + TOE_LOW * (ph - p.min())
+            runmin = np.minimum.accumulate(p)
+            # (only low down: a ridge on a rough or dozed top is not the ground rising again)
+            rise = np.nonzero((p - runmin > max(TOE_RISE_M, 0.04 * ph))
+                              & (runmin < p.min() + RISE_LOW * (ph - p.min())))[0]
+            j_rise = int(np.argmin(p[:rise[0] + 1])) if len(rise) else e
+            ahead = np.r_[p[k:], np.full(min(k, len(p)), p[-1])]
+            flat = np.nonzero((p < low) & ((p - ahead) / (k * cm) < TOE_SLOPE))[0]
+            j_flat = int(flat[0]) if len(flat) else e
+            j = min(j_rise, j_flat, e)
+            if j == j_flat and j < min(j_rise, e):        # (the bottom of the bend, not its start)
+                j += int(np.argmin(p[j:min(j + k // 2, j_rise, e) + 1]))
+            ends.append((rr[i, j], cc[i, j]))
+            if p[j] < low and (j < e or blocked[i, min(e + 1, length - 1)] and inside[i, min(e + 1, length - 1)]):
+                toes.append((rr[i, j], cc[i, j]))
+        # (in cell units, shifted by one cell so the transform is not the identity, which rasterio warns of)
+        poly = Polygon([(c + 1.5, r + 1.5) for r, c in ends])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if not poly.is_empty:
+            star |= rasterize([(poly, 1)], out_shape=hs.shape, fill=0, all_touched=False,
+                              transform=Affine.translation(1.0, 1.0)).astype(bool)
+    return star, toes
+
+
+def _ring_toe(seg, win, core, valid, others, h, zw, cm):
+    """The old toe: a plane fitted to the lowest cells of a ring 1-4 m outside the core."""
+    d_out = ndimage.distance_transform_edt(~core) * cm
+    near = d_out <= SKIRT_REACH_M
+    ring = (d_out > 1.0) & (d_out <= 4.0) & valid & ~others
+    h2 = h
+    if ring.sum() >= 20:
+        rr, cc = np.nonzero(ring)
+        a = np.c_[np.ones(len(rr)), cc, rr].astype(float)
+        b = zw[rr, cc]
+        keep_ = np.ones(len(b), bool)
+        for _ in range(4):
+            coef = np.linalg.lstsq(a[keep_], b[keep_], rcond=None)[0]
+            res = b - a @ coef
+            keep_ = res <= np.percentile(res[keep_], 70)
+            if keep_.sum() < 10:
+                break
+        r_, c_ = np.mgrid[0:zw.shape[0], 0:zw.shape[1]]
+        h2 = (zw - (coef[0] + coef[1] * c_ + coef[2] * r_)) * seg.unit_m
+    reach = (core | near) & (h2 > SKIRT_M) & valid & ~others
+    lab_r, _ = ndimage.label(reach)
+    keep = np.unique(lab_r[core & reach])
+    out = np.isin(lab_r, keep[keep > 0])
+    if out.sum() < 0.5 * core.sum():
+        out = core
+    return out
+
+
+def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs=None,
+               note: str = "") -> Candidate | None:
+    """The outline and classification of one group of basins."""
+    members = root == gid
+    members[0] = False
+    full = members[seg.lab]
+    objs = ndimage.find_objects(full.astype(np.int32))
+    if not objs or objs[0] is None:
+        return None
+    cm = seg.cell_m
+    pad = int(np.ceil(4.5 / cm)) + 2
+    rs, cs = objs[0]
+    r0, r1 = max(rs.start - pad, 0), min(rs.stop + pad, full.shape[0])
+    c0, c1 = max(cs.start - pad, 0), min(cs.stop + pad, full.shape[1])
+    win = (slice(r0, r1), slice(c0, c1))
+    core = ndimage.binary_fill_holes(full[win])
+    lab_c, nc = ndimage.label(core)
+    sr, sc = seed[0] - r0, seed[1] - c0
+    if nc > 1:
+        k = lab_c[sr, sc] if 0 <= sr < core.shape[0] and 0 <= sc < core.shape[1] else 0
+        if k == 0:
+            k = 1 + int(np.argmax(ndimage.sum(core, lab_c, index=np.arange(1, nc + 1))))
+        core = lab_c == k
+    h, valid, lab = seg.h[win], seg.valid[win], seg.lab[win]
+    others = (lab > 0) & ~members[lab]
+    zw = seg.z[win]
+    # The toe: walk down from the pile's tops in every direction to where it meets the ground
+    # (the slope eases off, or the ground rises again), and measure heights from a plane through
+    # those toe points, so ground that is only uneven never counts as pile.
+    peaks = _peaks(seg, members, win, core)
+    star, toes = _rays(seg, win, peaks, ~valid | others) if peaks else (None, [])
+    out = toe_pts = None
+    if len(toes) >= 12:
+        toe_pts = toes
+        tr_, tc_ = np.array(toes).T
+        b = ndimage.map_coordinates(zw, [tr_, tc_], order=1)
+        a = np.c_[np.ones(len(b)), tc_, tr_]
+        keep_ = np.ones(len(b), bool)
+        for _ in range(5):
+            coef = np.linalg.lstsq(a[keep_], b[keep_], rcond=None)[0]
+            res = b - a @ coef
+            mad = np.median(np.abs(res[keep_] - np.median(res[keep_]))) * 1.4826 + 1e-9
+            nk = np.abs(res - np.median(res[keep_])) <= 2.5 * mad
+            if nk.sum() < 8 or np.array_equal(nk, keep_):
+                break
+            keep_ = nk
+        sigma = mad * seg.unit_m
+        r_, c_ = np.mgrid[0:zw.shape[0], 0:zw.shape[1]]
+        h2 = (zw - (coef[0] + coef[1] * c_ + coef[2] * r_)) * seg.unit_m
+        near = ndimage.distance_transform_edt(~star) * cm <= TOE_REACH_M
+        t_ = max(SKIRT_M, min(0.15, sigma))
+        reach = near & (h2 > t_) & valid & ~others
+        lab_r, _ = ndimage.label(reach)
+        top_ = np.zeros(star.shape, bool)
+        for pr, pc, _v in peaks:
+            top_[pr, pc] = True
+        keep = np.unique(lab_r[(top_ | ndimage.binary_erosion(star, iterations=2)) & reach])
+        out = np.isin(lab_r, keep[keep > 0]) | (star & valid & ~others & (h2 > 0))
+        if out.sum() < 10:
+            out = toe_pts = None
+        else:
+            # what it is is judged on the body of it, above its skirt (a wall stands at its edge)
+            body = core & (h2 > max(t_, CLICK_TOE_M))
+            core = body if body.sum() >= 10 else core
+            h = np.clip(h2, 0, None)
+    if out is None:
+        out = _ring_toe(seg, win, core, valid, others, h, zw, cm)
+    out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
+    grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
+    if grow > 0:
+        out = ndimage.binary_dilation(out, structure=_disk(grow)) & ~others
+    lab_o, no = ndimage.label(out)
+    if no > 1:
+        out = lab_o == 1 + int(np.argmax(ndimage.sum(out, lab_o, index=np.arange(1, no + 1))))
+    out = ndimage.binary_fill_holes(out)
+    core = core & out if (core & out).any() else core
+    # does it run off the survey (into no data, or past the survey's own edge)?
+    off = bool((ndimage.binary_dilation(out) & ~valid).any())
+    if not off and seg.ends is not None:
+        off = bool((out & seg.ends[win]).any())
+    tr = seg.g.transform @ Affine.translation(c0, r0)
+    polys = [shape(geom) for geom, val in features.shapes(out.astype(np.uint8), mask=out, transform=tr)
+             if val == 1]
+    if not polys:
+        return None
+    p = Polygon(max(polys, key=lambda q: q.area).exterior)
+    p = p.simplify(max(0.7 * seg.g.cell, 0.12 / seg.unit_m), preserve_topology=True)
+    if p.geom_type != "Polygon" or p.is_empty or len(p.exterior.coords) < 4:
+        return None
+    coords = [(float(x), float(y)) for x, y in list(p.exterior.coords)[:-1]]
+    area = float(out.sum()) * seg.g.cell_area * seg.unit_m ** 2
+    # what is it? (the same tests as the whole-site detection)
+    zr = seg.g.data[win]
+    zr = np.where(np.isnan(zr), zw, zr)
+    k = max(3, int(round(1.5 / cm)) | 1)
+    zr = (zr - ndimage.median_filter(zr, size=k)) * seg.unit_m
+    gy, gx = np.gradient(zw * seg.unit_m, cm)
+    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+    rgb = None
+    if ortho_path and os.path.exists(ortho_path):
+        from .surface import Grid
+        rgb = _ortho_on_grid(ortho_path, Grid(seg.z[win], tr, crs), crs)
+    kind, why, met = classify_region(h, zr, core, cm, rgb, slope)
+    mrr = p.minimum_rotated_rectangle
+    xx, yy = mrr.exterior.coords.xy
+    sides = sorted([np.hypot(xx[i + 1] - xx[i], yy[i + 1] - yy[i]) for i in range(2)])
+    if kind == "pile" and sides[0] > 0 and sides[1] / sides[0] > 8 and met["height_m"] < 2.5:
+        kind, why = "thin", "long, thin and low (a berm?)"
+    if kind == "pile" and toe_pts is not None:
+        radius = float(np.sqrt(area / np.pi))
+        hh = met["height_m"]
+        if hh < CLICK_MIN_HEIGHT_M or (hh < GROUND_MAX_M and hh < GROUND_RATIO * radius):
+            raise NoPileHere("Only uneven ground there: nothing stands up from it like a pile.")
+    if off:
+        note = "; ".join(t for t in (note, "it runs off the edge of the survey, so only part of it is measured") if t)
+    met["note"] = note
+    met["off_survey"] = off
+    return Candidate(coords, kind, why, area, met["height_m"], met["edge_height_m"], met["roughness_m"],
+                     met["green"], met)
+
+
+def _seed(seg: _Seg, x, y, min_h_m: float, search_m: float = 3.0):
+    """The basin cell under (x, y), or the highest pile cell within ``search_m`` of it."""
+    r, c = seg.rc(x, y)
+    rows, cols = seg.lab.shape
+    if not (0 <= r < rows and 0 <= c < cols) or not seg.valid[r, c]:
+        return None
+    if seg.lab[r, c] > 0:
+        return r, c
+    k = int(np.ceil(search_m / seg.cell_m))
+    r0, r1, c0, c1 = max(r - k, 0), min(r + k + 1, rows), max(c - k, 0), min(c + k + 1, cols)
+    sub = np.where(seg.lab[r0:r1, c0:c1] > 0, seg.hs[r0:r1, c0:c1], -1.0)
+    yy, xx = np.mgrid[r0:r1, c0:c1]
+    sub[(yy - r) ** 2 + (xx - c) ** 2 > k * k] = -1.0
+    i = int(np.argmax(sub))
+    if sub.flat[i] < min_h_m:
+        return None
+    return r0 + i // sub.shape[1], c0 + i % sub.shape[1]
+
+
+def _group_height(seg: _Seg, root: np.ndarray, gid: int) -> float:
+    members = root == gid
+    members[0] = False
+    return float(seg.pk[members].max()) if members.any() else 0.0
+
+
+def _wider(surface, x, y, r, max_radius_m, toe_m, min_h_m, seg, root, gid, seed, ratio=MERGE_RATIO):
+    """A pile found in a small window may be only the top of a bigger one: where the pile is wider
+    than the window's floor, the floor rides up onto it and its top falls apart into humps. Look again
+    in a window twice as wide; if the pile there stands clearly taller, that one is right.
+    Returns (r, seg, root, gid, seed) of the wider window, or None."""
+    if 2 * r > max_radius_m + 1e-9:
+        return None
+    r2 = 2 * r
+    half = r2 / surface.unit_m
+    bounds = (x - half, y - half, x + half, y + half)
+    cell = max(surface.res, 2 * half / GRID_CELLS)
+    try:
+        seg2 = _segment(surface, bounds, cell, toe_m, min_h_m)
+    except ValueError:
+        return None
+    if seg2 is None:
+        return None
+    seed2 = _seed(seg2, x, y, min_h_m)
+    if seed2 is None:
+        return None
+    root2 = _groups(seg2, ratio=ratio)
+    gid2 = int(root2[seg2.lab[seed2]])
+    h1, h2 = _group_height(seg, root, gid), _group_height(seg2, root2, gid2)
+    a1, a2 = _group_area_m2(seg, root, gid), _group_area_m2(seg2, root2, gid2)
+    if h2 > 1.15 * h1 + 0.3 or (a2 > 1.6 * a1 and h2 > 0.9 * h1):
+        return r2, seg2, root2, gid2, seed2
+    return None
+
+
+def _group_area_m2(seg: _Seg, root: np.ndarray, gid: int) -> float:
+    members = root == gid
+    members[0] = False
+    return float(members[seg.lab].sum()) * seg.cell_m ** 2
+
+
+def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = None, *a, **kw) -> Candidate:
+    """The pile under a click (x, y in the surface's CRS), checked to be a pile (see pile_check).
+    Raises NoPileHere. The arguments are those of _detect_at."""
+    alts = kw.get("alts")
+    n0 = len(alts) if alts is not None else 0
+    c = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **kw), ortho_path)
+    if alts is not None:
+        alts[n0:] = [(k, _checked(surface, a_, ortho_path)) for k, a_ in alts[n0:]]
+    return c
+
+
+def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = None,
+              toe_height_m: float = CLICK_TOE_M, min_height_m: float = CLICK_MIN_HEIGHT_M,
+              radius_m: float = 20.0, max_radius_m: float = 160.0, progress=None,
+              merge_ratio: float = MERGE_RATIO, look_wider: bool = True, alts: list | None = None) -> Candidate:
+    """The pile under a click (x, y in the surface's CRS). Raises NoPileHere.
+
+    merge_ratio / look_wider change how humps are joined into one pile and whether a wider
+    window is tried (see detect_choices). alts, when given, collects (key, Candidate) of the
+    other outline at a decision this makes (a pile cut off where it meets higher ground)."""
+    u = surface.unit_m
+    r = radius_m
+    fallback = None
+    open_m = None                       # the first window's floor: an opening most of its width
+    checked = not look_wider            # (looked once in a window twice as wide)
+    while True:
+        half = r / u
+        bounds = (x - half, y - half, x + half, y + half)
+        cell = max(surface.res, 2 * half / GRID_CELLS)
+        try:
+            seg = _segment(surface, bounds, cell, toe_height_m, min_height_m, open_m)
+        except ValueError:
+            seg = None
+        if seg is None:
+            raise NoPileHere("There is no surface there.")
+        seed = _seed(seg, x, y, min_height_m)
+        if seed is None:
+            r_, c_ = seg.rc(x, y)
+            inside = 0 <= r_ < seg.valid.shape[0] and 0 <= c_ < seg.valid.shape[1] and seg.valid[r_, c_]
+            raise NoPileHere("No pile there: click on the pile itself." if inside else
+                             "There is no surface there.")
+        root = _groups(seg, ratio=merge_ratio)
+        gid = int(root[seg.lab[seed]])
+        if not any(root[e] == gid for e in seg.edge):
+            wider = None if checked else _wider(surface, x, y, r, max_radius_m, toe_height_m, min_height_m,
+                                                seg, root, gid, seed, merge_ratio)
+            checked = True
+            if wider is None:
+                return _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+            r, seg, root, gid, seed = wider
+            if not any(root[e] == gid for e in seg.edge):
+                return _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+        if fallback is None:
+            # it may only run into terrain that goes on past the window (a bench, a wall): cut there
+            root2 = _groups(seg, frozen=frozenset(seg.edge), ratio=merge_ratio)
+            gid2 = int(root2[seg.lab[seed]])
+            if not any(root2[e] == gid2 for e in seg.edge):
+                fallback = (seg, root2, gid2, seed)
+        if progress:
+            progress(min(90, int(100 * r / max_radius_m)))
+        # The next window is twice as wide. Its floor needs a wider opening only if the pile is
+        # wide; a long, narrow one (a windrow, a berm) keeps this one, so the floor stays close.
+        open_m = seg.open_m if 1.5 * _width_m(seg, root, gid) + 5.0 < seg.open_m else None
+        if r * 2 > max_radius_m + 1e-9:
+            if fallback is not None:
+                s_, root_, gid_, seed_ = fallback
+                if alts is not None:
+                    try:
+                        alts.append(("further", _candidate(
+                            seg, root, gid, seed, ortho_path, surface.crs,
+                            "it may carry on past the area that was searched")))
+                    except NoPileHere:
+                        pass
+                return _candidate(s_, root_, gid_, seed_, ortho_path, surface.crs,
+                                  "cut off where it meets higher ground")
+            return _candidate(seg, root, gid, seed, ortho_path, surface.crs,
+                              "it may carry on past the area that was searched")
+        r *= 2
+
+
+def _workers() -> int:
+    """Threads for measuring many piles at once (most of the work releases the interpreter lock)."""
+    return max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+class _Measurer:
+    """detect_at at many points, on several threads, each reading the surface through its own handle."""
+
+    def __init__(self, surface: Surface, ortho_path, toe_m: float, workers: int = 1):
+        import threading
+        self.surface, self.ortho_path, self.toe_m = surface, ortho_path, toe_m
+        self.workers = max(1, workers)
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._opened: list = []
+        self._ex = None
+        if self.workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            self._ex = ThreadPoolExecutor(self.workers)
+
+    def _surface(self) -> Surface:
+        if self._ex is None:
+            return self.surface
+        s = getattr(self._local, "s", None)
+        if s is None:
+            src = self.surface
+            s = Surface(src.path, src.label, target_crs=src.crs if src.source_crs != src.crs else None)
+            self._local.s = s
+            with self._lock:
+                self._opened.append(s)
+        return s
+
+    def one(self, pt):
+        try:
+            return detect_at(self._surface(), pt[0], pt[1], self.ortho_path, self.toe_m)
+        except NoPileHere:
+            return None
+
+    def map(self, pts, progress=None, lo=0, hi=100) -> list:
+        """The candidate (or None) found from each point, in order."""
+        out = []
+        step = max(1, 4 * self.workers)
+        for i in range(0, len(pts), step):
+            chunk = pts[i:i + step]
+            out += list(self._ex.map(self.one, chunk)) if self._ex is not None else [self.one(p) for p in chunk]
+            if progress:
+                progress(lo + int((hi - lo) * min(len(pts), i + step) / max(len(pts), 1)))
+        return out
+
+    def close(self):
+        if self._ex is not None:
+            self._ex.shutdown(wait=True)
+        for s in self._opened:
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
+                   toe_height_m: float = CLICK_TOE_M, min_height_m: float = 0.5, min_area_m2: float = 10.0,
+                   max_piles: int = 40, pile_min_height_m: float = 1.0, second_pass: bool = False,
+                   progress=None) -> list[Candidate]:
+    """Every pile whose top is inside ``area`` (a polygon in the surface's CRS), classified.
+    The piles are found on a coarse grid, then each is measured as if it had been clicked."""
+    from shapely.geometry import Point
+    from shapely.prepared import prep
+    u = surface.unit_m
+    poly = Polygon(area)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.is_empty:
+        return []
+    pp = prep(poly)
+    x0, y0, x1, y1 = poly.bounds
+    m = max(15.0, 0.2 * max(x1 - x0, y1 - y0) * u) / u
+    sx0, sy0, sx1, sy1 = surface.bounds
+    bounds = (max(x0 - m, sx0), max(y0 - m, sy0), min(x1 + m, sx1), min(y1 + m, sy1))
+    if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+        return []
+    cell = max(surface.res, max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / GRID_CELLS)
+    try:
+        seg = _segment(surface, bounds, cell, toe_height_m, CLICK_MIN_HEIGHT_M)
+    except ValueError:
+        seg = None
+    if seg is None or seg.n == 0:
+        return []
+    if progress:
+        progress(10)
+    root = _groups(seg)
+    glab = root[seg.lab]
+    gids = [int(v) for v in np.unique(glab) if v > 0]
+    if not gids:
+        return []
+    tops = ndimage.maximum(seg.hs, glab, index=gids)
+    where = ndimage.maximum_position(seg.hs, glab, index=gids)
+    chosen = sorted(((float(t), gid, rc) for gid, t, rc in zip(gids, tops, where)
+                     if t >= min_height_m and pp.contains(Point(*seg.xy(*rc)))), reverse=True)
+    # the middle of each pile (the point furthest inside it), where a click would be
+    middle = {}
+    objs = ndimage.find_objects(glab)
+    for _t, gid, rc in chosen:
+        sl = objs[gid - 1]
+        if sl is None:
+            continue
+        d = ndimage.distance_transform_edt(np.pad(glab[sl] == gid, 1))[1:-1, 1:-1]
+        i = int(np.argmax(d))
+        middle[gid] = (sl[0].start + i // d.shape[1], sl[1].start + i % d.shape[1])
+    out: list[Candidate] = []
+    found: list = []
+
+    seen: list = []                        # every outline measured, kept or not (second pass)
+
+    def add(c):
+        if c is not None:
+            try:
+                seen.append(Polygon(c.polygon).buffer(0))
+            except Exception:  # noqa: BLE001
+                pass
+        if c is None or c.area_m2 < min_area_m2:
+            return
+        if c.kind == "pile" and c.height_m < pile_min_height_m:
+            c.kind, c.reason = "ground", f"only {c.height_m:.1f} m tall"
+        elif c.kind == "pile" and c.height_m < SLOPE_FOOT_M and "meets higher ground" in c.metrics.get("note", ""):
+            c.kind, c.reason = "ground", "the foot of a slope, cut off where the higher ground starts"
+        cp = Polygon(c.polygon)
+        if not cp.is_valid:
+            cp = cp.buffer(0)
+        same = [k for k, (f, _c) in enumerate(found) if cp.intersection(f).area > 0.5 * min(cp.area, f.area)]
+        if any(found[k][1].is_pile or not c.is_pile for k in same):
+            return
+        # a pile where only something set aside was found before (a truck parked against it, the
+        # brush at its foot): the pile replaces it
+        for k in reversed(same):
+            out.remove(found[k][1])
+            del found[k]
+        found.append((cp, c))
+        out.append(c)
+
+    pool = _Measurer(surface, ortho_path, toe_height_m, _workers() if len(chosen) > 4 else 1)
+    try:
+        # first pass: each group as a click on its middle would find it, then from its top too, in case
+        # the middle was only a rise in the floor that the coarse grid took for part of it
+        jobs = [(gid, rc, [seg.xy(r_, c_) for r_, c_ in dict.fromkeys([middle.get(gid, rc), rc])])
+                for _t, gid, rc in chosen]
+        todo = [pt for _g, _rc, pts in jobs[:max_piles] for pt in pts]
+        span = 80 if second_pass else 88
+        results = pool.map(todo, progress, 10, 10 + span)
+        k = 0
+        for gid, rc, pts in jobs[:max_piles]:
+            for pt in pts:
+                c = results[k]
+                k += 1
+                if any(fc.is_pile and f.contains(Point(*pt)) for f, fc in found):
+                    continue                           # part of a pile already measured
+                add(c)
+        for gid, rc, _pts in jobs[max_piles:]:         # past the limit: the coarse outline
+            try:
+                add(_checked(surface, _candidate(seg, root, gid, rc, ortho_path, surface.crs), ortho_path))
+            except NoPileHere:
+                pass
+        if second_pass:
+            # A small pile beside a big one can fall in the same group on the coarse grid, and only one
+            # pile is measured per group: look again from every hump's top that no outline covers yet.
+            from shapely.strtree import STRtree
+            labs = np.arange(1, seg.n + 1)
+            btops = ndimage.maximum(seg.hs, seg.lab, index=labs)
+            bwhere = ndimage.maximum_position(seg.hs, seg.lab, index=labs)
+            rest = [seg.xy(*rc) for t, rc in sorted(((float(t), rc) for t, rc in zip(btops, bwhere)
+                                                    if t >= min_height_m and pp.contains(Point(*seg.xy(*rc)))),
+                                                   reverse=True)]
+            empty: list = []                           # where a look found nothing
+            batch_n = max(1, 2 * pool.workers)
+            i = 0
+            while i < len(rest):
+                if progress:
+                    progress(min(98, 10 + span + int((98 - 10 - span) * i / len(rest))))
+                tree = STRtree(seen) if seen else None
+                batch = []
+                while i < len(rest) and len(batch) < batch_n:
+                    px, py = rest[i]
+                    i += 1
+                    if tree is not None and len(tree.query(Point(px, py), predicate="dwithin", distance=1.0 / u)):
+                        continue
+                    if any(abs(px - ex) < 3.0 / u and abs(py - ey) < 3.0 / u for ex, ey in empty + batch):
+                        continue
+                    batch.append((px, py))
+                for pt, c in zip(batch, pool.map(batch)):
+                    if c is None:
+                        empty.append(pt)
+                    else:
+                        add(c)
+    finally:
+        pool.close()
+    if progress:
+        progress(100)
+    out.sort(key=lambda c: -c.area_m2)
+    return out
+
+
+SLOPE_FOOT_M = 1.5           # searches: a "pile" this low that is only cut off from higher ground is a slope
+SITE_MIN_HEIGHT_M = 0.75     # whole-site search: piles at least this tall ...
+SITE_MIN_AREA_M2 = 10.0      # ... and this big (smaller ones: click them)
+
+
+def detect_site(surface: Surface, ortho_path: str | None = None, min_height_m: float = SITE_MIN_HEIGHT_M,
+                min_area_m2: float = SITE_MIN_AREA_M2, progress=None) -> list[Candidate]:
+    """Every pile on the whole survey: the box search over all of it, then a second look from every
+    hump no outline covers yet (a small pile next to a big one)."""
+    x0, y0, x1, y1 = surface.bounds
+    area = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return detect_in_area(surface, area, ortho_path, min_height_m=min(0.5, min_height_m), min_area_m2=min_area_m2,
+                          max_piles=400, pile_min_height_m=min_height_m, second_pass=True, progress=progress)
+
+
+# ------------------------------------------------------------------ when the outline is in doubt
+CHOICE_IOU = 0.85            # outlines that overlap this much (intersection / union) count as the same
+CHOICE_MIN_AREA = 0.3        # ... an option smaller than this share of the suggested one is left out
+CHOICE_MAX_AREA = 3.5        # ... and one bigger than this many times it
+
+# (key, detect_at arguments, title): the other readings tried for each pile
+VARIANTS = [
+    ("split", {"merge_ratio": 0.8}, "Only the part you clicked"),
+    ("joined", {"merge_ratio": 0.3}, "Joined with the pile next to it"),
+    ("narrow", {"look_wider": False}, "Only the top part"),
+]
+TITLES = {k: t for k, _a, t in VARIANTS}
+TITLES.update({"suggested": "Suggested outline", "further": "Carries on past the higher ground",
+               "traced": "Traced from the pile's top"})
+
+
+@dataclass
+class Choice:
+    key: str
+    title: str
+    candidate: Candidate
+    area_m2: float
+    share: float               # area as a share of the suggested outline's
+
+    @property
+    def polygon(self):
+        return self.candidate.polygon
+
+
+def _iou(a: Polygon, b: Polygon) -> float:
+    try:
+        u = a.union(b).area
+        return a.intersection(b).area / u if u > 0 else 1.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _valid(poly):
+    p = Polygon(poly)
+    return p if p.is_valid else p.buffer(0)
+
+
+def detect_choices(surface: Surface, x: float, y: float, ortho_path: str | None = None,
+                   base: Candidate | None = None, progress=None) -> list[Choice]:
+    """The suggested outline of the pile at (x, y), then every clearly different outline that another
+    reasonable reading of the ground gives (a toe higher or lower, humps joined or apart, a wider
+    look). One element = no doubt. Raises NoPileHere when there is no pile there.
+
+    The suggested outline is exactly detect_at's: the others are only offered beside it."""
+    alts: list = []
+    given = base is not None
+    if base is None:
+        base = detect_at(surface, x, y, ortho_path, alts=alts)
+    bp = _valid(base.polygon)
+    out = [Choice("suggested", TITLES["suggested"], base, base.area_m2, 1.0)]
+    polys = [bp]
+    tried = list(alts)
+    if given:                                    # found another way (the whole site at once): also as a click would
+        try:
+            tried.append(("traced", detect_at(surface, x, y, ortho_path)))
+        except (NoPileHere, ValueError):
+            pass
+    for i, (key, kw, _t) in enumerate(VARIANTS):
+        if progress:
+            progress(int(100 * i / len(VARIANTS)))
+        try:
+            tried.append((key, detect_at(surface, x, y, ortho_path, **kw)))
+        except (NoPileHere, ValueError):
+            continue
+    for key, c in tried:
+        if c is None or (c.kind != base.kind and c.kind != "pile"):
+            continue
+        p = _valid(c.polygon)
+        if p.is_empty:
+            continue
+        share = p.area / max(bp.area, 1e-12)
+        if not (CHOICE_MIN_AREA <= share <= CHOICE_MAX_AREA):
+            continue
+        if not p.intersects(bp) or any(_iou(p, q) >= CHOICE_IOU for q in polys):
+            continue
+        polys.append(p)
+        out.append(Choice(key, TITLES.get(key, key), c, c.area_m2, share))
+    if progress:
+        progress(100)
+    return out

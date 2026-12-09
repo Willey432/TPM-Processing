@@ -1,0 +1,161 @@
+@echo off
+setlocal
+title TPM Processing server
+REM ===========================================================================
+REM  TPM Processing server - run this on the desktop that does the heavy
+REM  processing. It starts NodeODM (OpenDroneMap's processing server) in Docker.
+REM  TPM Processing on your laptop sends it a flight's photos (Projects > New survey >
+REM  "Process them on Desktop", or the Batch queue); it makes the point cloud,
+REM  surface and orthomosaic, and TPM Processing fetches them when they are ready.
+REM
+REM    processing_server.bat           start (or restart) it, with the NVIDIA GPU if there is one
+REM    processing_server.bat cpu       start it without the GPU
+REM    processing_server.bat update    download the newest NodeODM, then start it
+REM    processing_server.bat status    is it running? the address and token to enter on the laptop
+REM    processing_server.bat stop      stop it (tasks and results are kept)
+REM    processing_server.bat firewall  only let your other computers connect (needs administrator)
+REM
+REM  Run it once with right-click > "Run as administrator": that also opens
+REM  Windows Firewall for your own computers (this network and Tailscale).
+REM
+REM  It starts again by itself whenever Docker Desktop starts. Finished tasks
+REM  stay on this PC for 14 days, so the laptop can fetch them later.
+REM ===========================================================================
+set "NAME=tpm-nodeodm"
+set "PORT=3000"
+set "KEEP=20160"
+set "CONF=%USERPROFILE%\TPM Processing Server"
+set "IMAGE=opendronemap/nodeodm"
+set "GPU="
+
+if /i "%~1"=="firewall" goto :firewall
+
+where docker >nul 2>nul
+if errorlevel 1 goto :nodocker
+docker info >nul 2>nul
+if errorlevel 1 goto :dockeroff
+if /i "%~1"=="stop" goto :stop
+
+if not exist "%CONF%" mkdir "%CONF%"
+if not exist "%CONF%\token.txt" powershell -NoProfile -Command "[guid]::NewGuid().ToString('N')" > "%CONF%\token.txt"
+set /p TOKEN=<"%CONF%\token.txt"
+if /i "%~1"=="status" goto :status
+
+if /i "%~1"=="cpu" goto :image
+where nvidia-smi >nul 2>nul
+if errorlevel 1 goto :image
+set "IMAGE=opendronemap/nodeodm:gpu"
+set "GPU=--gpus all"
+
+:image
+if /i not "%~1"=="update" goto :start
+echo Downloading the newest %IMAGE% ...
+docker pull %IMAGE%
+
+:start
+docker rm -f %NAME% >nul 2>nul
+echo.
+echo Starting %IMAGE% (the first time it downloads several GB; that can take a while) ...
+docker run -d --name %NAME% --restart unless-stopped %GPU% -p %PORT%:3000 -v tpm-nodeodm-data:/var/www/data -v tpm-nodeodm-tmp:/var/www/tmp %IMAGE% --token %TOKEN% --cleanup_tasks_after %KEEP% --cleanup_uploads_after %KEEP%
+if not errorlevel 1 goto :started
+if not defined GPU goto :failed
+echo.
+echo The GPU version did not start. Starting it without the GPU ...
+set "IMAGE=opendronemap/nodeodm"
+set "GPU="
+goto :start
+
+:started
+net session >nul 2>nul
+if not errorlevel 1 call :fwrule
+echo Waiting for it to answer ...
+set /a TRIES=0
+:wait
+set /a TRIES+=1
+powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 'http://localhost:%PORT%/info?token=%TOKEN%' | Out-Null; exit 0 } catch { exit 1 }" >nul 2>nul
+if not errorlevel 1 goto :status
+if %TRIES% geq 40 goto :slow
+timeout /t 3 /nobreak >nul
+goto :wait
+
+:status
+set "RUNNING="
+for /f "usebackq delims=" %%i in (`docker ps --filter "name=%NAME%" --format "{{.Image}}"`) do set "RUNNING=%%i"
+if not defined RUNNING goto :notrunning
+set "TS=tailscale"
+where tailscale >nul 2>nul || if exist "%ProgramFiles%\Tailscale\tailscale.exe" set "TS=%ProgramFiles%\Tailscale\tailscale.exe"
+set "TSIP="
+for /f "usebackq delims=" %%i in (`"%TS%" ip -4 2^>nul`) do if not defined TSIP set "TSIP=%%i"
+echo.
+echo  ======================================================================
+echo   The TPM Processing server is running (%RUNNING%).
+echo.
+echo   In TPM Processing on your laptop: Batch queue ^> Processing servers ^> Add...
+echo     Name:     Desktop
+echo     Address:  http://%COMPUTERNAME%:%PORT%      (at home, on the same network)
+if defined TSIP echo               http://%TSIP%:%PORT%      (from anywhere, with Tailscale)
+if not defined TSIP echo     From anywhere: install Tailscale on both computers - https://tailscale.com/download
+echo     Token:    %TOKEN%
+echo.
+echo   Keep this PC on and awake (Settings ^> System ^> Power: never sleep when
+echo   plugged in) and Docker Desktop set to start when you sign in.
+echo   If the laptop cannot connect: right-click processing_server.bat ^>
+echo   Run as administrator (once). That lets your computers through the firewall.
+echo  ======================================================================
+echo.
+pause
+exit /b 0
+
+:notrunning
+echo.
+echo The processing server is not running. Start it with:  processing_server.bat
+pause
+exit /b 1
+
+:stop
+docker rm -f %NAME% >nul 2>nul
+echo The processing server is stopped. Tasks and results are kept; run processing_server.bat to start it again.
+pause
+exit /b 0
+
+:firewall
+net session >nul 2>nul
+if errorlevel 1 goto :notadmin
+call :fwrule
+pause
+exit /b 0
+
+:fwrule
+netsh advfirewall firewall delete rule name="TPM Processing server" >nul 2>nul
+netsh advfirewall firewall add rule name="TPM Processing server" dir=in action=allow protocol=TCP localport=%PORT% remoteip=LocalSubnet,100.64.0.0/10 profile=any >nul
+if errorlevel 1 (echo Could not add the firewall rule.) else (echo Firewall: your computers on this network and on Tailscale can reach port %PORT%.)
+exit /b 0
+
+:notadmin
+echo Changing the firewall needs administrator rights: right-click processing_server.bat
+echo and choose "Run as administrator".
+pause
+exit /b 1
+
+:nodocker
+echo Docker is not installed. Install Docker Desktop first, then run this again:
+echo   https://www.docker.com/products/docker-desktop/
+pause
+exit /b 1
+
+:dockeroff
+echo Docker Desktop is not running. Start it, wait until it says "Engine running", then run this again.
+pause
+exit /b 1
+
+:failed
+echo.
+echo The processing server did not start - see the messages above.
+pause
+exit /b 1
+
+:slow
+echo.
+echo The server was started but is not answering yet. Wait a minute, then run:  processing_server.bat status
+pause
+exit /b 1
