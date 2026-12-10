@@ -509,7 +509,11 @@ class NodeOdmClient:
             data["skipPostProcessing"] = "true"         # no web tiles: TPM Processing doesn't need them
         if outputs:
             data["outputs"] = json.dumps(list(outputs))
-        d = self._retry(lambda: self._json(self.s.post(self._p("/task/new/init"), data=data, timeout=60)))
+        # NodeODM reads /task/new/init only as multipart form data (as its own pyodm client sends it):
+        # a plain url-encoded form is silently ignored, and the task then runs on ODM's defaults
+        # (no DSM, medium quality, 5 cm) and "finishes" without a surface.
+        form = {k: (None, v) for k, v in data.items()}
+        d = self._retry(lambda: self._json(self.s.post(self._p("/task/new/init"), files=form, timeout=60)))
         return d["uuid"]
 
     def upload(self, uuid: str, images: list[str], start: int = 0, batch: int = 10, gcp_file: str = "",
@@ -568,7 +572,29 @@ class NodeOdmClient:
 
         self.upload(uuid, images, 0, gcp_file=opt.gcp_file, on_upload=prog, cancelled=cancelled)
         self.commit(uuid)
+        self.check_settings(uuid)
         return uuid
+
+    def check_settings(self, uuid: str):
+        """Right after the commit: did the server take our settings? A surface (DSM) needs dsm on.
+        If it didn't, stop the task now instead of finding out an hour later."""
+        try:
+            got = self.task_info(uuid).get("options")
+        except NodeOdmError:
+            return
+        if got is None:                 # this server doesn't report options: nothing to check
+            return
+        on = {str(o.get("name")): o.get("value") for o in got if isinstance(o, dict)}
+        if str(on.get("dsm", "")).lower() == "true":
+            return
+        for f in (self.cancel, self.remove):
+            try:
+                f(uuid)
+            except Exception:  # noqa: BLE001
+                pass
+        raise NodeOdmError("The processing server ignored TPM Processing's settings (the surface was switched "
+                           "off), so the task was stopped before it ran. Update TPM Processing on this computer "
+                           "and on the desktop, then send the survey again.")
 
     def task_info(self, uuid: str) -> dict:
         d = self._retry(lambda: self._json(self.s.get(self._p(f"/task/{uuid}/info"), timeout=30)))

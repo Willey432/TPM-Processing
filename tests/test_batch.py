@@ -38,6 +38,7 @@ class FakeNode:
         self.drop_upload_at = None
         self.forget_at_upload = None
         self.drop_commit_answer = False
+        self.ignore_options = False         # an old/odd server that drops the init settings
         self.uploads = 0                    # upload requests received
         self.upload_starts = []             # (task, first photo name) of each upload request
         self.committed_twice = 0
@@ -73,7 +74,13 @@ class FakeNode:
                     if u.path == "/task/new/init":
                         node.made = getattr(node, "made", 0) + 1
                         uid = f"task{node.made}"
-                        form = parse_qs(body.decode())
+                        # like NodeODM: the init form is read only as multipart form data
+                        ctype = self.headers.get("Content-Type", "")
+                        form = {}
+                        if ctype.startswith("multipart/form-data") and not node.ignore_options:
+                            for k, v in re.findall(rb'name="([^"]+)"\r\n\r\n(.*?)\r\n--', body, re.S):
+                                form[k.decode()] = [v.decode()]
+                        node.init_types = getattr(node, "init_types", []) + [ctype.split(";")[0]]
                         node.tasks[uid] = {"images": 0, "files": set(), "polls": 0, "committed": False,
                                            "options": json.loads(form.get("options", ["[]"])[0]),
                                            "outputs": json.loads(form.get("outputs", ["null"])[0]),
@@ -127,7 +134,7 @@ class FakeNode:
                         code = (30 if node.fail else 40) if done else 20
                         return self._json({"status": {"code": code, "errorMessage": "out of memory" if node.fail else ""},
                                            "progress": 100 if done else 100 * t["polls"] / node.steps,
-                                           "imagesCount": t["images"]})
+                                           "imagesCount": t["images"], "options": t["options"]})
                     if parts[2] == "output":
                         line = int(parse_qs(u.query).get("line", ["0"])[0])
                         allv = ["Running opensfm stage", "Running openmvs stage", "Running odm_dem stage"]
@@ -486,6 +493,8 @@ def test_survey_processed_on_the_chosen_server(tmp_path):
         assert not office.tasks and list(desktop.tasks) == ["task1"]          # the chosen server
         t = desktop.tasks["task1"]
         assert t["images"] == 12 and t["skip_post"] == "true" and "odm_dem/dsm.tif" in t["outputs"]
+        assert {"name": "dsm", "value": True} in t["options"]                # the settings arrived
+        assert desktop.init_types == ["multipart/form-data"]
         assert jj.project_path == os.path.abspath(nov.path)
         assert [f for f in os.listdir(folder) if is_project_file(f)] == [os.path.basename(nov.path)]
         p = Project.load(nov.path)
@@ -502,3 +511,22 @@ def test_survey_processed_on_the_chosen_server(tmp_path):
     finally:
         office.close()
         desktop.close()
+
+
+def test_server_that_ignores_settings_is_stopped_at_once(tmp_path):
+    """If the server runs on ODM's defaults (no DSM) the task is stopped right after the commit,
+    with a plain message, instead of 'finishing' without a surface much later."""
+    from cairn.engine import odm
+    node = FakeNode(b"", steps=50)
+    node.ignore_options = True
+    imgs = tmp_path / "imgs"
+    imgs.mkdir()
+    for i in range(3):
+        Image.new("RGB", (32, 24), (i, 90, 120)).save(str(imgs / f"DJI_{i:04d}.JPG"))
+    try:
+        c = odm.NodeOdmClient(node.url, retries=0)
+        with pytest.raises(odm.NodeOdmError, match="ignored"):
+            c.create("Site", sorted(str(p) for p in imgs.iterdir()), odm.OdmOptions())
+        assert node.cancelled == ["task1"] and node.removed == ["task1"]
+    finally:
+        node.close()

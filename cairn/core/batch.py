@@ -722,6 +722,7 @@ class BatchRunner:
                 client.upload(job.task_uuid, images, job.uploaded, gcp_file=opt.gcp_file, on_upload=on_upload,
                               cancelled=lambda: job.id in self._cancel or self._stop.is_set())
                 client.commit(job.task_uuid)
+                client.check_settings(job.task_uuid)
                 break
             except odm.TaskGone as exc:
                 # the server no longer has the half-sent task (e.g. it was reset): send everything again
