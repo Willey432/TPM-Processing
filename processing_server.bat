@@ -13,6 +13,8 @@ REM    processing_server.bat cpu       start it without the GPU
 REM    processing_server.bat update    download the newest NodeODM, then start it
 REM    processing_server.bat status    is it running? the address and token to enter on the laptop
 REM    processing_server.bat stop      stop it (tasks and results are kept)
+REM    processing_server.bat full      let processing use all of this PC (memory, every CPU thread, no
+REM                                    sleep; also done each time the server starts)
 REM    processing_server.bat firewall  only let your other computers connect (needs administrator)
 REM    processing_server.bat projects  share a "TPM Projects" folder on this PC as the projects folder
 REM                                    for every computer (the cloud for your surveys; needs administrator)
@@ -35,6 +37,7 @@ set "GPU="
 if /i "%~1"=="firewall" goto :firewall
 if /i "%~1"=="projects" goto :projects
 if /i "%~1"=="web" goto :web
+if /i "%~1"=="full" goto :fullonly
 
 where docker >nul 2>nul
 if errorlevel 1 goto :nodocker
@@ -59,10 +62,11 @@ echo Downloading the newest %IMAGE% ...
 docker pull %IMAGE%
 
 :start
+call :fullpower
 docker rm -f %NAME% >nul 2>nul
 echo.
 echo Starting %IMAGE% (the first time it downloads several GB; that can take a while) ...
-docker run -d --name %NAME% --restart unless-stopped %GPU% -p %PORT%:3000 -v tpm-nodeodm-data:/var/www/data -v tpm-nodeodm-tmp:/var/www/tmp %IMAGE% --token %TOKEN% --cleanup_tasks_after %KEEP% --cleanup_uploads_after %KEEP%
+docker run -d --name %NAME% --restart unless-stopped %GPU% -p %PORT%:3000 -v tpm-nodeodm-data:/var/www/data -v tpm-nodeodm-tmp:/var/www/tmp %IMAGE% --token %TOKEN% --parallel_queue_processing 1 --cleanup_tasks_after %KEEP% --cleanup_uploads_after %KEEP%
 if not errorlevel 1 goto :started
 if not defined GPU goto :failed
 echo.
@@ -149,6 +153,35 @@ if errorlevel 1 (echo Could not add the firewall rule.) else (echo Firewall: you
 netsh advfirewall firewall delete rule name="TPM Processing web" >nul 2>nul
 netsh advfirewall firewall add rule name="TPM Processing web" dir=in action=allow protocol=TCP localport=8765 remoteip=LocalSubnet,100.64.0.0/10 profile=any >nul
 if not errorlevel 1 echo Firewall: your phones and tablets on this network and on Tailscale can reach port 8765.
+exit /b 0
+
+:fullpower
+REM Every survey gets the whole PC: one survey at a time (the rest wait their turn), every CPU thread,
+REM nearly all the memory (Docker on Windows may otherwise only use half), and no sleeping mid-run.
+set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PY%" (
+  echo Run setup_windows.bat first so the server can be set to use all of this PC.
+  exit /b 0
+)
+echo.
+"%PY%" -m cairn --full-power
+if not errorlevel 3 exit /b 0
+echo.
+echo Docker has to restart once to use all of this PC's memory and CPU threads (about a minute;
+echo any survey it is processing right now starts again from the beginning).
+choice /c YN /m "Restart Docker now"
+if errorlevel 2 (
+  echo Not now: run "processing_server.bat full" later, when no survey is processing.
+  exit /b 0
+)
+"%PY%" -m cairn --full-power --restart-docker
+exit /b 0
+
+:fullonly
+where docker >nul 2>nul
+if errorlevel 1 goto :nodocker
+call :fullpower
+pause
 exit /b 0
 
 :notadmin

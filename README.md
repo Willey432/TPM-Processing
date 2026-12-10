@@ -398,16 +398,24 @@ surfaces and piles come back into that survey on the laptop when they are ready.
 **On the desktop (once):**
 
 1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/). In its Settings → General,
-   tick *Start Docker Desktop when you sign in*. Give it most of the memory (see `.wslconfig` above).
+   tick *Start Docker Desktop when you sign in*. (The server script gives it most of the memory; see 4.)
 2. Copy the TPM Processing folder to the desktop (or just `processing_server.bat`). Right-click
    **`processing_server.bat` → Run as administrator**. It starts the processing server (NodeODM, with the
    NVIDIA GPU if there is one), lets your own computers through Windows Firewall, and shows the **address**
    and **token** to enter on the laptop. It starts again by itself whenever Docker Desktop starts.
-3. Windows Settings → System → Power: **never sleep** when plugged in. After Windows restarts for an update,
-   sign in once so Docker Desktop starts.
+3. After Windows restarts for an update, sign in once so Docker Desktop starts.
+4. **Every survey gets the whole PC.** The server processes one survey at a time (the others wait their
+   turn), and OpenDroneMap uses every CPU thread for it. Each time the server starts it also: lets Docker
+   (WSL 2) use every CPU thread and all but about 6 GB of the memory (`%USERPROFILE%\.wslconfig`; Docker
+   on Windows only gets half the memory otherwise), sets the **High performance** power plan and **never
+   sleeps** while plugged in. The first time, Docker has to restart once to take the new memory; the script
+   asks. The Processing queue page on the server shows what processing has (e.g. *16 of 16 CPU threads ·
+   58 of 64 GB memory · High performance power plan*) and offers **Use all of this PC** if anything is short.
+   If Docker uses the Hyper-V engine instead of WSL 2, move its Memory and CPU sliders all the way up in
+   Docker Desktop → Settings → Resources.
 
 `processing_server.bat status` shows the address and token again; `update` gets the newest NodeODM; `stop`
-stops it; `cpu` starts it without the GPU.
+stops it; `cpu` starts it without the GPU; `full` sets the PC to give processing everything (as 4).
 
 **On the desktop, in TPM Processing:** **Processing queue → Devices and servers →** *This computer is the
 processing server: on* (it switches on by itself on the computer that runs the server). The top of the

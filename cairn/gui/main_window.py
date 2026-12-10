@@ -671,6 +671,8 @@ def cli(argv) -> int | None:
                                                                    (default: Documents/TPM Processing Batch/queue.json)
          python -m cairn --web [--root <projects folder>] [--port 8765]
                                                                    serve the projects to phones and tablets
+         python -m cairn --full-power [--restart-docker]           let the processing server use all of this PC
+                                                                   (exit code 3: Docker must restart to take it)
     Returns an exit code, or None when no CLI command was given."""
     if len(argv) >= 2 and argv[1] in ("--help", "-h"):
         print(f"{APP_NAME} {__version__}\n" + cli.__doc__)
@@ -684,6 +686,9 @@ def cli(argv) -> int | None:
         p.save()
         p.close()
         return 0
+    if len(argv) >= 2 and argv[1] == "--full-power":
+        from ..core import fullpower
+        return fullpower.apply(restart="--restart-docker" in argv[2:])
     if len(argv) >= 2 and argv[1] == "--batch":
         from ..core.batch import BatchQueue, BatchRunner
         path = argv[2] if len(argv) >= 3 else os.path.join(documents_folder("Batch"), "queue.json")

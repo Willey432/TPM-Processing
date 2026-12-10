@@ -5,16 +5,19 @@ laptop), refreshed every few seconds in the background, plus the address and the
 computers need."""
 from __future__ import annotations
 
+import sys
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core import fullpower
 from ..core import serverhost as SH
 from ..engine import odm
 from .common import STATUS, T, Worker, muted, settings
 
 POLL_MS = 5000
 TOKEN_TTL = 60.0
+POWER_TTL = 60.0                 # how often the CPU / memory / power plan check runs again
 
 
 def server_mode() -> bool:
@@ -35,6 +38,7 @@ def job_color(status: str) -> str:
 
 
 class ServerPanel(QtWidgets.QFrame):
+    CAN_SET_POWER = sys.platform == "win32"         # .wslconfig, powercfg and Docker Desktop are Windows'
     COLS = ["Job", "Sent from", "Status", "Progress", "Photos", "Sent", "Run time"]
 
     def __init__(self, parent=None, client_factory=None):
@@ -46,6 +50,10 @@ class ServerPanel(QtWidgets.QFrame):
         self._worker = None
         self._jobs: list[SH.ServerJob] = []
         self._addresses: list[tuple[str, str]] | None = None
+        self._power = None               # fullpower.Power: what processing gets of this PC
+        self._power_t = 0.0
+        self._power_job = None
+        self._check_power = fullpower.check
 
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(14, 10, 14, 10)
@@ -72,6 +80,19 @@ class ServerPanel(QtWidgets.QFrame):
         self.btn_cancel.clicked.connect(self.cancel_job)
         top.addWidget(self.btn_cancel)
         v.addLayout(top)
+
+        prow = QtWidgets.QHBoxLayout()
+        self.power = muted("")
+        self.power.setWordWrap(True)
+        prow.addWidget(self.power, 1)
+        self.btn_full = QtWidgets.QPushButton("Use all of this PC")
+        self.btn_full.setObjectName("primary")
+        self.btn_full.setToolTip("Let every survey use all of this PC's memory and CPU threads, on the High "
+                                 "performance power plan, without sleeping (Docker restarts once)")
+        self.btn_full.clicked.connect(self.use_full_power)
+        self.btn_full.hide()
+        prow.addWidget(self.btn_full)
+        v.addLayout(prow)
 
         self.addr = muted("")
         self.addr.setWordWrap(True)
@@ -127,8 +148,14 @@ class ServerPanel(QtWidgets.QFrame):
                 self._addresses = SH.addresses()
             tok = self.token()
             c = self._client_factory(tok)
+            power = None
+            if time.time() - self._power_t > POWER_TTL:
+                try:
+                    power = self._check_power()
+                except Exception:  # noqa: BLE001
+                    power = None
             try:
-                return ("ok", (SH.list_jobs(c), SH.uses_gpu()))
+                return ("ok", (SH.list_jobs(c), SH.uses_gpu(), power))
             except odm.NodeOdmError as exc:
                 return ("token" if "token" in str(exc).lower() else "error", str(exc))
             except Exception as exc:  # noqa: BLE001
@@ -145,7 +172,10 @@ class ServerPanel(QtWidgets.QFrame):
         kind, val = res
         self._render_addresses()
         if kind == "ok":
-            jobs, gpu = val
+            jobs, gpu, power = val
+            if power is not None:
+                self._power, self._power_t = power, time.time()
+            self._show_power()
             self.btn_start.hide()
             self._show_jobs(jobs)
             hw = {True: " · using the NVIDIA GPU", False: " · CPU only (no GPU)"}.get(gpu, "")
@@ -162,6 +192,66 @@ class ServerPanel(QtWidgets.QFrame):
             self.btn_start.setVisible(bool(SH.server_script()))
             self.state.setText("· the server isn't running. Start Docker Desktop, then start the server.")
         self.empty.setText("Jobs show here once the server is running.")
+
+    def _show_power(self):
+        """What processing gets of this PC, and the button when it isn't all of it."""
+        pw = self._power
+        if pw is None or not pw.docker:
+            self.power.setText("")
+            self.btn_full.hide()
+            return
+        if pw.full:
+            self.power.setText(f"Every survey gets all of this PC, one at a time: {pw.describe()}.")
+            self.btn_full.hide()
+        else:
+            self.power.setText(f"<span style='color:{STATUS['warning']}'>Not all of this PC goes to processing: "
+                               + "; ".join(pw.problems()) + ".</span> " + pw.describe())
+            self.btn_full.setVisible(self.CAN_SET_POWER)
+
+    def use_full_power(self):
+        if self._power_job is not None:
+            return
+        busy = [j for j in self._jobs if j.status == "running"]
+        if busy:
+            QtWidgets.QMessageBox.information(
+                self, "Use all of this PC",
+                f"{busy[0].name} is processing right now. Docker has to restart for this, which would start it "
+                "again from the beginning, so do it once the server is idle (or run processing_server.bat full).")
+            return
+        if QtWidgets.QMessageBox.question(
+                self, "Use all of this PC",
+                "Every survey will get all of this PC's CPU threads and all but a few GB of its memory, the power "
+                "plan is set to High performance and the PC won't sleep while plugged in.\n\nDocker restarts "
+                "once to take it (about a minute); the server starts again by itself.") != QtWidgets.QMessageBox.Yes:
+            return
+        self.btn_full.setEnabled(False)
+        self.power.setText("Setting the server to use all of this PC… (Docker is restarting)")
+        said = []
+
+        def job(_p):
+            code = fullpower.apply(restart=True, log=said.append)
+            return code, fullpower.check()
+
+        def done(res):
+            self._power_job = None
+            self.btn_full.setEnabled(True)
+            code, pw = res
+            self._power, self._power_t = pw, time.time()
+            self._show_power()
+            if not pw.full:
+                QtWidgets.QMessageBox.information(self, "Use all of this PC", "\n".join(said))
+            self.refresh()
+
+        def failed(msg):
+            self._power_job = None
+            self.btn_full.setEnabled(True)
+            QtWidgets.QMessageBox.warning(self, "Use all of this PC", msg)
+
+        w = Worker(job, self)
+        w.done.connect(done)
+        w.failed.connect(failed)
+        self._power_job = w
+        w.start()
 
     def _render_addresses(self):
         parts = [f"<b>{a}</b> ({why})" for a, why in (self._addresses or [])]
