@@ -358,11 +358,32 @@ class _ThemeStyle(QtWidgets.QProxyStyle):
         return super().styleHint(hint, option, widget, returnData)
 
 
+def _scroll_target(w: QtWidgets.QWidget, horizontal: bool):
+    """The nearest scroll bar above ``w`` that can move, so the page scrolls instead of the control."""
+    p = w.parentWidget()
+    while p is not None:
+        if isinstance(p, QtWidgets.QAbstractScrollArea):
+            bar = p.horizontalScrollBar() if horizontal else p.verticalScrollBar()
+            if bar is not None and bar.maximum() > bar.minimum():
+                return bar
+        p = p.parentWidget()
+    return None
+
+
 class _ComboFilter(QtCore.QObject):
-    """Every drop-down opens as a plain list showing all its choices (no scrolling for short lists)."""
+    """Every drop-down opens as a plain list showing all its choices (no scrolling for short lists).
+    The mouse wheel never changes a drop-down (and a number box only once it was clicked into):
+    scrolling the page over one scrolls the page, so settings don't change by accident."""
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t == QtCore.QEvent.Wheel and isinstance(obj, (QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox)):
+            if isinstance(obj, QtWidgets.QComboBox) or not obj.hasFocus():
+                horiz = abs(ev.angleDelta().x()) > abs(ev.angleDelta().y())
+                bar = _scroll_target(obj, horiz)
+                if bar is not None:
+                    QtWidgets.QApplication.sendEvent(bar, ev)
+                return True
         if isinstance(obj, QtWidgets.QComboBox):
             if t == QtCore.QEvent.Polish and not isinstance(obj.itemDelegate(), QtWidgets.QStyledItemDelegate):
                 obj.setItemDelegate(QtWidgets.QStyledItemDelegate(obj))     # so the themed item style applies

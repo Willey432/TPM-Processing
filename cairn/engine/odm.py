@@ -602,6 +602,11 @@ class NodeOdmClient:
             raise NodeOdmError(f"Unexpected task information: {str(d)[:200]}")
         return d
 
+    def task_list(self) -> list[str]:
+        """uuids of every task on the server."""
+        d = self._retry(lambda: self._json(self.s.get(self._p("/task/list"), timeout=30)))
+        return [str(t.get("uuid")) for t in d if isinstance(t, dict) and t.get("uuid")] if isinstance(d, list) else []
+
     def output(self, uuid: str, line: int = 0) -> list[str]:
         d = self._retry(lambda: self._json(self.s.get(self._p(f"/task/{uuid}/output?line={line}"), timeout=30)))
         return [str(x) for x in d] if isinstance(d, list) else []

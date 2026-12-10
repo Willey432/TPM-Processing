@@ -714,7 +714,8 @@ class BatchRunner:
             self._check(job)
             try:
                 if not job.task_uuid:
-                    uuid = client.init_task(f"{job.site} {datetime.now():%Y-%m-%d}", opt)
+                    from .serverhost import task_name
+                    uuid = client.init_task(task_name(job.site, f"{datetime.now():%Y-%m-%d}"), opt)
                     self._log(job, f"[{_now()}] Task {uuid} created; uploading")
                     self._update(job, task_uuid=uuid, uploaded=0, message=f"Uploading 0/{len(images):,} photos")
                 elif job.uploaded:

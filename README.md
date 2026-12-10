@@ -385,6 +385,12 @@ surfaces and piles come back into that survey on the laptop when they are ready.
 `processing_server.bat status` shows the address and token again; `update` gets the newest NodeODM; `stop`
 stops it; `cpu` starts it without the GPU.
 
+**On the desktop, in TPM Processing:** **Processing queue → Devices and servers →** *This computer is the
+processing server: on* (it switches on by itself on the computer that runs the server). The top of the
+Processing queue page then lists every job the server has been sent – from this computer or a laptop – with
+who sent it, its progress, and how long it has run. *Copy token* copies the token the server is really
+using; *View log* and *Cancel job* act on the selected job; *Start server* shows when the server isn't running.
+
 **On both computers:** install [Tailscale](https://tailscale.com/download) and sign in with the same account
 (the free personal plan is enough). It connects the two computers securely from any network – home, office,
 hotel or phone hotspot – without changing anything on your router. **Never forward port 3000** on a router:

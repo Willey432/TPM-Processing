@@ -285,6 +285,12 @@ class BatchPage(QtWidgets.QWidget):
             cards.addWidget(fr)
         root.addLayout(cards)
 
+        from .server_panel import ServerPanel, server_mode
+        self.server_panel = ServerPanel(self)
+        self._sm_on = server_mode()
+        self.server_panel.setVisible(self._sm_on)
+        root.addWidget(self.server_panel)
+
         self.srv_scroll = QtWidgets.QScrollArea()
         self.srv_scroll.setWidgetResizable(True)
         self.srv_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -305,6 +311,18 @@ class BatchPage(QtWidgets.QWidget):
         root.addWidget(self.btn_servers)
         g = QtWidgets.QGroupBox("Processing servers")
         gl = QtWidgets.QVBoxLayout(g)
+        sm = QtWidgets.QHBoxLayout()
+        self.btn_server_mode = QtWidgets.QPushButton()
+        self.btn_server_mode.setCheckable(True)
+        self.btn_server_mode.setChecked(self._sm_on)
+        self.btn_server_mode.setToolTip(
+            "On: this computer runs the processing server (processing_server.bat). The top of this page then "
+            "shows every job the server has been sent, from this computer or a laptop.")
+        self.btn_server_mode.toggled.connect(self._server_mode_toggled)
+        self._server_mode_toggled(self.btn_server_mode.isChecked(), save=False)
+        sm.addWidget(self.btn_server_mode)
+        sm.addStretch(1)
+        gl.addLayout(sm)
         self.nodes = QtWidgets.QTableWidget(0, 4)
         self.nodes.setHorizontalHeaderLabels(["Name", "Server address", "Jobs", "Status"])
         self.nodes.horizontalHeaderItem(2).setToolTip("Sites processed at the same time on this server")
@@ -361,6 +379,14 @@ class BatchPage(QtWidgets.QWidget):
         self._render()
         if any(j.status in B.ACTIVE for j in self.q.jobs) and self.q.nodes:
             self.runner.start()          # carry on with what was running when the program closed
+
+    def _server_mode_toggled(self, on: bool, save: bool = True):
+        from .server_panel import set_server_mode
+        self.btn_server_mode.setText("✓  This computer is the processing server: on" if on
+                                     else "This computer is the processing server: off")
+        if save:
+            set_server_mode(on)
+            self.server_panel.setVisible(on)
 
     # ------------------------------------------------------------- plumbing
     def _changed(self, _job=None):
@@ -1022,4 +1048,5 @@ class BatchPage(QtWidgets.QWidget):
                 self.q.save()
 
     def shutdown(self):
+        self.server_panel.shutdown()
         self.runner.stop()
