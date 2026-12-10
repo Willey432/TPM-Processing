@@ -47,6 +47,8 @@ BASE_METHODS = {
     "auto": "Automatic (best fit for each pile)",
     "tin": "Toe TIN (triangulated toe)",
     "plane": "Best-fit plane through toe",
+    "median": "Level at the median of the toe's ground points",
+    "mode": "Level at the mode of the toe's ground points",
     "lowest": "Level at lowest toe point",
     "highest": "Level at highest toe point",
     "fixed": "Fixed base elevation",
@@ -60,6 +62,10 @@ METHOD_DESCRIPTIONS = {
     "tin": "the base is a triangulated surface through elevations sampled every few centimetres along the pile toe "
            "(outliers such as equipment on the toe line are rejected)",
     "plane": "the base is the least-squares plane through elevations sampled along the pile toe",
+    "median": "the base is a level plane at the median of the ground elevations sampled along the pile toe "
+              "(half the toe's ground points are above it, half below)",
+    "mode": "the base is a level plane at the most common ground elevation along the pile toe (the "
+            "elevation most of the toe's ground points sit at, so a few low or high spots don't move it)",
     "lowest": "the base is a level plane at the lowest elevation found along the pile toe",
     "highest": "the base is a level plane at the highest elevation found along the pile toe",
     "fixed": "the base is a level plane at a specified elevation (e.g. bin or pad floor)",
@@ -67,7 +73,8 @@ METHOD_DESCRIPTIONS = {
 }
 
 BASE_METHOD_SHORT = {
-    "auto": "Automatic", "tin": "Toe TIN", "plane": "Toe plane", "lowest": "Lowest toe", "highest": "Highest toe",
+    "auto": "Automatic", "tin": "Toe TIN", "plane": "Toe plane", "median": "Median toe", "mode": "Mode toe",
+    "lowest": "Lowest toe", "highest": "Highest toe",
     "fixed": "Fixed elev.", "surface": "Ref. surface",
 }
 
@@ -196,6 +203,32 @@ def choose_base(txy, tz, unit_m: float = 1.0) -> str:
     return "plane" if rms_m <= PLANE_FIT_M else "tin"
 
 
+LEVEL_SPREAD_M = 0.3       # a level base is flagged when the toe's ground varies more than this (10-90 %)
+MODE_BIN_M = 0.03          # ground points within this of each other count as the same elevation
+
+
+def toe_mode(z, unit_m: float = 1.0, bin_m: float = MODE_BIN_M) -> float:
+    """The most common elevation among toe ground points (CRS vertical units): the fullest
+    ``bin_m``-wide band of elevations, taken as the median of the points in it. Two bin offsets are
+    tried so a peak split across a bin edge is still found."""
+    z = np.asarray(z, float)
+    z = z[np.isfinite(z)]
+    if z.size == 0:
+        raise ValueError("No ground points along the toe")
+    if z.size < 5:
+        return float(np.median(z))
+    w = bin_m / unit_m
+    best = None
+    for off in (0.0, 0.5):
+        k = np.floor((z - z.min()) / w + off).astype(int)
+        counts = np.bincount(k)
+        top = int(np.argmax(counts))
+        inband = z[k == top]
+        if best is None or len(inband) > len(best):
+            best = inband
+    return float(np.median(best))
+
+
 def compute_volume(surface: Surface, polygon, method: str = "tin",
                    fixed_elevation: float | None = None,
                    reference: Surface | None = None,
@@ -264,6 +297,10 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
         A = np.c_[txy[:, 0] - cx, txy[:, 1] - cy, np.ones(len(tz))]
         coef, *_ = np.linalg.lstsq(A, tz, rcond=None)
         base[mask] = coef[0] * (px - cx) + coef[1] * (py - cy) + coef[2]
+    elif method == "median":
+        base[mask] = float(np.median(tz))
+    elif method == "mode":
+        base[mask] = toe_mode(tz, u)
     elif method == "lowest":
         base[mask] = float(tz.min())
     elif method == "highest":
@@ -306,7 +343,7 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.n_cells = int(mask.sum())
 
     n_eff = max(1.0, res.perimeter_m / 2.0)
-    s_toe = res.toe_roughness_m if method in ("tin", "plane", "lowest", "highest") else 0.0
+    s_toe = res.toe_roughness_m if method in ("tin", "plane", "median", "mode", "lowest", "highest") else 0.0
     res.uncertainty_m3 = math.hypot(res.area_m2 * s_toe / math.sqrt(n_eff), res.area_m2 * sys_sigma_m)
 
     # ---- warnings -------------------------------------------------------------
@@ -316,6 +353,11 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
         res.warnings.append(f"{res.toe_rejected} of {res.toe_samples} toe samples rejected as outliers - check the boundary")
     if res.cut_m3 > 0 and res.fill_m3 > 0.10 * res.cut_m3:
         res.warnings.append("Large volume below base: the boundary may cut across the pile or the pile sits in a hollow")
+    if method in ("median", "mode", "lowest", "highest") and len(tz) >= 5:
+        spread = float(np.percentile(tz, 90) - np.percentile(tz, 10)) * u
+        if spread > LEVEL_SPREAD_M:
+            res.warnings.append(f"The ground along the toe varies by {spread:.2f} m: a level base is too high on "
+                                "one side and too low on the other - the best-fit plane or toe surface follows it")
     if res.toe_roughness_m > 0.25:
         res.warnings.append(f"Rough toe ({res.toe_roughness_m:.2f} m RMS): consider a different base method")
 
@@ -354,3 +396,47 @@ def edit_points(coords, max_points: int = 60, max_area_change: float = 0.01) -> 
             break
         tol *= 1.6
     return best if len(best) >= 3 else pts
+
+
+EXTEND_REACH_M = 10.0      # a click this far past a pile's toe (or half its size, if more) still extends it
+
+
+def extend_reach(coords, unit_m: float = 1.0) -> float:
+    """How far outside a pile's toe (CRS units) a click still adds to it."""
+    try:
+        size = math.sqrt(max(Polygon(coords).area, 0.0))
+    except Exception:  # noqa: BLE001
+        size = 0.0
+    return max(EXTEND_REACH_M / unit_m, 0.5 * size)
+
+
+def extend_outline(coords, pt, reach: float | None = None):
+    """A toe outline grown out to the point ``pt`` (a click on the ground the pile hasn't reached yet):
+    the point goes in between the two neighbouring toe points where it adds the least to the outline's
+    length, so the toe bulges out to it. None if ``pt`` is inside the pile already, further than
+    ``reach`` from it, or can't be added without the outline crossing itself."""
+    from shapely.geometry import Point
+    pts = [(float(x), float(y)) for x, y in coords]
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    if len(pts) < 3:
+        return None
+    p = (float(pt[0]), float(pt[1]))
+    poly = Polygon(pts)
+    q = Point(p)
+    if poly.is_valid and poly.covers(q):
+        return None
+    if reach is not None and poly.exterior.distance(q) > reach:
+        return None
+    n = len(pts)
+
+    def cost(k):
+        a, b = pts[k], pts[(k + 1) % n]
+        return math.dist(a, p) + math.dist(p, b) - math.dist(a, b)
+
+    for k in sorted(range(n), key=cost)[:max(8, n // 4)]:
+        out = pts[:k + 1] + [p] + pts[k + 1:]
+        cand = Polygon(out)
+        if cand.is_valid and cand.area > poly.area:
+            return out
+    return None

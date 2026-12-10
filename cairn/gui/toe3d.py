@@ -235,6 +235,7 @@ def _make_view_class():
 
 class SiteView3D(QtWidgets.QWidget):
     pileClicked = QtCore.Signal(int)
+    groundClicked = QtCore.Signal(float, float)     # Edit toe: a click on the ground, not on a pile
     pileEdited = QtCore.Signal(int, list)          # pile id, [(x, y), ...] in CRS units
     polygonFinished = QtCore.Signal(list)          # a pile drawn in 3D
     deleteRequested = QtCore.Signal()
@@ -369,8 +370,23 @@ class SiteView3D(QtWidgets.QWidget):
         sc.activated.connect(self.deleteRequested.emit)
         return True
 
+    def reset_input(self):
+        """Forget any half-done mouse action (a handle being dragged, a box, a draft outline), so
+        nothing from before carries on into the next click."""
+        self._drag = None
+        self._hover = None
+        self._moved = False
+        self._press_pos = None
+        self._skip_release = False
+        self.draft = []
+        self.hover_xy = None
+        self._end_box()
+
     def set_project(self, project):
         """The project or its surfaces changed: rebuild (now if shown, else when shown)."""
+        if project is not self.project:
+            self.reset_input()
+            self.selected = None
         self.project = project
         self._dirty = True
         if project is None or (self.cloud_for and self.cloud_for != project.cloud_path):
@@ -989,7 +1005,8 @@ class SiteView3D(QtWidgets.QWidget):
                  f"Backspace removes the last point · Esc cancels · {turn} to turn the view")
         elif self.editing:
             t = ("<b>Editing the toe</b> of the selected pile: drag a white handle along the ground · "
-                 "double-click the ground to add a point · right-click a handle to remove it")
+                 "click the ground just outside the pile to take its toe out to there · right-click a handle to "
+                 "remove it")
         else:
             t = (f"Click a pile to select it · {turn} to turn the view · {pan}, Ctrl-drag or middle-drag "
                  "to pan · the wheel zooms to the mouse")
@@ -1270,6 +1287,8 @@ class SiteView3D(QtWidgets.QWidget):
                 pid = self.pile_at(*g)
                 if pid is not None:
                     self.pileClicked.emit(pid)
+                elif self.editing:
+                    self.groundClicked.emit(*g)
 
     def _double(self, ev):
         self._skip_release = True
@@ -1283,8 +1302,8 @@ class SiteView3D(QtWidgets.QWidget):
         if not self.editing or self.site is None or len(self.edit_pts) < 3:
             return
         g = self.ground_at(ev.position())
-        if g is None:
-            return
+        if g is None or self.pile_at(*g) is None:
+            return                     # outside the pile: its first click has already taken the toe out there
         p = np.array(g)
         n = len(self.edit_pts)
         best = min(range(n), key=lambda k: seg_dist(p, self.edit_pts[k], self.edit_pts[(k + 1) % n]))

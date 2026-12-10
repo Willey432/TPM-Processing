@@ -167,6 +167,7 @@ class MapCanvas(pg.PlotWidget):
     """A pyqtgraph plot in CRS coordinates with an equal aspect ratio."""
     mouseMovedData = QtCore.Signal(float, float)
     clickedData = QtCore.Signal(float, float, int)   # x, y, button
+    groundClicked = QtCore.Signal(float, float)      # a left click on no pile, with no tool on
     polygonFinished = QtCore.Signal(list)            # [(x, y), ...]
     polylineChanged = QtCore.Signal(list)
     pileClicked = QtCore.Signal(int)
@@ -507,6 +508,8 @@ class MapCanvas(pg.PlotWidget):
             pid = self.pile_at(x, y)
             if pid is not None:
                 self.pileClicked.emit(pid)
+            elif self.mode == self.MODE_NONE:
+                self.groundClicked.emit(x, y)
         self.clickedData.emit(x, y, int(btn.value) if hasattr(btn, "value") else int(btn))
 
     def _update_draw(self, hover=None):

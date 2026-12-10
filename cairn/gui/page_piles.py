@@ -10,7 +10,22 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import APP_NAME, project_filter
 from ..core.mapping import HEIGHT_CMAP
 from ..core.project import Stockpile, ink_on, valid_color
-from ..core.volumes import BASE_METHODS
+from ..core.volumes import BASE_METHODS, METHOD_DESCRIPTIONS
+
+# the base choices, in the order offered (median and mode of the toe's ground points near the top)
+BASE_ORDER = ["auto", "median", "mode", "plane", "tin", "lowest", "highest", "fixed", "surface"]
+BASE_CHOICES = {
+    "auto": "Automatic (plane or toe surface, per pile)",
+    "median": "Median of toe ground points (level)",
+    "mode": "Mode of toe ground points (level)",
+    "plane": "Best-fit plane through the toe",
+    "tin": "Toe surface (follows the toe)",
+    "lowest": "Lowest toe point (level)",
+    "highest": "Highest toe point (level)",
+    "fixed": "Fixed elevation…",
+    "surface": "Reference surface (empty pad / DTM)…",
+}
+assert set(BASE_ORDER) == set(BASE_METHODS)
 from .common import ColorButton, Segmented, WrapBar, T, h1, hint, muted, nitem, run_task, settings, titem
 from .mapview import MapCanvas, MapPanel, rgba_from_cmap
 
@@ -259,8 +274,9 @@ class PilesPage(QtWidgets.QWidget):
         self.act_edit = tb.addAction("⬚ Edit toe")
         self.act_edit.setCheckable(True)
         self.act_edit.setShortcut("E")
-        self.act_edit.setToolTip("On: click a pile and drag its toe points, on the map or in 3D. Click an edge (map) "
-                                 "or double-click the ground (3D) to add a point; right-click a point to remove it. "
+        self.act_edit.setToolTip("On: click a pile and drag its toe points, on the map or in 3D. Click the ground just "
+                                 "outside the pile to take its toe out to there (keep clicking around it to add more); "
+                                 "right-click a point to remove it. "
                                  "It is on whenever no other tool is. (E)")
         self.act_edit.toggled.connect(self._edit_toggled)
         self.act_edit.blockSignals(True)
@@ -331,6 +347,7 @@ class PilesPage(QtWidgets.QWidget):
         c.polygonFinished.connect(self._new_polygon)
         c.pileClicked.connect(self.select)
         c.pileEdited.connect(self._pile_edited)
+        c.groundClicked.connect(self.extend_toe)
         c.mouseMovedData.connect(self._cursor)
         c.detectAt.connect(self.detect_at)
         c.areaSelected.connect(self.detect_area)
@@ -341,6 +358,7 @@ class PilesPage(QtWidgets.QWidget):
         self.view3d.set_edit(self.act_edit.isChecked())
         self.view3d.pileClicked.connect(lambda pid: self.select(pid, zoom3d=False))
         self.view3d.pileEdited.connect(self._pile_edited_3d)
+        self.view3d.groundClicked.connect(self.extend_toe)
         self.view3d.polygonFinished.connect(self._new_polygon)
         self.view3d.deleteRequested.connect(self.delete_selected)
         self.view3d.loadCloudRequested.connect(self.load_point_cloud)
@@ -370,6 +388,7 @@ class PilesPage(QtWidgets.QWidget):
         self.btn_done.setObjectName("primary")          # the theme's blue: easy to spot
         self.btn_done.setToolTip("Tick once every pile is checked: the survey then moves from \u201cNeeds measuring\u201d to \u201cNeeds report\u201d "
                                  "on the Status page")
+        self.btn_done.setFocusPolicy(QtCore.Qt.NoFocus)    # keys (D, E, Delete, Esc) stay with the map / 3D
         self.btn_done.toggled.connect(self._done_toggled)
         top.addWidget(self.btn_done)
         sl.addLayout(top)
@@ -408,8 +427,27 @@ class PilesPage(QtWidgets.QWidget):
         self.f_mat.setEditable(True)
         self.f_mat.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
         self.f_method = QtWidgets.QComboBox()
-        for k, v in BASE_METHODS.items():
-            self.f_method.addItem(v, k)
+        for k in BASE_ORDER:
+            self.f_method.addItem(BASE_CHOICES[k], k)
+            self.f_method.setItemData(self.f_method.count() - 1, METHOD_DESCRIPTIONS[k].capitalize() + ".",
+                                      QtCore.Qt.ToolTipRole)
+        self.f_method.setToolTip("The pile's base: the ground level under it that its volume is measured from, "
+                                 "worked out from the ground points along its toe")
+        # narrow in the form; its list still opens wide enough to read every choice in full
+        self.f_method.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.f_method.setMinimumContentsLength(12)
+        fm_ = self.f_method.fontMetrics()
+        self.f_method.view().setMinimumWidth(max(fm_.horizontalAdvance(BASE_CHOICES[k]) for k in BASE_ORDER) + 48)
+        self.btn_base_all = QtWidgets.QToolButton()
+        self.btn_base_all.setText("All piles")
+        self.btn_base_all.setToolTip("Measure every pile in this survey from the same kind of base")
+        self.btn_base_all.clicked.connect(self._base_for_all)
+        mh = QtWidgets.QHBoxLayout()
+        mh.setContentsMargins(0, 0, 0, 0)
+        mh.addWidget(self.f_method, 1)
+        mh.addWidget(self.btn_base_all)
+        self.method_row = QtWidgets.QWidget()
+        self.method_row.setLayout(mh)
         self.f_elev = QtWidgets.QDoubleSpinBox()
         self.f_elev.setRange(-1e6, 1e6)
         self.f_elev.setDecimals(3)
@@ -430,18 +468,15 @@ class PilesPage(QtWidgets.QWidget):
         fl.addRow("Name", self.f_name)
         fl.addRow("Material", self.f_mat)
         fl.addRow("Colour", self.f_color)
-        fl.addRow("Base", self.f_method)
-        fl.addRow("Base elevation", self.f_elev)
-        fl.addRow("Base surface", self.ref_row)
-        # The base (the ground under the pile, drawn from its toe line) is chosen automatically for each pile;
-        # the choice is no longer offered here. The label says which one was used.
-        for w_ in (self.f_method, self.f_elev, self.ref_row):
-            fl.setRowVisible(w_, False)
+        fl.addRow("Base (toe)", self.method_row)
         self.f_base = muted("")
         self.f_base.setWordWrap(True)
-        self.f_base.setToolTip("The ground under the pile is worked out from its toe line: a best-fit plane where "
-                               "the ground is even, otherwise a surface that follows the uneven ground.")
-        fl.insertRow(3, "Base", self.f_base)
+        fl.addRow("", self.f_base)
+        fl.addRow("Base elevation", self.f_elev)
+        fl.addRow("Base surface", self.ref_row)
+        self._form_layout = fl
+        for w_ in (self.f_elev, self.ref_row):
+            fl.setRowVisible(w_, False)
         fl.addRow("Notes", self.f_notes)
         bh = QtWidgets.QHBoxLayout()
         self.btn_del = QtWidgets.QPushButton("Delete pile")
@@ -591,6 +626,8 @@ class PilesPage(QtWidgets.QWidget):
         p = self.state.project
         p.report.piles_checked = "yes" if on else "no"
         self._sync_done()
+        if not on:
+            self._reset_tools()              # reopened: clicking a pile edits it, Draw and Detect work again
         from ..core import activity
         activity.log(p, activity.PILES_DONE if on else activity.EDITED, "" if on else "Stockpiles reopened")
         self.state.mark_dirty()
@@ -600,11 +637,49 @@ class PilesPage(QtWidgets.QWidget):
                 win.save_project()
 
     def _project_loaded(self):
+        """Another survey was opened: nothing of the last one may stay on screen."""
+        self._changes_timer.stop()
         self._prev_cache = (None, None, None)
         self._banner_dismissed = None
         self.selected = None
+        self._cs = None
+        self._aside = []
+        self.ch_outlines.blockSignals(True)
         self.ch_outlines.setChecked(False)
+        self.ch_outlines.blockSignals(False)
+        self.map.canvas.clear_overlays()
+        self._reset_tools()
+        self.ch_head.setText("")
+        self.ch_summary.setText("")
+        self.ch_table.setRowCount(0)
+        self.tabs.setTabText(1, "Changes")
         self.reload()
+
+    def _reset_tools(self):
+        """Every tool off and back to editing (click a pile to edit its toe): nothing half-done - a
+        draft outline, a measurement, a Detect box, a handle being dragged - carries over."""
+        for a in (self.act_draw, self.act_measure, self.act_detect):
+            if a.isChecked():
+                a.blockSignals(True)
+                a.setChecked(False)
+                a.blockSignals(False)
+        c = self.map.canvas
+        c.set_mode(MapCanvas.MODE_NONE)
+        self.view3d.reset_input()
+        self.view3d.set_draw(False)
+        self.view3d.set_detect(False)
+        key = self._view_key()
+        for a in (self.act_draw, self.act_detect, self.act_edit):
+            a.setEnabled(True)
+        self.act_measure.setEnabled(key != "3d")
+        self.act_heights.setEnabled(key != "3d")
+        self.detect_hint.setVisible(False)
+        for w in (self.map, self.view3d, self.table):
+            w.setEnabled(True)
+        if self.act_edit.isChecked():
+            self._edit_toggled(True)
+        else:
+            self.act_edit.setChecked(True)
 
     def reload(self):
         self.map.load_backdrops(force=True)
@@ -612,6 +687,9 @@ class PilesPage(QtWidgets.QWidget):
         self.refresh_all()
         self._update_banner()
         self._changes_timer.start()
+        todo = [q for q in self.p.stockpiles if (q.stale or q.result is None) and len(q.polygon) >= 3]
+        if todo and self.p.dsm() is not None:
+            self.compute(todo, modal=False)      # this survey's own volumes, never ones carried over
         if self.p.processing.get("find_piles") and self.p.dsm() is not None and not self.p.stockpiles:
             prev = self.p.previous_survey
             self.p.processing.pop("find_piles", None)
@@ -780,8 +858,8 @@ class PilesPage(QtWidgets.QWidget):
         pile = self.p.pile(self.selected) if self.selected is not None else None
         self._loading_form = True
         on = pile is not None
-        for w in (self.f_name, self.f_mat, self.f_color, self.f_method, self.f_elev, self.f_ref, self.f_notes,
-                  self.btn_del):
+        for w in (self.f_name, self.f_mat, self.f_color, self.f_method, self.btn_base_all, self.f_elev, self.f_ref,
+                  self.f_notes, self.btn_del):
             w.setEnabled(on)
         if not on:
             # nothing selected (or another survey was opened): show an empty form, not the last pile's values
@@ -810,15 +888,8 @@ class PilesPage(QtWidgets.QWidget):
             self.f_elev.setValue(u.length_from_m(pile.result.base_min * um))
         self.f_ref.setText(pile.reference_path)
         self.f_notes.setText(pile.notes)
-        self.f_elev.setEnabled(pile.base_method == "fixed")
-        self.ref_row.setEnabled(pile.base_method == "surface")
-        from ..core.volumes import BASE_METHOD_SHORT as _bs
-        r_ = pile.result
-        if pile.base_method == "auto":
-            self.f_base.setText(f"Automatic: {_bs.get(r_.method, r_.method).lower()}" if r_ and r_.auto
-                                else "Automatic")
-        else:
-            self.f_base.setText(_bs.get(pile.base_method, pile.base_method) + " (set earlier)")
+        self._base_rows(pile.base_method)
+        self._base_text(pile)
         self._loading_form = False
         self._show_result(pile)
 
@@ -876,8 +947,7 @@ class PilesPage(QtWidgets.QWidget):
             pile.base_elevation = u.length_to_m(self.f_elev.value()) / um
         pile.reference_path = self.f_ref.text().strip()
         pile.notes = self.f_notes.text()
-        self.f_elev.setEnabled(pile.base_method == "fixed")
-        self.ref_row.setEnabled(pile.base_method == "surface")
+        self._base_rows(pile.base_method)
         self.state.mark_dirty()
         after = (pile.material, pile.base_method, pile.base_elevation, pile.reference_path)
         if before[1:] != after[1:]:
@@ -891,6 +961,57 @@ class PilesPage(QtWidgets.QWidget):
             self.view3d.refresh_piles()
             if before[0] != after[0]:
                 self._changes_timer.start()
+
+    def _base_rows(self, method):
+        """Base elevation only for a fixed base, base surface only for a reference surface."""
+        for w_, on in ((self.f_elev, method == "fixed"), (self.ref_row, method == "surface")):
+            w_.setEnabled(on)
+            self._form_layout.setRowVisible(w_, on)
+
+    def _base_text(self, pile):
+        """Under the base choice: what it came to for this pile."""
+        from ..core.volumes import BASE_METHOD_SHORT as _bs
+        r_ = pile.result
+        u = self._u()
+        dsm = self.p.dsm()
+        um = dsm.unit_m if dsm else 1.0
+        txt = ""
+        if r_ is not None:
+            if getattr(r_, "auto", False):
+                txt = f"Automatic chose: {_bs.get(r_.method, r_.method).lower()}"
+            if abs(r_.base_max - r_.base_min) < 1e-9:
+                lvl = f"level at {u.length_from_m(r_.base_min * um):,.2f} {u.length}"
+                txt = f"{txt} · {lvl}" if txt else lvl[0].upper() + lvl[1:]
+            if r_.toe_samples and pile.base_method in ("median", "mode", "lowest", "highest", "plane", "tin",
+                                                       "auto"):
+                txt += f" · from {r_.toe_samples - r_.toe_rejected:,} ground points along the toe"
+        elif pile.stale or r_ is None:
+            txt = "Working it out…" if self.p.dsm() is not None else ""
+        self.f_base.setText(txt)
+
+    def _base_for_all(self):
+        method = self.f_method.currentData()
+        if not method or not self.p.stockpiles:
+            return
+        if method == "fixed" and len(self.p.stockpiles) > 1:
+            QtWidgets.QMessageBox.information(self, "Base", "A fixed base elevation is set pile by pile (each bin "
+                                              "or pad has its own floor). Pick it for each pile instead.")
+            return
+        changed = []
+        for q in self.p.stockpiles:
+            if q.base_method != method:
+                q.base_method = method
+                if method == "surface" and self.selected is not None and q.id != self.selected:
+                    q.reference_path = self.p.pile(self.selected).reference_path
+                q.stale = True
+                changed.append(q)
+        if not changed:
+            self._tell(f"Every pile already uses {BASE_CHOICES[method].lower()}.")
+            return
+        self.state.mark_dirty()
+        self._tell(f"{len(changed)} pile{'s' * (len(changed) != 1)} now measured from: "
+                   f"{BASE_CHOICES[method].lower()}.")
+        self.compute(changed)
 
     def _show_color(self, pile):
         own = valid_color(pile.color)
@@ -985,7 +1106,7 @@ class PilesPage(QtWidgets.QWidget):
         last = self.p.stockpiles[-1] if self.p.stockpiles else None
         pile = Stockpile(id=pid, name=str(pid), polygon=[tuple(map(float, q)) for q in pts],
                          material=last.material if last else "Unassigned",
-                         base_method="auto")
+                         base_method=self._base_for_new())
         self.p.stockpiles.append(pile)
         self.state.mark_dirty()
         old = self.selected
@@ -1006,6 +1127,27 @@ class PilesPage(QtWidgets.QWidget):
         self._draw_pile(pile)
         self.view3d.update_pile(pile)
         self.compute([pile])
+
+    def extend_toe(self, x, y):
+        """Edit toe: a click on the ground just outside the selected pile grows its toe out to there (for a
+        pile whose outline stops short of where it meets the ground). Click again to keep adding."""
+        if not self.act_edit.isChecked() or self.selected is None:
+            return
+        pile = self.p.pile(self.selected)
+        if pile is None or len(pile.polygon) < 3:
+            return
+        from ..core.volumes import extend_outline, extend_reach
+        dsm = self.p.dsm()
+        um = dsm.unit_m if dsm else 1.0
+        pts = extend_outline(pile.polygon, (x, y), extend_reach(pile.polygon, um))
+        if pts is None:
+            self.state.status.emit("To add to a pile's toe, click the ground just outside it (Edit toe).")
+            return
+        self._pile_edited(pile.id, pts)
+        self.map.canvas.begin_edit(pile.id)
+        self.view3d.refresh_piles(pile.id)
+        self.state.status.emit(f"Toe of {pile.name} taken out to where you clicked · keep clicking around it "
+                               "to add more")
 
     def _pile_edited_3d(self, pid, pts):
         """A toe edited in 3D: same as a 2D edit, then refresh the 2D handles."""
@@ -1128,7 +1270,7 @@ class PilesPage(QtWidgets.QWidget):
             return out
 
         def done(maps):
-            if not self.act_heights.isChecked():
+            if self.p is not proj or not self.act_heights.isChecked():
                 return
             hmax = max((float(np.nanmax(dh)) for dh, _ in maps if np.isfinite(dh).any()), default=1.0)
             for dh, b in maps:
@@ -1167,6 +1309,8 @@ class PilesPage(QtWidgets.QWidget):
                 dsm.close()
 
         def done(res):
+            if self.p is not proj:
+                return
             found, previews = res
             if not found:
                 QtWidgets.QMessageBox.information(
@@ -1358,8 +1502,10 @@ class PilesPage(QtWidgets.QWidget):
         self._detect_job = w
 
     def _base_for_new(self) -> str:
-        last = self.p.stockpiles[-1] if self.p.stockpiles else None
-        return "auto"
+        """New piles are measured the way the survey's other piles are (a fixed elevation or a reference
+        surface belongs to one pile, so those aren't carried over)."""
+        kinds = {q.base_method for q in self.p.stockpiles} - {"fixed", "surface"}
+        return kinds.pop() if len(kinds) == 1 else "auto"
 
     @staticmethod
     def _check_found(dsm, ortho, method, cands, progress, lo, hi=100):
@@ -1892,6 +2038,7 @@ class PilesPage(QtWidgets.QWidget):
             self.ch_head.setText(f"Previous survey not found: {prev_path}")
             self.ch_summary.setText("")
             self.ch_table.setRowCount(0)
+            self.tabs.setTabText(1, "Changes")
             return
         self.ch_head.setText(f"Compared with <b>{prev.survey_date()}</b> · {os.path.basename(prev_path)}")
         self.ch_head.setToolTip(prev_path)
@@ -1906,6 +2053,7 @@ class PilesPage(QtWidgets.QWidget):
         if cs is None or not cs.rows:
             self.ch_summary.setText("No piles to compare yet.")
             self.ch_table.setRowCount(0)
+            self.tabs.setTabText(1, "Changes")
             return
         self.ch_summary.setText(cs.summary(u))
         fill_change_table(self.ch_table, cs, u, compact=True)
@@ -1951,7 +2099,7 @@ class PilesPage(QtWidgets.QWidget):
             pile.stale = True
         self.compute(list(self.p.stockpiles))
 
-    def compute(self, piles):
+    def compute(self, piles, modal=None):
         if not piles:
             return
         if self.p.dsm() is None:
@@ -1962,7 +2110,7 @@ class PilesPage(QtWidgets.QWidget):
             if sp is not None:
                 self._show_result(sp)
         proj = self.p
-        modal = len(piles) > 3
+        modal = len(piles) > 3 if modal is None else modal
 
         def done(results):
             if self.p is not proj:

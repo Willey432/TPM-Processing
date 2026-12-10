@@ -557,17 +557,37 @@ class AppState(QtCore.QObject):
         self.note_disk()
         self.projectLoaded.emit()
 
+    @staticmethod
+    def _digest(path):
+        import hashlib
+        try:
+            with open(path, "rb") as f:
+                return hashlib.sha1(f.read()).hexdigest()
+        except OSError:
+            return None
+
     def note_disk(self):
-        """Remember the project file's time on disk (to notice another program changing it)."""
+        """Remember the project file's time on disk and what was in it (to notice another program
+        changing it)."""
         path = self.project.path if self.project is not None else ""
-        self.disk_mtime = os.path.getmtime(path) if path and os.path.exists(path) else None
+        ok = bool(path) and os.path.exists(path)
+        self.disk_mtime = os.path.getmtime(path) if ok else None
+        self.disk_digest = self._digest(path) if ok else None
 
     def changed_on_disk(self) -> bool:
-        """The project file was written by something else (e.g. the batch queue) since it was opened."""
+        """The project file was written by something else (e.g. the batch queue) since it was opened.
+        A newer time alone isn't enough: a network share can report a later time for the file this
+        program just saved, so what is in it is compared too."""
         path = self.project.path if self.project is not None else ""
         if not path or not os.path.exists(path) or getattr(self, "disk_mtime", None) is None:
             return False
-        return os.path.getmtime(path) > self.disk_mtime + 0.5
+        mt = os.path.getmtime(path)
+        if mt <= self.disk_mtime + 0.5:
+            return False
+        if getattr(self, "disk_digest", None) and self._digest(path) == self.disk_digest:
+            self.disk_mtime = mt              # the same file (only its time moved)
+            return False
+        return True
 
     def mark_dirty(self):
         self.dirty = True
