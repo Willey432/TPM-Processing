@@ -17,6 +17,7 @@ import mimetypes
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 import traceback
@@ -117,6 +118,51 @@ class App:
             if not s or s[1] < time.time():
                 return ""
             return s[0]
+
+    # ---- the hub: the library and the live feed for the other computers (core/hub)
+    @staticmethod
+    def hub_token() -> str:
+        """The processing server's token: a computer that can send it surveys can use its library."""
+        from ..core import serverhost as SH
+        return SH.local_token()
+
+    def hub_listing(self) -> dict:
+        from ..core import hub as H
+        with self.lock:
+            hit = getattr(self, "_listing", None)
+            if hit and time.time() - hit[0] < 3:
+                return hit[1]
+        lst = H.listing(self.root)
+        with self.lock:
+            self._listing = (time.time(), lst)
+        return lst
+
+    def hub_changed(self, files: bool = True):
+        """Something came in from another computer: a file (the library is read again) or a run's note."""
+        with self.lock:
+            if files:
+                self._listing = None
+                self._scanned = 0.0
+            self._live_t = 0
+
+    def server_tasks(self) -> list:
+        """Live notes for what this computer's NodeODM is running or holding (every computer's tasks)."""
+        from ..core import hub as H
+        from ..core import serverhost as SH
+        with self.lock:
+            hit = getattr(self, "_tasks", None)
+            if hit and time.time() - hit[0] < 3:
+                return hit[1]
+        try:
+            from ..engine.odm import NodeOdmClient
+            tok = self.hub_token()
+            jobs = SH.list_jobs(NodeOdmClient(SH.LOCAL_URL, tok, retries=0)) if tok else []
+            out = H.task_notes(jobs, socket.gethostname())
+        except Exception:  # noqa: BLE001  (NodeODM not running)
+            out = []
+        with self.lock:
+            self._tasks = (time.time(), out)
+        return out
 
     # ---- every device's runs (core/livestatus), read at most every 10 s
     def live(self) -> dict:
@@ -740,6 +786,131 @@ def _file(h: Handler):
     h._send(200, data, ctype, {"Content-Disposition": f'inline; filename="{name}"', "Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------------- hub (core/hub)
+def _hub_auth(h: Handler):
+    from ..core import hub as H
+    given = h.headers.get("X-TPM-Token") or h._query().get("token", "")
+    if not H.check_token(given, h.app.hub_token()):
+        raise HttpError(403, "The token is not this server's.")
+
+
+def _hub_rel(h: Handler, rel: str) -> str:
+    from ..core import hub as H
+    try:
+        return H.safe_join(h.app.root, rel)
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from None
+
+
+@route("GET", "/api/hub/hello")
+def _hub_hello(h: Handler):
+    _hub_auth(h)
+    h._json({"app": APP_NAME, "version": __version__, "server": socket.gethostname(),
+             "library": os.path.basename(h.app.root.rstrip("\\/"))})
+
+
+@route("GET", "/api/hub/live")
+def _hub_live(h: Handler):
+    """Every computer's runs (their notes, kept in this projects folder) and every task on this server."""
+    _hub_auth(h)
+    from ..core import livestatus as LS
+    notes = []
+    for n in LS.read_all([h.app.root]).values():
+        n = dict(n)
+        n.pop("path", None)
+        notes.append(n)
+    h._json({"notes": notes, "tasks": h.app.server_tasks(), "server": socket.gethostname()})
+
+
+@route("POST", "/api/hub/note")
+def _hub_note(h: Handler):
+    """A computer says how one of its runs is going (or that it is over: note null)."""
+    _hub_auth(h)
+    from datetime import datetime
+    from ..core import livestatus as LS
+    b = h._body()
+    rel = str(b.get("rel") or "").replace("\\", "/").strip("/")
+    if not rel or len(rel) > 600 or ".." in rel.split("/"):
+        raise HttpError(400, "Bad survey.")
+    note = b.get("note")
+    if note is not None:
+        if not isinstance(note, dict):
+            raise HttpError(400, "Bad note.")
+        note = {k: v for k, v in note.items() if k != "path"}
+        note["rel"] = rel
+        note.setdefault("updated", datetime.now().isoformat(timespec="seconds"))
+        if not os.path.exists(os.path.join(h.app.root, *rel.split("/"))):
+            note["elsewhere"] = True
+    LS._write(h.app.root, note, rel)
+    h.app.hub_changed(files=False)
+    h._json({"ok": True})
+
+
+@route("GET", "/api/hub/library")
+def _hub_library(h: Handler):
+    _hub_auth(h)
+    h._json(h.app.hub_listing())
+
+
+@route("GET", "/api/hub/get")
+def _hub_get(h: Handler):
+    _hub_auth(h)
+    f = _hub_rel(h, h._query().get("rel", ""))
+    if not os.path.isfile(f):
+        raise HttpError(404, "That file is not on the server.")
+    st = os.stat(f)
+    h.send_response(200)
+    h.send_header("Content-Type", "application/octet-stream")
+    h.send_header("Content-Length", str(st.st_size))
+    h.send_header("X-TPM-Mtime", repr(st.st_mtime))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    with open(f, "rb") as fh:
+        while True:
+            b = fh.read(1024 * 1024)
+            if not b:
+                break
+            h.wfile.write(b)
+
+
+@route("POST", "/api/hub/put")
+def _hub_put(h: Handler):
+    """A file of a survey from another computer (a new survey, or one changed there)."""
+    _hub_auth(h)
+    from ..core import hub as H
+    q = h._query()
+    rel = q.get("rel", "")
+    _hub_rel(h, rel)
+    try:
+        n = int(h.headers.get("Content-Length") or -1)
+        mt = float(q.get("mtime") or 0) or None
+    except ValueError:
+        raise HttpError(400, "Bad request.") from None
+    if n < 0:
+        raise HttpError(411, "No length.")
+    try:
+        st = H.save_upload(h.app.root, rel, h.rfile, n, mt)
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from None
+    h.app.hub_changed()
+    h._json({"ok": True, "file": st})
+
+
+@route("POST", "/api/hub/delete")
+def _hub_delete(h: Handler):
+    """A survey (or one of its files) deleted on another computer: into this library's .tpm-trash."""
+    _hub_auth(h)
+    from ..core import hub as H
+    rel = str(h._body().get("rel") or "")
+    _hub_rel(h, rel)
+    try:
+        H.to_trash(h.app.root, rel)
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from None
+    h.app.hub_changed()
+    h._json({"ok": True})
+
+
 # ---------------------------------------------------------------------- run
 def local_addresses() -> list[str]:
     out = []
@@ -753,20 +924,74 @@ def local_addresses() -> list[str]:
     return out
 
 
+class _Server(ThreadingHTTPServer):
+    # on Windows, SO_REUSEADDR would let a second copy share the port silently: take it alone instead
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def make_server(root: str, port: int = 8765, host: str = "0.0.0.0") -> ThreadingHTTPServer:
     app = App(root)
     handler = type("BoundHandler", (Handler,), {"app": app})
-    srv = ThreadingHTTPServer((host, port), handler)
+    srv = _Server((host, port), handler)
     srv.daemon_threads = True
     srv.app = app
     return srv
 
 
-def serve(root: str, port: int = 8765, host: str = "0.0.0.0"):
+def running(port: int = 8765) -> bool:
+    """Is a TPM Processing web server (and hub) already answering on this computer?"""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/hello", timeout=2) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_background(root: str, port: int = 8765, host: str = "0.0.0.0"):
+    """Serve in a background thread (the desktop program on the processing server). None when the port
+    is already taken (the server's own background copy is running) or the folder is missing."""
+    if not root or not os.path.isdir(root) or running(port):
+        return None
+    try:
+        srv = make_server(root, port, host)
+    except OSError:
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True, name="tpm-hub").start()
+    threading.Thread(target=srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
+    return srv
+
+
+def serve(root: str, port: int = 8765, host: str = "0.0.0.0", quiet: bool = False):
     if not os.path.isdir(root):
+        if quiet:
+            return
         raise SystemExit(f"The projects folder was not found: {root}")
-    srv = make_server(root, port, host)
-    print(f"{APP_NAME} {__version__} for phones and tablets")
+    try:
+        srv = make_server(root, port, host)
+    except OSError:
+        if quiet:
+            return                          # already running (started at sign-in, or by the program)
+        if running(port):
+            print(f"{APP_NAME} is already serving the projects to your other computers, phones and tablets:")
+            print(f"   http://{socket.gethostname()}:{port}")
+            for ip in local_addresses():
+                print(f"   http://{ip}:{port}")
+            return
+        raise
+    if quiet:
+        threading.Thread(target=srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
+        try:
+            srv.serve_forever()
+        finally:
+            srv.server_close()
+        return
+    print(f"{APP_NAME} {__version__} for your other computers, phones and tablets")
     print(f"Projects folder: {os.path.abspath(root)}")
     print("Open one of these on the phone or tablet (same network, or Tailscale):")
     print(f"   http://{socket.gethostname()}:{port}")

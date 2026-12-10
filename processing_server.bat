@@ -18,8 +18,9 @@ REM                                    sleep; also done each time the server sta
 REM    processing_server.bat firewall  only let your other computers connect (needs administrator)
 REM    processing_server.bat projects  share a "TPM Projects" folder on this PC as the projects folder
 REM                                    for every computer (the cloud for your surveys; needs administrator)
-REM    processing_server.bat web       TPM Processing on your iPhone or iPad: serves the projects folder
-REM                                    to phones and tablets (open the address it shows in Safari)
+REM    processing_server.bat web       show the address for your iPhone or iPad (open it in Safari); the
+REM                                    projects library for phones and the other computers runs by itself
+REM                                    whenever the server starts and when you sign in
 REM
 REM  Run it once with right-click > "Run as administrator": that also opens
 REM  Windows Firewall for your own computers (this network and Tailscale).
@@ -78,6 +79,7 @@ goto :start
 :started
 net session >nul 2>nul
 if not errorlevel 1 call :fwrule
+call :hubstart
 echo Waiting for it to answer ...
 set /a TRIES=0
 :wait
@@ -117,6 +119,9 @@ if defined TSIP echo               http://%TSIP%:%PORT%      (from anywhere, wit
 if not defined TSIP echo     From anywhere: install Tailscale on both computers - https://tailscale.com/download
 echo     Token:    %TOKEN%
 echo               (copied - paste it into the Token box with Ctrl+V; press Show there to check it)
+echo.
+echo   Every computer also gets this PC's projects library and the live feed of every
+echo   run from it by itself (port 8765, with the same token) - nothing to set up there.
 echo.
 echo   Keep this PC on and awake (Settings ^> System ^> Power: never sleep when
 echo   plugged in) and Docker Desktop set to start when you sign in.
@@ -175,6 +180,23 @@ if errorlevel 2 (
   exit /b 0
 )
 "%PY%" -m cairn --full-power --restart-docker
+exit /b 0
+
+:hubstart
+REM The library and live feed for the other computers (and phones): TPM Processing serves this PC's
+REM projects folder on port 8765, now and every time you sign in (a shortcut in the Startup folder).
+set "PYW=%~dp0.venv\Scripts\pythonw.exe"
+if not exist "%PYW%" (
+  echo Run setup_windows.bat first so the other computers can share this PC's library.
+  exit /b 0
+)
+powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\TPM Processing library.lnk'); $s.TargetPath='%PYW%'; $s.Arguments='-m cairn --web --background'; $s.WorkingDirectory='%~dp0'; $s.WindowStyle=7; $s.Description='TPM Processing: the projects library and live feed for your other computers'; $s.Save()" >nul 2>nul
+REM (an earlier copy, e.g. from before an update, is stopped first so the new version answers)
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*cairn --web --background*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>nul
+pushd "%~dp0"
+start "" "%PYW%" -m cairn --web --background
+popd
+echo Library: your other computers and phones can use this PC's projects on port 8765.
 exit /b 0
 
 :fullonly

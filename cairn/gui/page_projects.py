@@ -89,6 +89,11 @@ def as_list(v) -> list:
 RESCAN_MS = 60_000          # how often the (shared) library is read again
 
 
+def _hub_exists(path: str) -> bool:
+    from ..core.hub import exists
+    return exists(path)
+
+
 def library_roots() -> list[str]:
     roots = as_list(settings().value("library_roots", None))
     return roots or [L.default_root()]
@@ -1778,7 +1783,8 @@ class ProjectsPage(QtWidgets.QWidget):
         if info.error:
             self.dl.addWidget(muted(f"<span style='color:{T['warn_text']}'>{info.error}</span>"))
         btns = [("Open survey", lambda: self.open_survey(info.path), True)]
-        if info.cloud_path and os.path.exists(info.cloud_path) or info.dsm_path and os.path.exists(info.dsm_path):
+        from ..core.hub import exists as _have
+        if info.cloud_path and _have(info.cloud_path) or info.dsm_path and _have(info.dsm_path):
             btns.append(("Open in 3D", lambda: self.open_survey(info.path, "piles", view3d=True), False))
         btns.append(("Open folder", lambda: open_path(info.folder), False))
         btns.append(("Delete survey…", lambda: self.delete_item(("survey", info.path)), False))
@@ -1897,7 +1903,7 @@ class ProjectsPage(QtWidgets.QWidget):
             b.clicked.connect(lambda: self.window().show_page("batch") if hasattr(self.window(), "show_page")
                               else None)
             row.addWidget(b)
-        elif servers and info.n_images and not (info.dsm_path and os.path.exists(info.dsm_path)):
+        elif servers and info.n_images and not (info.dsm_path and _hub_exists(info.dsm_path)):
             lab = muted(f"{info.n_images:,} photos, not processed yet.")
             row.addWidget(lab, 1)
             b = QtWidgets.QPushButton(f"Process on {servers[0][0]}…" if len(servers) == 1

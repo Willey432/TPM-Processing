@@ -67,7 +67,7 @@ class LibrarySync(QtCore.QObject):
         QtCore.QTimer.singleShot(2500, self.auto_connect)
 
     def auto_connect(self, addresses=None):
-        """Not the server and no shared library yet: join \\<server>\TPM Projects if it can be reached."""
+        r"""Not the server and no shared library yet: join \\<server>\TPM Projects if it can be reached."""
         if self._looking or shared_library():
             return
         try:
@@ -225,22 +225,35 @@ class SharedLibraryDialog(QtWidgets.QDialog):
         lay = QtWidgets.QVBoxLayout(self)
         shared = shared_library()
         cur = self.roots[0] if self.roots else ""
-        where = ("the <b>shared library</b>, so every computer has them" if shared and _same(cur, shared)
-                 else "a folder on <b>this computer only</b>")
-        head = muted(f"New surveys are saved in <b>{cur}</b>, {where}.")
+        from ..core import hub as H
+        from .hub_link import hub_link
+        link = hub_link()
+        if shared and _same(cur, shared) and H.is_mirror(shared):
+            head = muted(f"This computer uses the <b>library on {link.name or 'the processing server'}</b>: every "
+                         "survey on it shows in Projects, and what is saved here goes up to it by itself. Surfaces "
+                         "and point clouds come down when a survey is opened.")
+        else:
+            where = ("the <b>shared library</b>, so every computer has them" if shared and _same(cur, shared)
+                     else "a folder on <b>this computer only</b>")
+            head = muted(f"New surveys are saved in <b>{cur}</b>, {where}.")
         fit_wrapped(head)
         lay.addWidget(head)
+        if link.last and not server_mode:
+            st = muted(link.last)
+            fit_wrapped(st)
+            lay.addWidget(st)
 
         if server_mode:
-            g = QtWidgets.QGroupBox("This computer is the processing server: share its library")
+            g = QtWidgets.QGroupBox("This computer is the processing server: its library is every computer's")
             gl = QtWidgets.QVBoxLayout(g)
-            t = muted("Share this computer's projects folder so every other computer works from it: point clouds, "
-                      "surfaces, piles and reports all stay here, and the other computers get them when they "
-                      "open a survey. Windows asks for permission first.")
+            t = muted("Every other computer with this server in its processing queue uses this library by itself "
+                      "(through TPM Processing on port 8765): nothing to set up. Sharing the folder in Windows as "
+                      "well is optional (to open it in File Explorer on the other computers). Windows asks for "
+                      "permission first.")
             fit_wrapped(t)
             gl.addWidget(t)
             row = QtWidgets.QHBoxLayout()
-            b = QtWidgets.QPushButton("Share this folder with the other computers")
+            b = QtWidgets.QPushButton("Share the folder in Windows too")
             b.setObjectName("primary")
             b.clicked.connect(lambda: self._share(cur))
             row.addWidget(b)
@@ -259,8 +272,9 @@ class SharedLibraryDialog(QtWidgets.QDialog):
 
         g = QtWidgets.QGroupBox("Use the server's library")
         gl = QtWidgets.QVBoxLayout(g)
-        t = muted("On every other computer: connect to the library on the processing server. Surveys this computer "
-                  "already has are copied there by themselves, so every computer has them.")
+        t = muted("This computer joins the processing server's library by itself, through the server in its "
+                  "processing queue. Only if that can't work: connect to the server's shared Windows folder here. "
+                  "Surveys this computer already has are copied there by themselves, so every computer has them.")
         fit_wrapped(t)
         gl.addWidget(t)
         row = QtWidgets.QHBoxLayout()

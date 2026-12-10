@@ -123,26 +123,27 @@ The program used to be called Cairn. After updating:
 
 ## Every device sees every run
 
-Each run, wherever it is (a survey processed on the desktop itself, or sent from the laptop to the
-processing server), writes a small live note into the projects folder (`.tpm-live`). Every computer
-and the phone version read it, so the **Status** board and the **Processing queue** show all of them with
-their progress, who started them and when they should be done. Runs that belong to another device are shown
-with a dashed outline: move or cancel them on the device that sent them. A run that hasn't updated for five
-minutes says *not heard from*, e.g. when the laptop that was uploading went offline.
+The **Status** board and the **Processing queue** on every computer show every survey being processed,
+wherever it was started and wherever it runs, with its progress, who started it and when it should be done.
 
-This needs every device to use the same projects library (see *One library for every computer*). The
-**Processing queue** also reads each processing server directly, every few seconds while the page is open,
-so each device's column shows what that server is running – with live progress and who sent it – even for
-surveys sent by a computer that isn't connected to the library.
+* Each computer sends how its runs are going to the processing server (every few seconds), and reads every
+  other computer's back from it. Nothing to set up: it uses the processing server already in the
+  **Processing queue** (its address and token).
+* Everything the server's NodeODM is running or holding shows too, even a survey sent from a computer with
+  an older version: its site and date, and which computer sent it. Clicking it says where it is processed.
+* Runs that belong to another device are shown with a dashed outline: move or cancel them on the device
+  that sent them. A run that hasn't updated for five minutes says *not heard from*, e.g. when the laptop
+  that was uploading went offline.
 
 ## On your iPhone or iPad
 
 Measure piles and make reports from a phone or tablet. Point clouds are still made on your computers;
 the phone works on the processing server's projects folder through the server.
 
-1. On the processing server (where the projects folder is), run `processing_server.bat web` and leave the
-   window open. It shows the address to open, e.g. `http://DESKTOP:8765`. (Run
-   `processing_server.bat firewall` once, as administrator, so your own devices can reach it.)
+1. On the processing server (where the projects folder is), run `processing_server.bat` (once as
+   administrator, so your own devices get through its firewall). It serves the phone version on port 8765,
+   now and whenever Windows starts; `processing_server.bat web` shows the address to open, e.g.
+   `http://DESKTOP:8765`.
 2. On the iPhone or iPad, open that address in Safari. Away from the office, turn on Tailscale first.
    *Share ▸ Add to Home Screen* makes it an app icon.
 3. Sign in with the same name and password as on the computers.
@@ -363,31 +364,37 @@ saved with the project and used on the Cut / fill map too.
 
 ## One library for every computer (the server as your cloud)
 
-The processing server keeps the **projects library**: every survey, point cloud, surface, pile and report.
-Every computer works from it, so whatever one computer has, they all have.
+The processing server keeps the **projects library**: every survey, surface, pile and report. Every
+computer has every survey in its **Projects** page, whichever computer made it.
 
-1. **On the server:** **Projects ▸ 📁 Projects folder… ▸ Share this folder with the other computers**
-   (Windows asks for permission). It shares the server's projects folder as **TPM Projects** and shows its
-   addresses, e.g. `\\DESKTOP\TPM Projects` at the office and `\\100.x.x.x\TPM Projects` from anywhere
-   with Tailscale.
-2. **On every other computer:** **Projects ▸ 📁 Projects folder… ▸ Use the server's library**. The
-   address is filled in from your processing server; press **Connect**. The first time, it asks for the
-   server computer's Windows user and password (saved on this computer, asked only once).
+1. **On the server:** run `processing_server.bat` once more after updating, the first time **as
+   administrator** (right-click ▸ *Run as administrator*) so its firewall lets your computers in. It shares
+   the library on port 8765 (the same as the phone version), now and every time Windows starts. The server's
+   own TPM Processing shares it too while it is open.
+2. **On every other computer: nothing.** Each one finds the library on the processing server in its
+   **Processing queue**, with the same address and token it sends surveys with, at the office or anywhere
+   with Tailscale. No Windows sharing or sign-in.
 
 Then:
 
-* **Surveys this computer already had are copied up to the library by themselves** (in the background,
-  every few minutes). This computer's own copies stay where they were as a backup, and are no longer listed.
-* New surveys are saved straight into the library. Away from the server, they are kept on this computer
-  and copied up as soon as the server can be reached again.
-* **Opening a survey brings its point cloud and surfaces to this computer** (with a progress bar), once;
-  after that it opens at once, and is fetched again only when it changed on the server. A survey opened
-  before keeps working when the server can't be reached. *Projects folder…* shows how much is kept and
-  can clear it.
-* The **Projects**, **Status** and **Processing queue** pages show every computer's surveys and runs.
+* Each computer keeps a copy of the library, brought in step every 45 seconds and right after a save.
+  Projects, piles, reports and other small files come down by themselves. **Surfaces, photo maps and point
+  clouds come down the first time a survey is opened** (with a progress bar), and again only when they
+  changed. A survey opened before keeps working when the server can't be reached.
+* **Surveys this computer already had are copied into the library by themselves**; this computer's own copies
+  stay where they were as a backup, and are no longer listed. New surveys are saved straight into the
+  library and go up to the server.
+* The photos and the processing folder stay on the computer that processed the survey; everything you need
+  to open, measure and report on a survey goes to the server.
+* If a survey was changed on two computers before they caught up, the server's version is kept and this
+  computer's is put aside in `.tpm-conflicts` in its copy of the library. A survey deleted on one computer
+  goes into the server's `.tpm-trash` folder (not deleted for good), and off the others.
+* If a survey is already open on another computer, you're told who has it open before opening it, so two
+  people don't overwrite each other's changes. **Closing TPM Processing saves your changes by itself.**
 
-If a survey is already open on another computer, you're told who has it open before opening it, so two
-people don't overwrite each other's changes. **Closing TPM Processing saves your changes by itself.**
+If a computer says the server's library can't be reached, run `processing_server.bat` as administrator on
+the server once (for the firewall), and check the server is in that computer's **Processing queue**.
+Sharing the server's folder in Windows (**Projects ▸ 📁 Projects folder…**) still works too, but isn't needed.
 
 ## Processing on another computer (laptop → desktop)
 

@@ -45,15 +45,22 @@ B_ACTIVE = ("uploading", "processing", "downloading", "reporting")
 
 
 def _note_survey(note: dict):
-    """A survey known only from its run's note (it is still on the computer that started it): customer,
-    site and date from its place in the library ("Customer/Site/Section/date/Name.tpm")."""
+    """A survey known only from its run's note (still on the computer that started it, or a task the
+    processing server is running): customer, site and date from the note, or from its place in the library
+    ("Customer/Site/Section/date/Name.tpm")."""
     import re
     from ..core.library import SurveyInfo
-    parts = [p for p in str(note.get("rel", "")).split("/") if p]
-    name = os.path.splitext(parts[-1])[0] if parts else "Survey"
+    rel = str(note.get("rel", ""))
+    parts = [] if rel.startswith("task:") else [p for p in rel.split("/") if p]
     day = next((p for p in reversed(parts[:-1]) if re.match(r"\d{4}-\d{2}-\d{2}", p)), "")
-    return SurveyInfo(path=note.get("path", ""), name=name, customer=parts[0] if len(parts) > 2 else "",
-                      site=parts[1] if len(parts) > 3 else "", date=day[:10])
+    nd = str(note.get("date") or "")
+    if re.match(r"\d{4}-\d{2}-\d{2}", nd):
+        day = nd
+    site = note.get("site") or (parts[1] if len(parts) > 3 else "")
+    name = note.get("name") or (os.path.splitext(parts[-1])[0] if parts else "") or site or "Survey"
+    return SurveyInfo(path=note.get("path", ""), name=name,
+                      customer=note.get("customer") or (parts[0] if len(parts) > 2 else ""),
+                      site=site, date=day[:10])
 
 
 class _WorkBase(QtWidgets.QWidget):
@@ -118,12 +125,21 @@ class _WorkBase(QtWidgets.QWidget):
 
     def open(self, path, page=None):
         from .liveboard import board
-        if path and not os.path.exists(path) and board().note(path):
-            note = board().note(path)
-            QtWidgets.QMessageBox.information(
-                self, "Status", f"This survey is still on {note.get('device') or 'another computer'} while it "
-                "is processed. It comes into the shared library by itself when it is done, and opens from "
-                "here then.")
+        note = board().note(path) if path else None
+        if path and note and not os.path.exists(path):
+            from .hub_link import hub_link
+            where = note.get("where") or "the processing server"
+            sender = note.get("device") or "another computer"
+            if path.startswith("task:"):
+                msg = (f"This survey is being processed on {where}, sent from {sender}. It shows in the "
+                       "library once that computer has brought its results back.")
+            elif hub_link().folder_of(path):
+                msg = (f"This survey is being processed by {sender}. It comes into the library by itself "
+                       "when it is done, and opens from here then.")
+            else:
+                msg = (f"This survey is still on {sender} while it is processed. It comes into the shared "
+                       "library by itself when it is done, and opens from here then.")
+            QtWidgets.QMessageBox.information(self, "Status", msg)
             return
         win = self.window()
         if hasattr(win, "open_survey"):

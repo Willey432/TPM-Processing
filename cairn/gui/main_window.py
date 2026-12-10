@@ -189,6 +189,29 @@ class MainWindow(QtWidgets.QMainWindow):
         sync.status.connect(self.status_lbl.setText)
         sync.synced.connect(lambda _done: self.pages["projects"].scan(force=True))
         sync.connected.connect(lambda _a: self.pages["projects"].scan(force=True))
+        # the processing server's library and live feed, through its hub (core/hub): on the server it runs
+        # here (and from processing_server.bat); every other computer joins it by itself
+        from .hub_link import hub_link
+        link = hub_link()
+        link.status.connect(self.status_lbl.setText)
+        link.joined.connect(lambda _r: (self.pages["projects"].scan(force=True), sync.run()))
+        link.synced.connect(lambda res: self.pages["projects"].scan(force=True) if res.changed else None)
+        link.start()
+        self._hub = None
+        QtCore.QTimer.singleShot(3000, self._start_hub)
+
+    def _start_hub(self):
+        """On the processing server: share its library and live feed with every other computer and phone
+        (port 8765), unless processing_server.bat already does."""
+        try:
+            from .server_panel import server_mode
+            if not server_mode():
+                return
+            from ..web import server as WS
+            from .page_projects import save_root
+            self._hub = WS.start_background(save_root())
+        except Exception:  # noqa: BLE001
+            self._hub = None
 
     def _sync_skip(self):
         """Surveys not to copy up yet: the one open here, and any being processed."""
@@ -353,6 +376,7 @@ class MainWindow(QtWidgets.QMainWindow):
             box.exec()
             if box.clickedButton() is not go:
                 return
+        self._fetch_from_hub(path)
         try:
             p = Project.load(path)
         except Exception as exc:
@@ -367,6 +391,48 @@ class MainWindow(QtWidgets.QMainWindow):
         self.show_page("piles" if p.stockpiles or p.dsm_path else "process")
         if missing:
             QtWidgets.QMessageBox.warning(self, APP_NAME, "These files were not found (moved?):\n" + "\n".join(missing))
+
+    def _fetch_from_hub(self, path) -> bool:
+        """A survey in this computer's copy of the server's library: bring its surfaces, photo map and
+        point cloud down first (only what changed). Opens with what is here when the server can't be
+        reached or the user doesn't wait."""
+        from .common import Worker
+        from .hub_link import hub_link
+        link = hub_link()
+        if link.client is None or not link.folder_of(path):
+            return True
+        name = os.path.splitext(os.path.basename(path))[0]
+        dlg = QtWidgets.QProgressDialog(f"Getting {name} from {link.name or 'the server'}…", "Open without them",
+                                        0, 100, self)
+        dlg.setWindowTitle("Projects library")
+        dlg.setWindowModality(QtCore.Qt.WindowModal)
+        dlg.setMinimumDuration(400)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        res = {}
+        w = Worker(lambda progress: link.fetch(path, progress, lambda: w.cancelled), self)
+        w.progress.connect(lambda v, t: (dlg.setValue(max(0, min(100, v))), dlg.setLabelText(
+            f"Getting {name} from {link.name or 'the server'}…\n{os.path.basename(t)}")))
+        w.done.connect(lambda r: res.setdefault("res", r))
+        w.failed.connect(lambda msg: res.setdefault("err", msg))
+        w.finished.connect(dlg.reset)
+        loop = QtCore.QEventLoop()
+        dlg.canceled.connect(lambda: (w.cancel(), loop.quit()))     # (a server that is slow to answer)
+        w.start()
+        w.finished.connect(loop.quit)
+        if w.isRunning():
+            loop.exec()
+        dlg.close()
+        r = res.get("res")
+        err = res.get("err") or (r.errors[0] if r is not None and r.errors else "")
+        if err and "cancel" not in err.lower():
+            self.state.status.emit(f"Some of {name}'s files couldn't be brought from {link.name or 'the server'} "
+                                   f"({err[:160]}); opened with what this computer has.")
+        if r is not None and r.conflicts:
+            self.state.status.emit(f"{name} was changed on another computer too: its version is open, this "
+                                   "computer's is kept in the library's .tpm-conflicts folder.")
+        return True
 
     def _fetch_from_server(self, p) -> bool:
         """A survey in the shared library: bring its point cloud and surfaces to this computer first (only
@@ -446,6 +512,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.state.status.emit(f"Saved {self.state.project.path}")
         self._update_title()
         self.pages["projects"].note_saved(self.state.project.path)
+        from .hub_link import hub_link
+        hub_link().kick()                 # every other computer gets it within seconds
         return True
 
     def save_project_as(self) -> bool:
@@ -669,8 +737,9 @@ def cli(argv) -> int | None:
          python -m cairn --demo <folder>                           build the simulated demo project
          python -m cairn --batch [queue.json]                      run the batch queue until it is empty
                                                                    (default: Documents/TPM Processing Batch/queue.json)
-         python -m cairn --web [--root <projects folder>] [--port 8765]
-                                                                   serve the projects to phones and tablets
+         python -m cairn --web [--root <projects folder>] [--port 8765] [--background]
+                                                                   serve the projects to the other computers
+                                                                   (library, live feed), phones and tablets
          python -m cairn --full-power [--restart-docker]           let the processing server use all of this PC
                                                                    (exit code 3: Docker must restart to take it)
     Returns an exit code, or None when no CLI command was given."""
@@ -708,9 +777,9 @@ def cli(argv) -> int | None:
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
         root = opt("--root", "")
         if not root:
-            from .page_projects import library_roots, save_root
+            from .page_projects import save_root
             root = save_root()
-        serve(root, int(opt("--port", "8765")))
+        serve(root, int(opt("--port", "8765")), quiet="--background" in args)
         return 0
     if len(argv) >= 3 and argv[1] == "--demo":
         from ..demo import make_demo

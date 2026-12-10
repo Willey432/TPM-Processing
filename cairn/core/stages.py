@@ -85,8 +85,8 @@ def stage(info, job_status: str = "") -> str:
         return QUEUED
     if job_status in ("uploading", "processing", "downloading", "reporting"):
         return PROCESSING
-    has_surface = bool(info.dsm_path and os.path.exists(info.dsm_path)) or bool(
-        info.cloud_path and os.path.exists(info.cloud_path))
+    from .hub import exists           # (a surface still only on the server counts: it comes when opened)
+    has_surface = bool(info.dsm_path and exists(info.dsm_path)) or bool(info.cloud_path and exists(info.cloud_path))
     if not has_surface:
         return NEEDS_PROCESSING if info.n_images else NO_DATA
     has_report = bool(report_time(info.path))
