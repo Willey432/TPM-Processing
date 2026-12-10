@@ -120,9 +120,9 @@ class ServerDialog(QtWidgets.QDialog):
 
         def failed(msg):
             if "token" in msg.lower():
-                self.result.setText(f"<span style='color:{STATUS['critical']}'>✖ Wrong token.</span> On the desktop "
-                                    "run <code>processing_server.bat status</code>: it copies the token, then paste "
-                                    "it here with Ctrl+V. Press Show to check it.")
+                self.result.setText(f"<span style='color:{STATUS['critical']}'>✖ Wrong token.</span> On the server "
+                                    "computer open TPM Processing › Processing queue and press <b>Copy token</b>, "
+                                    "then paste it here with Ctrl+V. Press Show to check it.")
                 return
             self.result.setText(f"<span style='color:{STATUS['critical']}'>✖ {msg[:300]}</span><br>Is the desktop on, "
                                 "Docker running and processing_server.bat started? Away from home: is Tailscale "

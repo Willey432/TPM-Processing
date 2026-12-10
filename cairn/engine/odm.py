@@ -463,6 +463,12 @@ class NodeOdmClient:
         if not self.url.startswith(("http://", "https://")):
             self.url = "http://" + self.url
         self.token = clean_token(token)
+        try:                    # sending to this computer's own server: use the token it really runs with
+            from ..core import serverhost
+            if serverhost.is_this_computer(self.url):
+                self.token = serverhost.local_token() or self.token
+        except Exception:  # noqa: BLE001
+            pass
         self.retries, self.retry_wait = retries, retry_wait
         self.s = requests.Session()
 
@@ -482,8 +488,9 @@ class NodeOdmClient:
             if "not found" in low or "invalid uuid" in low or "no task" in low:
                 raise TaskGone(msg)
             if "token" in low or "unauthorized" in low:
-                raise NodeOdmError(f"The server refused the token ({msg}). On the desktop run processing_server.bat status, "
-                                  "then copy its token into Processing queue > Processing servers (double-click the server).")
+                raise NodeOdmError(f"The server refused the token ({msg}). On the server computer open TPM Processing > "
+                                  "Processing queue and press Copy token, then paste it into Processing queue > "
+                                  "Processing servers (double-click the server) on this computer.")
             raise NodeOdmError(msg)
         r.raise_for_status()                      # (5xx: the server is restarting or overloaded; retried)
         if d is None:

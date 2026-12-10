@@ -41,8 +41,24 @@ def token_file() -> str:
     return os.path.join(os.path.expanduser("~"), "TPM Processing Server", "token.txt")
 
 
+_cache: dict = {}
+
+
+def _cached(key, fn, ttl=60.0):
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    v = fn()
+    _cache[key] = (time.time(), v)
+    return v
+
+
 def local_token() -> str:
     """The token the running server really uses (from Docker), else the one processing_server.bat saved."""
+    return _cached("token", _local_token, ttl=20.0)
+
+
+def _local_token() -> str:
     out = _run(["docker", "inspect", CONTAINER, "--format", "{{json .Args}}"])
     if out:
         try:
@@ -59,12 +75,44 @@ def local_token() -> str:
 
 
 def tailscale_ip() -> str:
+    return _cached("ts", _tailscale_ip, ttl=300.0)
+
+
+def _tailscale_ip() -> str:
     exe = "tailscale"
     win = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
     if sys.platform == "win32" and os.path.exists(win):
         exe = win
     out = _run([exe, "ip", "-4"], timeout=5)
     return out.splitlines()[0].strip() if out else ""
+
+
+def _own_names() -> set[str]:
+    names = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    try:
+        h = socket.gethostname()
+        names.add(h.lower())
+        names.update(socket.gethostbyname_ex(h)[2])
+    except OSError:
+        pass
+    ip = tailscale_ip()
+    if ip:
+        names.add(ip)
+    return names
+
+
+def is_this_computer(url: str) -> bool:
+    """True when a server address points at this computer (localhost, its name, its LAN or Tailscale address)."""
+    from urllib.parse import urlparse
+    u = url.strip()
+    if "://" not in u:
+        u = "http://" + u
+    host = (urlparse(u).hostname or "").lower()
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    return host in _cached("names", _own_names, ttl=300.0)
 
 
 def addresses() -> list[tuple[str, str]]:

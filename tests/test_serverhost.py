@@ -153,3 +153,18 @@ def test_mouse_wheel_scrolls_the_page_not_the_dropdown():
     wheel(spin)
     assert spin.value() == 0 and bar.value() > v
     area.close()
+
+
+def test_own_server_uses_its_real_token(monkeypatch):
+    import socket
+    from cairn.engine import odm
+    SH._cache.clear()
+    monkeypatch.setattr(SH, "_tailscale_ip", lambda: "100.64.1.2")
+    monkeypatch.setattr(SH, "_local_token", lambda: "realtoken")
+    host = socket.gethostname()
+    for url in ("http://localhost:3000", "127.0.0.1:3000", f"http://{host}:3000", "http://100.64.1.2:3000"):
+        assert SH.is_this_computer(url), url
+        assert odm.NodeOdmClient(url, "old-saved-token").token == "realtoken"
+    assert not SH.is_this_computer("http://100.99.9.9:3000")
+    assert odm.NodeOdmClient("http://100.99.9.9:3000", "laptop token").token == "laptoptoken"
+    SH._cache.clear()

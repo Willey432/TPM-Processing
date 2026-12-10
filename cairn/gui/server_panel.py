@@ -152,8 +152,8 @@ class ServerPanel(QtWidgets.QFrame):
         self._show_jobs([])
         if kind == "token":
             self._token = ""
-            self.state.setText("· the server is running but refused its own token — run processing_server.bat "
-                               "status, or restart the server")
+            self.state.setText("· the server is running but refused its own token — restart the server "
+                               "(processing_server.bat in the TPM Processing folder)")
         elif kind == "error":
             self.state.setText(f"· the server answered with an error: {val[:160]}")
         else:
