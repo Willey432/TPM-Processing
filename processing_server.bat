@@ -88,6 +88,15 @@ goto :wait
 set "RUNNING="
 for /f "usebackq delims=" %%i in (`docker ps --filter "name=%NAME%" --format "{{.Image}}"`) do set "RUNNING=%%i"
 if not defined RUNNING goto :notrunning
+REM The token the running server really uses (it may have been started from another Windows account)
+set "RTOKEN="
+for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "$a = docker inspect %NAME% --format '{{json .Args}}' | ConvertFrom-Json; $i = [array]::IndexOf($a, '--token'); if ($i -ge 0) { $a[$i+1] }"`) do set "RTOKEN=%%i"
+if defined RTOKEN if not "%RTOKEN%"=="%TOKEN%" (
+  echo.
+  echo  Note: the server was started with a different token than the one saved for this
+  echo  Windows account. Showing the token the server is really using.
+  set "TOKEN=%RTOKEN%"
+)
 set "TS=tailscale"
 where tailscale >nul 2>nul || if exist "%ProgramFiles%\Tailscale\tailscale.exe" set "TS=%ProgramFiles%\Tailscale\tailscale.exe"
 set "TSIP="
