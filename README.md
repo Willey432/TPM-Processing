@@ -86,8 +86,12 @@ The program used to be called Cairn. After updating:
 
 * After processing, **Photos & processing** asks what the point cloud is for: **Stockpiles**, **Cut / fill**
   or **Contour map**, and opens that page. (Unset: Site Maps surveys count as contour maps.)
-* **Contours** page: contour map settings, a preview, then *Save contour map* into the survey's Report
-  folder; contour lines as DXF / GeoJSON; checkpoint accuracy; stockpile boundary exports.
+* **Contours** page: the **Contour lines** card (step or *Auto*, index line every, draw from, background,
+  elevation on every line) redraws the preview as you change it, and the same lines go into the PDF map
+  and the DXF / GeoJSON exports. The preview shows the **Page** as it will print or just the **Map**;
+  scroll to zoom where the mouse is, drag to move around, double-click (or *Fit*) to see it all; zoomed
+  into the Map, what's on screen is drawn again in finer detail. *Save contour map* puts the PDF in the
+  survey's Report folder. Also checkpoint accuracy and stockpile boundary exports.
 * **Check & export** lists the finished reports (stockpile, cut / fill, contour map) waiting to go out to
   customers.
 * **Find piles ▸ In an area**: drag a box over the piles (over the whole site for all of them). In the review,

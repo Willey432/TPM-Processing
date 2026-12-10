@@ -112,10 +112,12 @@ def contour_levels(z: np.ndarray, interval: float, xs, ys, min_len: float, major
 
 def render_contour_map(project, path: str | None = None, interval: float | None = None, major_every: int = 5,
                        surface: str = "auto", backdrop: str = "tint", label_all: bool = False,
-                       paper: str = "letter", dpi: int = 200, bounds=None, progress=None):
+                       paper: str = "letter", dpi: int = 200, bounds=None, progress=None,
+                       layout: str = "page", size=None):
     """Render a contour map of the project's site. ``interval`` is in the project's length units
-    (None = pick one). Opens its own copies of the surfaces (safe off the GUI thread) and closes them.
-    Returns (Figure, info dict)."""
+    (None = pick one). ``layout`` "page" is the whole page as printed (title, legend, notes); "map" is
+    the map alone, filling a figure of ``size`` (inches, default the page's). Opens its own copies of the
+    surfaces (safe off the GUI thread) and closes them. Returns (Figure, info dict)."""
     from .surface import Ortho, Surface
     units = project.unit_system
     use_dtm = surface == "dtm" or (surface == "auto" and project.dtm_path and os.path.exists(project.dtm_path))
@@ -150,12 +152,16 @@ def render_contour_map(project, path: str | None = None, interval: float | None 
 
     say(60, "Drawing")
     w, h = PAPER.get(paper, PAPER["letter"])[1]
-    title_block = True
+    page = layout != "map"
+    if not page and size:
+        w, h = float(size[0]), float(size[1])
+    title_block = page
+    zmin, zmax = float(np.nanmin(z)), float(np.nanmax(z))
     with _rc():
         fig = Figure(figsize=(w, h), dpi=dpi, facecolor=SURFACE)
         FigureCanvasAgg(fig)
         top = 0.88
-        map_rect = [0.015, 0.03, 0.76, top - 0.04]
+        map_rect = [0.015, 0.03, 0.76, top - 0.04] if page else [0.0, 0.0, 1.0, 1.0]
         ax = fig.add_axes(map_rect)
         b = _fit_aspect(g.bounds, (map_rect[2] * w) / (map_rect[3] * h))
         ax.set_facecolor(PAGE if backdrop != "plain" else SURFACE)
@@ -208,58 +214,68 @@ def render_contour_map(project, path: str | None = None, interval: float | None 
             sp.set_linewidth(0.8)
         _scale_bar(ax, b, unit_m, units)
         _north_arrow(ax, b)
-
-        # legend --------------------------------------------------------------
-        lu = units.length
-        lax = fig.add_axes([0.79, 0.05, 0.195, top - 0.08])
-        lax.set_axis_off()
-        lax.set_xlim(0, 1)
-        lax.set_ylim(0, 1)
-        y = 0.985
-        lax.text(0, y, "Contours", fontsize=11, fontweight="bold", va="top", color=INK)
-        y -= 0.08
-        lax.plot([0, 0.16], [y, y], color=MAJOR_INK, lw=1.4)
-        lax.text(0.21, y, f"Index contour, every {interval * major_every:g} {lu}\n(elevation written on it)",
-                 fontsize=7.5, va="center", color=INK)
-        y -= 0.075
-        lax.plot([0, 0.16], [y, y], color=MINOR_INK, lw=0.6)
-        lax.text(0.21, y, f"Contour, every {interval:g} {lu}", fontsize=7.5, va="center", color=INK)
-        y -= 0.075
-        zmin, zmax = float(np.nanmin(z)), float(np.nanmax(z))
-        facts = [("Lowest", f"{zmin:,.1f} {lu}"), ("Highest", f"{zmax:,.1f} {lu}"),
-                 ("Relief", f"{zmax - zmin:,.1f} {lu}"),
-                 ("Drawn from", "Ground (DTM):\ntrees, buildings and\nmachines left out" if use_dtm
-                  else "Surface (DSM):\neverything the\ndrone saw")]
-        for k, v in facts:
-            lax.text(0, y, k, fontsize=7.5, color=INK2, va="top")
-            lax.text(0.42, y, v, fontsize=7.5, color=INK, va="top")
-            y -= 0.045 * (1 + v.count("\n"))
-        if im is not None:
-            cax = fig.add_axes([0.79, 0.05 + (top - 0.08) * (y - 0.12), 0.18, 0.018])
-            cb = fig.colorbar(im, cax=cax, orientation="horizontal")
-            cb.solids.set_alpha(1.0)
-            cb.outline.set_edgecolor(AXIS)
-            cb.ax.tick_params(labelsize=6.5, colors=INK2, length=2)
-            cax.set_title(f"Elevation ({lu})", fontsize=7.5, color=INK, loc="left", pad=3)
-        from .surface import crs_label
-        fig.text(0.015, 0.008, f"Grid north up  ·  {crs_label(crs)}  ·  Elevations in {lu}, as processed"
-                 f"  ·  Background: {bg_name}", fontsize=6.5, color=INK2)
-        if title_block:
-            r = project.report
-            fig.text(0.015, 0.955, r.site or project.name, fontsize=17, fontweight="bold", color=INK, va="center")
-            sub = "  ·  ".join(x for x in [r.customer, f"Survey date {project.survey_date()}",
-                                           f"Contour map, {interval:g} {lu} interval"] if x)
-            fig.text(0.015, 0.915, sub, fontsize=10, color=INK2, va="center")
-            if r.company:
-                fig.text(0.985, 0.955, r.company, fontsize=10, fontweight="bold", color=INK, ha="right", va="center")
-            if r.company_contact:
-                fig.text(0.985, 0.915, r.company_contact, fontsize=8.5, color=INK2, ha="right", va="center")
-            fig.add_artist(matplotlib.lines.Line2D([0.015, 0.985], [0.89, 0.89], color=HAIR, lw=1.0,
-                                                   transform=fig.transFigure))
+        if not page:
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+    with _rc():
+        if page:
+            _legend_and_notes(fig, project, units, interval, major_every, zmin, zmax, use_dtm, im, crs, bg_name, top,
+                              title_block)
         if path:
             say(85, "Saving")
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             fig.savefig(path, dpi=dpi, facecolor=SURFACE)
     info = {"interval": interval, "major_every": major_every, "surface": "dtm" if use_dtm else "dsm",
-            "lines": len(lines), "index_lines": len(majors), "min": zmin, "max": zmax}
+            "lines": len(lines), "index_lines": len(majors), "min": zmin, "max": zmax,
+            "bounds": tuple(float(v) for v in b), "layout": "page" if page else "map"}
     return fig, info
+
+
+def _legend_and_notes(fig, project, units, interval, major_every, zmin, zmax, use_dtm, im, crs, bg_name, top,
+                      title_block):
+    """The page's legend column, footer line and title block."""
+    lu = units.length
+    lax = fig.add_axes([0.79, 0.05, 0.195, top - 0.08])
+    lax.set_axis_off()
+    lax.set_xlim(0, 1)
+    lax.set_ylim(0, 1)
+    y = 0.985
+    lax.text(0, y, "Contours", fontsize=11, fontweight="bold", va="top", color=INK)
+    y -= 0.08
+    lax.plot([0, 0.16], [y, y], color=MAJOR_INK, lw=1.4)
+    lax.text(0.21, y, f"Index contour, every {interval * major_every:g} {lu}\n(elevation written on it)",
+             fontsize=7.5, va="center", color=INK)
+    y -= 0.075
+    lax.plot([0, 0.16], [y, y], color=MINOR_INK, lw=0.6)
+    lax.text(0.21, y, f"Contour, every {interval:g} {lu}", fontsize=7.5, va="center", color=INK)
+    y -= 0.075
+    facts = [("Lowest", f"{zmin:,.1f} {lu}"), ("Highest", f"{zmax:,.1f} {lu}"),
+             ("Relief", f"{zmax - zmin:,.1f} {lu}"),
+             ("Drawn from", "Ground (DTM):\ntrees, buildings and\nmachines left out" if use_dtm
+              else "Surface (DSM):\neverything the\ndrone saw")]
+    for k, v in facts:
+        lax.text(0, y, k, fontsize=7.5, color=INK2, va="top")
+        lax.text(0.42, y, v, fontsize=7.5, color=INK, va="top")
+        y -= 0.045 * (1 + v.count("\n"))
+    if im is not None:
+        cax = fig.add_axes([0.79, 0.05 + (top - 0.08) * (y - 0.12), 0.18, 0.018])
+        cb = fig.colorbar(im, cax=cax, orientation="horizontal")
+        cb.solids.set_alpha(1.0)
+        cb.outline.set_edgecolor(AXIS)
+        cb.ax.tick_params(labelsize=6.5, colors=INK2, length=2)
+        cax.set_title(f"Elevation ({lu})", fontsize=7.5, color=INK, loc="left", pad=3)
+    from .surface import crs_label
+    fig.text(0.015, 0.008, f"Grid north up  ·  {crs_label(crs)}  ·  Elevations in {lu}, as processed"
+             f"  ·  Background: {bg_name}", fontsize=6.5, color=INK2)
+    if title_block:
+        r = project.report
+        fig.text(0.015, 0.955, r.site or project.name, fontsize=17, fontweight="bold", color=INK, va="center")
+        sub = "  ·  ".join(x for x in [r.customer, f"Survey date {project.survey_date()}",
+                                       f"Contour map, {interval:g} {lu} interval"] if x)
+        fig.text(0.015, 0.915, sub, fontsize=10, color=INK2, va="center")
+        if r.company:
+            fig.text(0.985, 0.955, r.company, fontsize=10, fontweight="bold", color=INK, ha="right", va="center")
+        if r.company_contact:
+            fig.text(0.985, 0.915, r.company_contact, fontsize=8.5, color=INK2, ha="right", va="center")
+        fig.add_artist(matplotlib.lines.Line2D([0.015, 0.985], [0.89, 0.89], color=HAIR, lw=1.0,
+                                               transform=fig.transFigure))
