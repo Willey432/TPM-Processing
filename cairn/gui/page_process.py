@@ -655,13 +655,29 @@ class ProcessPage(QtWidgets.QWidget):
                 if r != QtWidgets.QMessageBox.Yes:
                     self.timer.stop()
                     return
-            dirs = {os.path.dirname(x) for x in imgs}
-            if len(dirs) == 1:
-                cmd = odm.docker_command(wd, opt, image_dir=dirs.pop())
-            else:
-                self._log("Gathering images from several folders (hard links, no extra disk space)…")
-                odm.prepare_workspace(wd, imgs)
-                cmd = odm.docker_command(wd, opt)
+            if os.path.abspath(wd).startswith("\\\\"):
+                QtWidgets.QMessageBox.warning(
+                    self, "Process on this computer",
+                    "This survey is in a network folder, which Docker on this computer cannot read.\n\n"
+                    "Process it on the processing server instead (Process on: the server), or open the survey "
+                    "from the projects folder's own path on the computer that has it (e.g. C:\\TPM Projects).")
+                self.timer.stop()
+                return
+            # Photos are gathered into the survey's own folder first: Docker cannot see photos on an SD card,
+            # a USB drive or a network folder (it would hand ODM an empty folder).
+            self._log(f"Gathering {len(imgs)} photos into the survey folder…")
+            QtWidgets.QApplication.processEvents()
+            img_dir = odm.prepare_workspace(wd, imgs)
+            n = odm.count_images(img_dir)
+            if n < 2:
+                QtWidgets.QMessageBox.warning(
+                    self, "Process on this computer",
+                    f"Only {n} usable photo(s) could be put in {img_dir}. Check that the photos are JPG or TIF "
+                    "files and that the drive they are on is still connected.")
+                self.timer.stop()
+                return
+            self._log(f"{n} photos ready.")
+            cmd = odm.docker_command(wd, opt)
         else:
             odm.prepare_workspace(wd, imgs)
             cmd = odm.native_command(self.odm_root.text().strip(), wd, opt)

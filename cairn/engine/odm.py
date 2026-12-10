@@ -182,6 +182,18 @@ def prepare_workspace(work_dir: str, image_paths: list[str], link: bool = True) 
     return img_dir
 
 
+ODM_IMAGE_EXT = (".jpg", ".jpeg", ".tif", ".tiff", ".png", ".dng")
+
+
+def count_images(img_dir: str) -> int:
+    """Photos ODM can read in ``img_dir`` (non-empty files with an image extension)."""
+    try:
+        return sum(1 for e in os.scandir(img_dir)
+                   if e.is_file() and e.name.lower().endswith(ODM_IMAGE_EXT) and e.stat().st_size > 0)
+    except OSError:
+        return 0
+
+
 def docker_command(work_dir: str, opt: OdmOptions, image_dir: str | None = None) -> list[str]:
     """`docker run` command. The project work dir is mounted at /datasets/code.
     If the images live elsewhere they are mounted read-only at

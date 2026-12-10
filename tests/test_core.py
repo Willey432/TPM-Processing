@@ -234,3 +234,18 @@ def test_odm_commands(tmp_path):
     assert odm.collect_outputs(str(tmp_path))["dsm"].endswith("dsm.tif")
     names = {o["name"] for o in odm.nodeodm_options(opt)}
     assert {"dsm", "dtm", "pc-quality"} <= names
+
+
+def test_photos_are_gathered_for_docker(tmp_path):
+    from cairn.engine import odm
+    a, b = tmp_path / "card" / "100MEDIA", tmp_path / "card" / "101MEDIA"
+    a.mkdir(parents=True); b.mkdir(parents=True)
+    for d in (a, b):
+        (d / "DJI_0001.JPG").write_bytes(b"x" * 10)
+    (a / "notes.txt").write_text("x")
+    wd = tmp_path / "survey"
+    img = odm.prepare_workspace(str(wd), [str(a / "DJI_0001.JPG"), str(b / "DJI_0001.JPG")])
+    assert odm.count_images(img) == 2
+    assert odm.count_images(str(tmp_path / "missing")) == 0
+    cmd = odm.docker_command(str(wd), odm.OdmOptions())
+    assert ":/datasets/code/images:ro" not in " ".join(cmd)
