@@ -128,7 +128,7 @@ class ServerPanel(QtWidgets.QFrame):
             tok = self.token()
             c = self._client_factory(tok)
             try:
-                return ("ok", SH.list_jobs(c))
+                return ("ok", (SH.list_jobs(c), SH.uses_gpu()))
             except odm.NodeOdmError as exc:
                 return ("token" if "token" in str(exc).lower() else "error", str(exc))
             except Exception as exc:  # noqa: BLE001
@@ -145,9 +145,11 @@ class ServerPanel(QtWidgets.QFrame):
         kind, val = res
         self._render_addresses()
         if kind == "ok":
+            jobs, gpu = val
             self.btn_start.hide()
-            self._show_jobs(val)
-            self.state.setText("· " + SH.summary(val))
+            self._show_jobs(jobs)
+            hw = {True: " · using the NVIDIA GPU", False: " · CPU only (no GPU)"}.get(gpu, "")
+            self.state.setText("· " + SH.summary(jobs) + hw)
             return
         self._show_jobs([])
         if kind == "token":

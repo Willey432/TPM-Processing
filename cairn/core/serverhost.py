@@ -74,6 +74,18 @@ def _local_token() -> str:
         return ""
 
 
+def uses_gpu() -> bool | None:
+    """Whether the running server was started with the NVIDIA GPU (None if it isn't running)."""
+    def look():
+        out = _run(["docker", "inspect", CONTAINER, "--format",
+                    "{{.Config.Image}}|{{json .HostConfig.DeviceRequests}}"])
+        if not out:
+            return None
+        image, _, dev = out.partition("|")
+        return image.endswith(":gpu") and "gpu" in dev.lower()
+    return _cached("gpu", look, ttl=60.0)
+
+
 def tailscale_ip() -> str:
     return _cached("ts", _tailscale_ip, ttl=300.0)
 

@@ -437,6 +437,15 @@ class ProcessPage(QtWidgets.QWidget):
         self.node_url.setEnabled(e == "nodeodm")
         self.node_token.setEnabled(e == "nodeodm")
         self.gpu.setEnabled(e == "docker")
+        if e == "docker":
+            self.gpu.setText("Use NVIDIA GPU (Docker :gpu image)")
+            self.gpu.setToolTip("")
+        else:
+            self.gpu.setText("NVIDIA GPU: chosen by the processing server")
+            self.gpu.setToolTip(
+                "When processing on a server, the server decides: processing_server.bat starts it with the NVIDIA "
+                "GPU whenever the computer has one (the Processing queue page on the server shows GPU or CPU). "
+                "This box only applies to the 'Docker on this computer' engine.")
         self._device_changed()
 
     def _preset_changed(self):

@@ -78,6 +78,7 @@ def test_server_panel_shows_jobs(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     monkeypatch.setattr(SH, "local_token", lambda: "tok")
     monkeypatch.setattr(SH, "addresses", lambda: [("http://DESKTOP:3000", "at the office")])
+    monkeypatch.setattr(SH, "uses_gpu", lambda: True)
     now = time.time()
     fake = FakeClient([_info("run", 20, now - 60, progress=30), _info("wait", 10, now - 30)])
     seen = []
@@ -87,7 +88,7 @@ def test_server_panel_shows_jobs(monkeypatch):
     assert _wait(app, lambda: panel.table.rowCount() == 2)
     assert seen[0] == "tok"
     assert panel.table.item(0, 1).text() == "LAPTOP" and panel.table.item(0, 2).text() == "running"
-    assert "1 running, 1 waiting" in panel.state.text()
+    assert "1 running, 1 waiting" in panel.state.text() and "NVIDIA GPU" in panel.state.text()
     assert "DESKTOP:3000" in panel.addr.text()
     panel.table.selectRow(0)
     assert panel.btn_cancel.isEnabled()
