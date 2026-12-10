@@ -90,7 +90,7 @@ class Stockpile:
     name: str
     polygon: list                       # [(x, y), ...] in surface CRS
     material: str = "Unassigned"
-    base_method: str = "tin"
+    base_method: str = "auto"
     base_elevation: float | None = None  # CRS vertical units, for 'fixed'
     reference_path: str = ""             # for 'surface'
     notes: str = ""

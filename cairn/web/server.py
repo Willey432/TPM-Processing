@@ -118,6 +118,13 @@ class App:
                 return ""
             return s[0]
 
+    # ---- every device's runs (core/livestatus), read at most every 10 s
+    def live(self) -> dict:
+        from ..core import livestatus as LS
+        if time.time() - getattr(self, "_live_t", 0) > 10:
+            self._live, self._live_t = LS.read_all([self.root]), time.time()
+        return self._live
+
     # ---- library
     def surveys(self, fresh: bool = False):
         if fresh or time.time() - self._scanned > 20:
@@ -273,13 +280,17 @@ class App:
 
 # ---------------------------------------------------------------------- json views
 def _survey_row(app: App, s, jobs) -> dict:
-    st = G.stage(s, G.job_status_for(jobs, s.path))
+    from ..core import livestatus as LS
+    note = app.live().get(os.path.normcase(os.path.abspath(s.path)))
+    st = G.stage(s, G.job_status_for(jobs, s.path, app.live()))
     return {"id": app.sid(s.path), "name": s.name, "customer": s.customer, "site": s.site,
             "section": s.section_label, "date": s.date, "stage": st, "stage_label": G.LABEL.get(st, st),
             "tone": G.TONE.get(st, "muted"), "work": G.work_of(s), "work_label": G.WORKS.get(G.work_of(s), ""),
             "n_piles": len(s.piles), "n_images": s.n_images, "last": G.last_line(s),
             "report_time": G.report_time(s.path), "reports": [os.path.basename(f) for f in G.report_files(s.path)],
-            "sent": G.sent_info(s.path)}
+            "sent": G.sent_info(s.path),
+            "live": LS.describe(note) if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING) else "",
+            "live_progress": note.get("progress") if note and note.get("status") in LS.ACTIVE else None}
 
 
 def _pile_json(p, q) -> dict:
@@ -609,7 +620,7 @@ def _piles_add(h: Handler):
     with h.app.survey_lock(path):
         p = h.app.project(path)
         last = p.stockpiles[-1] if p.stockpiles else None
-        base = last.base_method if last and last.base_method != "fixed" else "tin"
+        base = "auto"
         added = []
         for pts in polys:
             poly = _poly({"polygon": pts})

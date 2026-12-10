@@ -813,7 +813,8 @@ class BatchRunner:
                 tries = self._wait_offline(job, exc, "the download", tries)
         self._back_online(job)
         if "dsm" not in odm.collect_outputs(dest):
-            raise RuntimeError("The server finished but produced no surface (DSM). See processing_log.txt.")
+            raise RuntimeError("The server finished but produced no surface (DSM). "
+                               + odm.why_no_surface(dest, job.log_path) + " Full details: processing_log.txt.")
         if self.q.settings.remove_from_node:
             client.remove(job.task_uuid)
         self._log(job, f"[{_now()}] Downloaded to {dest}")

@@ -351,6 +351,37 @@ def collect_outputs(work_dir: str) -> dict:
     return out
 
 
+def why_no_surface(work_dir: str, log_path: str = "") -> str:
+    """A plain reason why a finished run has no DSM, from what it produced and the end of its log."""
+    outs = collect_outputs(work_dir)
+    tail = ""
+    for f in (log_path, os.path.join(work_dir, "task_output.txt")):
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                tail = fh.read()[-60000:] + tail
+        except (OSError, TypeError):
+            pass
+    low = tail.lower()
+    st = read_stats(outs["stats"]) if "stats" in outs else {}
+    shots, total = st.get("images_aligned"), st.get("images_total")
+    if "fast-orthophoto" in low or "fast_orthophoto" in low:
+        return "The run was set to fast orthophoto, which makes no surface: remove --fast-orthophoto."
+    if "not enough supported images" in low or "no images found" in low:
+        return "The server did not receive usable photos (JPG/TIF)."
+    if shots is not None and total and shots < max(3, 0.3 * total):
+        return (f"Only {shots} of {total} photos could be matched together, too few to build a surface. "
+                "Usually low overlap, blurry photos, or photos from different flights mixed up.")
+    if "reconstruction" in low and ("is empty" in low or "no reconstruction" in low):
+        return ("The photos could not be matched together (no 3D reconstruction). Usually low overlap, "
+                "very uniform ground, or photos without GPS.")
+    if "memoryerror" in low or "killed" in low or "out of memory" in low:
+        return "The server ran out of memory. Give Docker more memory (.wslconfig) or use a lower quality."
+    if not outs:
+        return "Nothing came back from the server (no point cloud, orthomosaic or surface)."
+    have = ", ".join(sorted(outs))
+    return f"It returned only: {have}."
+
+
 def read_stats(path: str) -> dict:
     """Pull a few headline numbers from ODM's stats.json (best effort)."""
     try:

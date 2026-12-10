@@ -44,6 +44,7 @@ from shapely.validation import make_valid
 from .surface import Grid, Surface
 
 BASE_METHODS = {
+    "auto": "Automatic (best fit for each pile)",
     "tin": "Toe TIN (triangulated toe)",
     "plane": "Best-fit plane through toe",
     "lowest": "Level at lowest toe point",
@@ -53,6 +54,9 @@ BASE_METHODS = {
 }
 
 METHOD_DESCRIPTIONS = {
+    "auto": "the base is chosen for each pile from its toe: a best-fit plane where the ground around the pile is "
+            "even (it smooths out small bumps on the toe line), otherwise a triangulated surface through the toe "
+            "that follows uneven ground",
     "tin": "the base is a triangulated surface through elevations sampled every few centimetres along the pile toe "
            "(outliers such as equipment on the toe line are rejected)",
     "plane": "the base is the least-squares plane through elevations sampled along the pile toe",
@@ -63,7 +67,7 @@ METHOD_DESCRIPTIONS = {
 }
 
 BASE_METHOD_SHORT = {
-    "tin": "Toe TIN", "plane": "Toe plane", "lowest": "Lowest toe", "highest": "Highest toe",
+    "auto": "Automatic", "tin": "Toe TIN", "plane": "Toe plane", "lowest": "Lowest toe", "highest": "Highest toe",
     "fixed": "Fixed elev.", "surface": "Ref. surface",
 }
 
@@ -88,6 +92,7 @@ class VolumeResult:
     n_cells: int = 0
     perimeter_m: float = 0.0
     warnings: list[str] = field(default_factory=list)
+    auto: bool = False            # the base was chosen automatically (``method`` is the one chosen)
 
     @property
     def net_m3(self) -> float:
@@ -175,6 +180,22 @@ def toe_profile(grid: Grid, poly: Polygon, unit_m: float):
     return xy, z, keep, rough_units * unit_m
 
 
+PLANE_FIT_M = 0.08     # toe within this (RMS) of a plane: the ground is even, use the plane
+
+
+def choose_base(txy, tz, unit_m: float = 1.0) -> str:
+    """The best base for a pile from its toe samples: "plane" when the ground around it is even (the plane
+    averages out small bumps and stones on the toe line), "tin" when it is not (sloping in more than one
+    way, a pile against a bank, a pad with a step), so the base follows the real ground."""
+    if len(tz) < 8:
+        return "tin"
+    cx, cy = txy[:, 0].mean(), txy[:, 1].mean()
+    A = np.c_[txy[:, 0] - cx, txy[:, 1] - cy, np.ones(len(tz))]
+    coef, *_ = np.linalg.lstsq(A, tz, rcond=None)
+    rms_m = float(np.sqrt(np.mean((A @ coef - tz) ** 2))) * unit_m
+    return "plane" if rms_m <= PLANE_FIT_M else "tin"
+
+
 def compute_volume(surface: Surface, polygon, method: str = "tin",
                    fixed_elevation: float | None = None,
                    reference: Surface | None = None,
@@ -223,6 +244,9 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.toe_rejected = int((~keep).sum())
     res.toe_roughness_m = rough_m
     txy, tz = toe_xy[keep], toe_z[keep]
+    if method == "auto":
+        method = choose_base(txy, tz, u)
+        res.method, res.auto = method, True
 
     # ---- base surface ---------------------------------------------------------
     base = np.full(z.shape, np.nan)

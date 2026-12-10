@@ -105,7 +105,10 @@ The program used to be called Cairn. After updating:
 
 ## Who did what (sign in)
 
-* TPM Processing starts with a **sign-in**: pick your name and enter your password (**New person** adds
+* Sign-in is **switched off for now**: TPM Processing opens straight away and credits work to the last person
+  who signed in on that computer, else its Windows user name. **File ▸ Switch user** signs someone in.
+  (Set `REQUIRE_SIGNIN = True` in `cairn/gui/signin.py` to ask every time again.)
+* With sign-in on, pick your name and enter your password (**New person** adds
   someone). The names and passwords are kept in the projects folder (`.tpm-users.json`, passwords stored
   only as salted hashes), so every computer, phone and tablet shares them.
 * Each survey keeps a **history**: processing started and finished, piles changed, *Stockpiles done*, each
@@ -113,6 +116,17 @@ The program used to be called Cairn. After updating:
   last step ("Report made · Sam · today 2:40 pm"); right-click a survey ▸ **History…** for the whole list.
   **Check & export** shows who made each report and who sent it.
 * Switch person or change your password from your name at the bottom of the sidebar (or the File menu).
+
+## Every device sees every run
+
+Each run, wherever it is (a survey processed on the desktop itself, or sent from the laptop to the
+processing server), writes a small live note into the projects folder (`.tpm-live`). Every computer
+and the phone version read it, so the **Status** board and the **Processing queue** show all of them with
+their progress, who started them and when they should be done. Runs that belong to another device are shown
+with a dashed outline: move or cancel them on the device that sent them. A run that hasn't updated for five
+minutes says *not heard from*, e.g. when the laptop that was uploading went offline.
+
+This needs every device to use the same projects folder (on the laptop: `\\<desktop name>\TPM Projects`).
 
 ## On your iPhone or iPad
 
@@ -255,6 +269,13 @@ month** in the sidebar: two months of the site in 3D with a split you slide betw
    from the ground surface (DTM) when processing made one, so trees, buildings and machines don't clutter it
    with little rings; pick *Surface (DSM)* to draw everything the drone saw. Backgrounds: elevation colours,
    the photo, shaded relief or plain; Letter or Tabloid pages.
+
+### The base under each pile
+
+The base (the ground under a pile, worked out from its toe line) is **chosen automatically for each pile**:
+a best-fit plane where the ground around the pile is even (it smooths out stones and small bumps on the toe
+line), otherwise a triangulated surface through the toe that follows uneven ground. The Selected pile
+panel and the report say which was used. Piles measured before keep the base they had.
 
 ### Detecting piles
 

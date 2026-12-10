@@ -1614,7 +1614,8 @@ class ProjectsPage(QtWidgets.QWidget):
                 m_ = muted(f"{s_.date}  ·  {what_}{now_}")
                 m_.setWordWrap(True)
                 bl_.addWidget(m_)
-                st_ = G.stage(s_, G.job_status_for(jobs_, s_.path))
+                from .liveboard import board as _board
+                st_ = G.stage(s_, G.job_status_for(jobs_, s_.path, _board().notes))
                 row_ = QtWidgets.QHBoxLayout()
                 row_.addWidget(stage_pill(st_))
                 reps_ = G.report_files(s_.path)

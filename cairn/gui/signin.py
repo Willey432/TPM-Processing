@@ -183,12 +183,27 @@ class ChangePasswordDialog(QtWidgets.QDialog):
         self.accept()
 
 
+REQUIRE_SIGNIN = False      # True: ask for a name and password every time the program opens
+
+
 def sign_in(parent=None, switching: bool = False) -> str:
     """Show the sign-in window; returns the name ("" if closed). Skipped (with the last name, or
     "Test") when CAIRN_NO_SIGNIN is set, for automated runs."""
     import os
     if os.environ.get("CAIRN_NO_SIGNIN"):
         name = os.environ.get("CAIRN_USER", "Test")
+        activity.set_user(name)
+        return name
+    if not switching and not REQUIRE_SIGNIN:
+        # Sign-in is switched off for now: open straight away, crediting work to the Windows user name
+        # (or the last person who signed in on this computer). File ▸ Switch user still signs someone in.
+        from .common import settings
+        import getpass
+        try:
+            win_user = getpass.getuser()
+        except Exception:  # noqa: BLE001
+            win_user = ""
+        name = str(settings().value("last_user", "") or win_user or "Unknown")
         activity.set_user(name)
         return name
     d = SignInDialog(parent, switching=switching)

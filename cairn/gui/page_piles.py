@@ -439,6 +439,15 @@ class PilesPage(QtWidgets.QWidget):
         fl.addRow("Base", self.f_method)
         fl.addRow("Base elevation", self.f_elev)
         fl.addRow("Base surface", self.ref_row)
+        # The base (the ground under the pile, drawn from its toe line) is chosen automatically for each pile;
+        # the choice is no longer offered here. The label says which one was used.
+        for w_ in (self.f_method, self.f_elev, self.ref_row):
+            fl.setRowVisible(w_, False)
+        self.f_base = muted("")
+        self.f_base.setWordWrap(True)
+        self.f_base.setToolTip("The ground under the pile is worked out from its toe line: a best-fit plane where "
+                               "the ground is even, otherwise a surface that follows the uneven ground.")
+        fl.insertRow(3, "Base", self.f_base)
         fl.addRow("Notes", self.f_notes)
         bh = QtWidgets.QHBoxLayout()
         self.btn_del = QtWidgets.QPushButton("Delete pile")
@@ -809,6 +818,13 @@ class PilesPage(QtWidgets.QWidget):
         self.f_notes.setText(pile.notes)
         self.f_elev.setEnabled(pile.base_method == "fixed")
         self.ref_row.setEnabled(pile.base_method == "surface")
+        from ..core.volumes import BASE_METHOD_SHORT as _bs
+        r_ = pile.result
+        if pile.base_method == "auto":
+            self.f_base.setText(f"Automatic: {_bs.get(r_.method, r_.method).lower()}" if r_ and r_.auto
+                                else "Automatic")
+        else:
+            self.f_base.setText(_bs.get(pile.base_method, pile.base_method) + " (set earlier)")
         self._loading_form = False
         self._show_result(pile)
 
@@ -975,7 +991,7 @@ class PilesPage(QtWidgets.QWidget):
         last = self.p.stockpiles[-1] if self.p.stockpiles else None
         pile = Stockpile(id=pid, name=str(pid), polygon=[tuple(map(float, q)) for q in pts],
                          material=last.material if last else "Unassigned",
-                         base_method=last.base_method if last and last.base_method != "fixed" else "tin")
+                         base_method="auto")
         self.p.stockpiles.append(pile)
         self.state.mark_dirty()
         old = self.selected
@@ -1337,7 +1353,7 @@ class PilesPage(QtWidgets.QWidget):
 
     def _base_for_new(self) -> str:
         last = self.p.stockpiles[-1] if self.p.stockpiles else None
-        return last.base_method if last and last.base_method != "fixed" else "tin"
+        return "auto"
 
     @staticmethod
     def _check_found(dsm, ortho, method, cands, progress, lo, hi=100):
@@ -1516,7 +1532,7 @@ class PilesPage(QtWidgets.QWidget):
             pid = self.p.next_pile_id()
             last = self.p.stockpiles[-1] if self.p.stockpiles else None
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
-                             base_method=last.base_method if last and last.base_method != "fixed" else "tin")
+                             base_method="auto")
             self._forget_aside(poly)
             self._unignore(poly)
             self.p.stockpiles.append(pile)
@@ -1596,7 +1612,7 @@ class PilesPage(QtWidgets.QWidget):
         aside = [c for c in cands if c.kind != "pile"]
         existing = [q for q in (_poly(p.polygon) for p in self.p.stockpiles) if q is not None]
         last = self.p.stockpiles[-1] if self.p.stockpiles else None
-        base = last.base_method if last and last.base_method != "fixed" else "tin"
+        base = "auto"
         added, known, notes = [], 0, []
         for c in piles:
             new = _poly(c.polygon)

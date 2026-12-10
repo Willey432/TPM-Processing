@@ -48,7 +48,8 @@ def pile_rows(project):
             "tons": u.mass_from_kg(tons) if r else None,
             "pm": u.volume_from_m3(r.uncertainty_m3) if r else None,
             "value": (u.mass_from_kg(tons) * mat.price_per_ton) if (r and mat.price_per_ton) else None,
-            "method": BASE_METHOD_SHORT.get(p.base_method, p.base_method),
+            "method": (f"Auto: {BASE_METHOD_SHORT.get(r.method, r.method)}" if r and getattr(r, "auto", False)
+                       else BASE_METHOD_SHORT.get(p.base_method, p.base_method)),
             "notes": p.notes, "stale": p.stale or r is None,
             "warnings": "; ".join(r.warnings) if r else "Not computed",
         })

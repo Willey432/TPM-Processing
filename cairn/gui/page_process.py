@@ -22,6 +22,11 @@ def L_section(name: str) -> str:
     return L.section_of(name) or L.DEFAULT_SECTION
 
 
+def _host() -> str:
+    import socket
+    return socket.gethostname()
+
+
 class ProcessPage(QtWidgets.QWidget):
     def __init__(self, state, parent=None):
         super().__init__(parent)
@@ -615,6 +620,7 @@ class ProcessPage(QtWidgets.QWidget):
             return
         p.odm_dir = wd
         self._run_info = {"name": p.name, "images": len(imgs), "preset": opt.preset}
+        self._live_path, self._live_images, self._live_t = p.path, len(imgs), 0.0
         from ..core import activity
         activity.log(p, activity.PROCESSING, "on this computer")
         self.state.mark_dirty()
@@ -739,7 +745,8 @@ class ProcessPage(QtWidgets.QWidget):
         worker = Worker(job, self)
         worker.progress.connect(self._node_progress)
         worker.done.connect(lambda outs: self._done(outs))
-        worker.failed.connect(lambda msg: (self._log("FAILED: " + msg), self._running(False), self.timer.stop()))
+        worker.failed.connect(lambda msg: (self._log("FAILED: " + msg), self._live("failed", force=True),
+                                           self._running(False), self.timer.stop()))
         self.node_worker = worker
         worker.start()
         self._running(True)
@@ -756,9 +763,41 @@ class ProcessPage(QtWidgets.QWidget):
         if text and (self.prog is None or self.prog.k < 0):
             self.stage.setText(text)
 
+    # ---- the run's live status, seen by every device (Status board, Processing queue, phone)
+    def _live(self, status: str = "processing", force: bool = False):
+        path = getattr(self, "_live_path", "")
+        if not path:
+            return
+        now = time.time()
+        if not force and now - getattr(self, "_live_t", 0.0) < 10:
+            return
+        self._live_t = now
+        from datetime import datetime, timedelta
+        from ..core.activity import current_user
+        from .liveboard import board
+        pct = self.prog.value() if self.prog is not None else 0.0
+        eta = ""
+        if status == "processing" and self.prog is not None and getattr(self, "t0", 0):
+            el = now - self.t0
+            left = max(60.0, (self.prog.expected_s - el) if pct < 5 else el * (100 - pct) / max(pct, 1))
+            eta = (datetime.now() + timedelta(seconds=left)).isoformat(timespec="minutes")
+        p = self.state.project
+        board().publish(path, status=status, progress=round(pct), stage=self.stage.text(), where=_host(),
+                        user=current_user(), images=getattr(self, "_live_images", 0), eta=eta,
+                        customer=p.report.customer, site=p.report.site, date=p.survey_date(), job="local")
+
+    def _live_end(self):
+        path = getattr(self, "_live_path", "")
+        if path:
+            from .liveboard import board
+            board().clear(path)
+        self._live_path = ""
+
     def _running(self, on: bool):
         self.btn_start.setEnabled(not on)
         self.btn_cancel.setEnabled(on)
+        if on:
+            self._live(force=True)
         p = self.state.project
         if on:
             p.close()                    # ODM replaces the last run's files: keep them closed until it ends
@@ -805,6 +844,8 @@ class ProcessPage(QtWidgets.QWidget):
         self._set_bar(0, animate=False)
 
     def _tick(self):
+        if self.is_processing() or (self.node_worker and self.node_worker.isRunning()):
+            self._live()
         if self.prog is not None:
             self._set_bar(self.prog.value())
             if self.prog.k >= 0 or self.prog.done:
@@ -844,6 +885,7 @@ class ProcessPage(QtWidgets.QWidget):
         if self.node_worker:
             self.node_worker.cancel()
         self._log("Cancelled.")
+        self._live_end()
         self.stage.setText("Cancelled")
         self._attached = False
         self._running(False)
@@ -856,6 +898,7 @@ class ProcessPage(QtWidgets.QWidget):
         self._log("Processing was started earlier and is still running in the background. Following it…")
         self._attached = True
         self._saw_finish = False
+        self._live_path, self._live_images, self._live_t = self.state.project.path, len(self.state.project.images), 0.0
         self._new_progress(len(self.state.project.images))
         self.t0 = time.time()
         self.elapsed.setText("")
@@ -908,12 +951,14 @@ class ProcessPage(QtWidgets.QWidget):
             if self._saw_finish and "dsm" in outs:
                 self._done(outs)
             else:
+                self._live("failed", force=True)
                 self.stage.setText("The background run stopped - see log")
                 QtWidgets.QMessageBox.warning(self, "Processing", "The processing that was running in the background "
                                               "stopped before finishing. The last lines of the log usually say why. "
                                               "Press Start processing to carry on from the last finished stage.")
             return
         if code != 0:
+            self._live("failed", force=True)
             if code == 137 or code == -9 or "Killed" in self.log.toPlainText()[-3000:]:
                 self.stage.setText("Ran out of memory - see log")
             else:
@@ -926,6 +971,7 @@ class ProcessPage(QtWidgets.QWidget):
 
     def _done(self, outs: dict):
         self.timer.stop()
+        self._live_end()
         info, self._run_info = self._run_info, None
         if info and "dsm" in outs and not self._attached and self.t0:
             try:

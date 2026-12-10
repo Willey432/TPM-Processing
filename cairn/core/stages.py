@@ -112,8 +112,18 @@ def jobs_by_path(queue) -> dict:
     return out
 
 
-def job_status_for(jobs: dict, path: str) -> str:
-    return jobs.get(os.path.normcase(os.path.abspath(path)), "") if path else ""
+def job_status_for(jobs: dict, path: str, live: dict | None = None) -> str:
+    """The survey's status in this computer's queue, else in any device's live note (livestatus)."""
+    if not path:
+        return ""
+    key = os.path.normcase(os.path.abspath(path))
+    st = jobs.get(key, "")
+    if st in ("queued", "held", "uploading", "processing", "downloading", "reporting"):
+        return st
+    if live:
+        from .livestatus import job_status
+        return job_status(live.get(key)) or st
+    return st
 
 
 # ---------------------------------------------------------------- what the survey is for

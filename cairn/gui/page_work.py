@@ -41,6 +41,9 @@ def stage_pill(stage: str) -> QtWidgets.QLabel:
     return lab
 
 
+B_ACTIVE = ("uploading", "processing", "downloading", "reporting")
+
+
 class _WorkBase(QtWidgets.QWidget):
     """Reads the survey library (Projects page) and the batch queue, and refreshes while shown."""
 
@@ -51,6 +54,8 @@ class _WorkBase(QtWidgets.QWidget):
         self.timer.timeout.connect(self._auto)
         self.timer.start(15_000)
         theme_bus().changed.connect(self.refresh)
+        from .liveboard import board
+        board().changed.connect(self._auto)
 
     def _pages(self) -> dict:
         return getattr(self.window(), "pages", {}) or {}
@@ -76,13 +81,17 @@ class _WorkBase(QtWidgets.QWidget):
         local = None
         if proc is not None and getattr(proc, "_run_info", None) and self.state.project.path:
             local = os.path.normcase(os.path.abspath(self.state.project.path))
+        from ..core import livestatus as LS
+        from .liveboard import board
+        notes = board().notes
         out = []
         for s in self.surveys():
             if s.error:
                 continue
             key = os.path.normcase(os.path.abspath(s.path))
             j = jobs.get(key)
-            st = G.stage(s, j.status if j else "")
+            js = j.status if j and j.status in ("queued", "held") + B_ACTIVE else ""
+            st = G.stage(s, js or LS.job_status(notes.get(key)))
             if key == local:
                 st = G.PROCESSING
             out.append((st, s, j))
@@ -227,7 +236,10 @@ class StatusPage(_WorkBase):
             for key, _t, sts, _pg, _tip in self.COLUMNS:
                 if st in sts:
                     groups[key].append((st, s, j))
-        sig = (T.get("surface"), tuple((k, tuple((st, s.path, s.mtime, int(j.progress) if j else -1)
+        from .liveboard import board as _b
+        sig = (T.get("surface"), tuple(sorted((k, v.get("status"), v.get("progress"), v.get("updated"))
+                                              for k, v in _b().notes.items())),
+               tuple((k, tuple((st, s.path, s.mtime, int(j.progress) if j else -1)
                                                 for st, s, j in v)) for k, v in groups.items()))
         if sig == self._sig:
             return
@@ -275,10 +287,26 @@ class StatusPage(_WorkBase):
         lay.addWidget(m)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(stage_pill(st))
-        if j is not None and st == G.PROCESSING:
+        from .liveboard import board
+        note = board().note(s.path)
+        if j is not None and st == G.PROCESSING and j.status in B_ACTIVE:
             row.addWidget(muted(f"{j.progress:.0f}%"))
         row.addStretch(1)
         lay.addLayout(row)
+        if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING):
+            from ..core import livestatus as LS
+            lv = muted(LS.describe(note))
+            lv.setWordWrap(True)
+            lv.setStyleSheet(lv.styleSheet() + f";background:transparent; font-size:12px; color:{T['accent_text']}")
+            lay.addWidget(lv)
+            if note.get("status") in B_ACTIVE:
+                bar = QtWidgets.QProgressBar()
+                bar.setRange(0, 100)
+                bar.setValue(int(note.get("progress") or 0))
+                bar.setTextVisible(False)
+                bar.setFixedHeight(4)
+                bar.setStyleSheet("QProgressBar{min-height:4px;max-height:4px;}")
+                lay.addWidget(bar)
         ll = last_line(s)
         if ll:
             who = muted(ll)

@@ -22,6 +22,11 @@ def status_color(status: str) -> str:
 COLS = ["#", "Site", "Customer", "Images", "Status", "Progress", "Server", "Est. time", "Done", "Details"]
 
 
+def _host() -> str:
+    import socket
+    return socket.gethostname()
+
+
 def default_queue_path() -> str:
     return os.path.join(documents_folder("Batch"), "queue.json")
 
@@ -334,6 +339,10 @@ class BatchPage(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(700)
+        from .liveboard import board
+        self._live_sent: set = set()
+        self._live_t = 0.0
+        board().changed.connect(self._live_changed)
         self._fill_nodes()
         self._render()
         if any(j.status in B.ACTIVE for j in self.q.jobs) and self.q.nodes:
@@ -343,7 +352,51 @@ class BatchPage(QtWidgets.QWidget):
     def _changed(self, _job=None):
         self._dirty = True               # called from worker threads; the timer repaints
 
+    def _live_changed(self):
+        self._srv_sig = None
+        self._dirty = True
+
+    def _publish_live(self, force=False):
+        """Tell every device how this computer's queue is doing (see core/livestatus)."""
+        import time as _t
+        if not force and _t.time() - self._live_t < 5:
+            return
+        self._live_t = _t.time()
+        from .liveboard import board
+        fc = getattr(self, "_forecast", {}) or {}
+        with self.q.lock:
+            jobs = list(self.q.jobs)
+            names = {n.url: n.label or n.url.split("://", 1)[-1] for n in self.q.nodes}
+        cols = self.device_jobs(jobs, fc)
+        pos = {}
+        for url, items in cols.items():
+            k = 0
+            for j in items:
+                if j.status == "queued":
+                    k += 1
+                    pos[j.id] = (k, url)
+                else:
+                    pos[j.id] = (0, url)
+        now_sent = set()
+        for j in jobs:
+            if not j.project_path:
+                continue
+            if j.status in ("queued", "held", "failed") + B.ACTIVE:
+                f = fc.get(j.id)
+                k, url = pos.get(j.id, (0, j.node or j.node_pref))
+                board().publish(j.project_path, status=j.status, progress=round(j.progress or 0),
+                                stage=j.message, where=names.get(j.node or url, "") or "the first free device",
+                                user=j.added_by, images=j.image_count, position=k,
+                                eta=f.done.isoformat(timespec="minutes") if f and f.done else "",
+                                customer=j.customer, site=j.site, date=os.path.basename(os.path.dirname(j.project_path)),
+                                job=j.id, error=j.message if j.status == "failed" else "")
+                now_sent.add(j.project_path)
+        for path in self._live_sent - now_sent:
+            board().clear(path)
+        self._live_sent = now_sent
+
     def _tick(self):
+        self._publish_live(force=self._dirty)
         if self._dirty:
             self._dirty = False
             self._render()
@@ -449,7 +502,9 @@ class BatchPage(QtWidgets.QWidget):
     def _render_servers(self, jobs, node_list, names, fc):
         """One column per device: what it is running and what waits for it, each with when it is done."""
         cols = self.device_jobs(jobs, fc)
-        sig = (T.get("surface"), self._sel_id, tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
+        from .liveboard import board
+        sig = (tuple(sorted((k, v.get("status"), v.get("progress"), v.get("updated")) for k, v in board().notes.items())),
+               T.get("surface"), self._sel_id, tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
                                                                fc[j.id].done.strftime("%d%H%M") if j.id in fc and fc[j.id].done else "")
                                                               for j in v)) for u, v in cols.items()))
         if sig == self._srv_sig:
@@ -460,17 +515,86 @@ class BatchPage(QtWidgets.QWidget):
             if it.widget():
                 it.widget().hide()
                 it.widget().deleteLater()
-        if not node_list:
+        if not node_list and not self._remote_runs(jobs):
             e = muted("No processing devices yet. Open <b>Devices and servers</b> below and add your processing "
                       "server (the desktop running processing_server.bat).")
             e.setWordWrap(True)
             self.srv_lay.addWidget(e, 1)
             return
+        remote = self._remote_runs(jobs)
+        shown = set()
         for url, items in cols.items():
-            self.srv_lay.addWidget(self._device_column(url, names.get(url, "Waiting for a device"), items, fc), 1)
+            name = names.get(url, "Waiting for a device")
+            extra = remote.get(name.lower(), [])
+            shown.add(name.lower())
+            self.srv_lay.addWidget(self._device_column(url, name, items, fc, extra), 1)
+        for key, extra in remote.items():
+            if key not in shown:
+                self.srv_lay.addWidget(self._device_column(None, extra[0].get("where") or "Another device", [], fc,
+                                                           extra), 1)
         self.srv_lay.addStretch(0)
 
-    def _device_column(self, url, name, items, fc):
+    def _remote_runs(self, jobs) -> dict:
+        """{device name (lower case): [live note, …]} of runs this computer's queue does not hold:
+        surveys processed on other computers or sent by other devices."""
+        from .liveboard import board
+        mine = {j.id for j in jobs}
+        mine_paths = {os.path.normcase(os.path.abspath(j.project_path)) for j in jobs if j.project_path
+                      and j.status in ("queued", "held", "failed") + B.ACTIVE}
+        out: dict = {}
+        for key, n in board().notes.items():
+            if n.get("job") in mine or key in mine_paths:
+                continue
+            if n.get("job") == "local" and n.get("device") == _host() and self._local_running():
+                continue
+            out.setdefault((n.get("where") or "Another device").lower(), []).append(n)
+        for v in out.values():
+            v.sort(key=lambda n: (0 if n.get("status") in B.ACTIVE else 1, n.get("position") or 0))
+        return out
+
+    def _local_running(self) -> bool:
+        pr = (getattr(self.window(), "pages", {}) or {}).get("process")
+        return bool(pr and getattr(pr, "_live_path", ""))
+
+    def _remote_row(self, n):
+        """A run from another device: shown, not moved (it is moved on the device that sent it)."""
+        from ..core import livestatus as LS
+        row = QtWidgets.QFrame()
+        row.setObjectName("jobrow")
+        row.setStyleSheet(f"QFrame#jobrow {{ background:{T['surface2']}; border:1px dashed {T['border2']}; "
+                          "border-radius:10px; } QFrame#jobrow QLabel { background: transparent; }")
+        v = QtWidgets.QVBoxLayout(row)
+        v.setContentsMargins(10, 6, 8, 7)
+        v.setSpacing(1)
+        run = n.get("status") in B.ACTIVE
+        place = " › ".join(x for x in (n.get("customer"), n.get("site")) if x) or n.get("rel", "")
+        t = QtWidgets.QLabel(("▶ " if run else "") + place)
+        t.setStyleSheet("font-weight:600")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        bits = [x for x in (n.get("date"), f"{n['images']:,} photos" if n.get("images") else "") if x]
+        m = muted(" · ".join(bits + [LS.describe(n)]))
+        m.setWordWrap(True)
+        v.addWidget(m)
+        if n.get("status") == "failed" and n.get("error"):
+            e = QtWidgets.QLabel(n["error"])
+            e.setWordWrap(True)
+            e.setStyleSheet(f"color:{STATUS['critical']}")
+            v.addWidget(e)
+        src = f"Sent from {n.get('device')}" if n.get("job") != "local" else f"Started on {n.get('device')}"
+        v.addWidget(muted(src + " · change it there"))
+        if run:
+            bar = QtWidgets.QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(int(n.get("progress") or 0))
+            bar.setTextVisible(False)
+            bar.setFixedHeight(4)
+            bar.setStyleSheet("QProgressBar{min-height:4px;max-height:4px;}")
+            v.addWidget(bar)
+        row.setToolTip(n.get("path", ""))
+        return row
+
+    def _device_column(self, url, name, items, fc, extra=()):
         fr = QtWidgets.QFrame()
         fr.setObjectName("devcol")
         fr.setMinimumWidth(330)
@@ -488,16 +612,23 @@ class BatchPage(QtWidgets.QWidget):
         top.addWidget(nm)
         top.addStretch(1)
         last = max((fc[j.id].done for j in items if j.id in fc and fc[j.id].done), default=None)
-        top.addWidget(muted(f"{len(items)} in queue · clear {W.when_text(last)}" if items else "Free"))
+        busy = len(items) + len(extra)
+        top.addWidget(muted(f"{busy} in queue" + (f" · clear {W.when_text(last)}" if last else "") if busy else "Free"))
         fl.addLayout(top)
         if url:
             st = self._node_state.get(url, "") if hasattr(self, "_node_state") else ""
             sub = muted(url.split("://", 1)[-1] + (f" · {st}" if st else ""))
             fl.addWidget(sub)
         waiting = [j for j in items if j.status in ("queued", "held")]
+        for n in extra:
+            if n.get("status") in B.ACTIVE:
+                fl.addWidget(self._remote_row(n))
         for j in items:
             fl.addWidget(self._job_row(j, fc.get(j.id), url, waiting))
-        if not items:
+        for n in extra:
+            if n.get("status") not in B.ACTIVE:
+                fl.addWidget(self._remote_row(n))
+        if not items and not extra:
             fl.addWidget(muted("Nothing queued on this device."))
         fl.addStretch(1)
         return fr

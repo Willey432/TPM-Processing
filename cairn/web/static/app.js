@@ -208,6 +208,8 @@ function viewStatus() {
       const c = h(`<div class="scard"><div class="t">${esc(place(s))}</div>
         <div class="row small" style="margin-top:3px"><span class="muted">${esc(s.section)} · ${esc(s.date)}</span><span class="spacer"></span>
         ${s.work_label && s.stage !== "needs_processing" ? `<span class="pill">${esc(s.work_label)}</span>` : ""}${pill(s)}</div>
+        ${s.live ? `<div class="l" style="color:var(--accent-text)">${esc(s.live)}</div>` : ""}
+        ${s.live_progress != null ? `<div style="height:4px;border-radius:2px;background:var(--surface2);margin-top:5px"><div style="height:4px;border-radius:2px;background:var(--accent);width:${Number(s.live_progress)}%"></div></div>` : ""}
         ${s.last ? `<div class="l">${esc(s.last)}</div>` : ""}</div>`);
       c.onclick = () => openS(s.id);
       col.appendChild(c);
