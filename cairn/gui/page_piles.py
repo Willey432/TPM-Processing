@@ -11,7 +11,7 @@ from .. import APP_NAME, project_filter
 from ..core.mapping import HEIGHT_CMAP
 from ..core.project import Stockpile, ink_on, valid_color
 from ..core.volumes import BASE_METHODS
-from .common import ColorButton, Segmented, T, h1, hint, muted, nitem, run_task, settings, titem
+from .common import ColorButton, Segmented, WrapBar, T, h1, hint, muted, nitem, run_task, settings, titem
 from .mapview import MapCanvas, MapPanel, rgba_from_cmap
 
 VIEWS = [("2d", "Map"), ("both", "Map + 3D"), ("3d", "3D")]
@@ -56,12 +56,13 @@ MAX_CHECKED = 20          # piles whose outline is double-checked after a box or
 
 
 def ask_outlines() -> bool:
-    return settings().value("detect_ask", "true") in ("true", True)
+    """Detecting never stops to ask which outline looks best: it takes the best one by itself."""
+    return False
 
 
 def confirm_clicks() -> bool:
-    """Show the outline (and any others it could be) after every Detect click."""
-    return settings().value("detect_confirm", "true") in ("true", True)
+    """A Detect click adds the pile's best outline straight away (no window to confirm it)."""
+    return False
 
 
 NOT_A_PILE = "not a pile"           # what _pick_outline returns when the user says so
@@ -196,7 +197,7 @@ class PilesPage(QtWidgets.QWidget):
         ll = QtWidgets.QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(0)
-        tb = QtWidgets.QToolBar()
+        tb = WrapBar()
         tb.setIconSize(QtCore.QSize(16, 16))
         self.toolbar = tb
         # view: an Apple-style segmented switch (the actions stay for the 3 shortcut and old code)
@@ -240,18 +241,6 @@ class PilesPage(QtWidgets.QWidget):
                      "over), or compare with last survey")
         a.triggered.connect(self.from_last_survey)
         fm.addSeparator()
-        a = fm.addAction("Ask me when an outline is in doubt")
-        a.setCheckable(True)
-        a.setChecked(ask_outlines())
-        a.setToolTip("When the ground can be read more than one way (two humps that may be one pile or two, "
-                     "a pile that may carry on past higher ground), show the possible outlines and let you pick")
-        a.toggled.connect(lambda on: settings().setValue("detect_ask", bool(on)))
-        a = fm.addAction("Show me the outline after each Detect click")
-        a.setCheckable(True)
-        a.setChecked(confirm_clicks())
-        a.setToolTip("After a click with 🎯 Detect, show the outline found (and any other way the pile could be "
-                     "outlined) so you can use it, pick another, or mark it Not a pile")
-        a.toggled.connect(lambda on: settings().setValue("detect_confirm", bool(on)))
         self.act_forget_ignored = fm.addAction("Forget the spots marked Not a pile")
         self.act_forget_ignored.setToolTip("Searches leave out what you marked Not a pile. This lets them find "
                                            "those spots again.")
@@ -270,9 +259,13 @@ class PilesPage(QtWidgets.QWidget):
         self.act_edit = tb.addAction("⬚ Edit toe")
         self.act_edit.setCheckable(True)
         self.act_edit.setShortcut("E")
-        self.act_edit.setToolTip("Drag the selected pile's toe points, on the map or in 3D. Click an edge (map) or "
-                                 "double-click the ground (3D) to add a point; right-click a point to remove it. (E)")
+        self.act_edit.setToolTip("On: click a pile and drag its toe points, on the map or in 3D. Click an edge (map) "
+                                 "or double-click the ground (3D) to add a point; right-click a point to remove it. "
+                                 "It is on whenever no other tool is. (E)")
         self.act_edit.toggled.connect(self._edit_toggled)
+        self.act_edit.blockSignals(True)
+        self.act_edit.setChecked(True)           # click a pile, edit its toe: no extra step
+        self.act_edit.blockSignals(False)
         spacer = QtWidgets.QWidget()
         spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -345,6 +338,7 @@ class PilesPage(QtWidgets.QWidget):
         c.measure_fmt = self._measure_text
         from .toe3d import SiteView3D
         self.view3d = SiteView3D()
+        self.view3d.set_edit(self.act_edit.isChecked())
         self.view3d.pileClicked.connect(lambda pid: self.select(pid, zoom3d=False))
         self.view3d.pileEdited.connect(self._pile_edited_3d)
         self.view3d.polygonFinished.connect(self._new_polygon)
@@ -1047,8 +1041,10 @@ class PilesPage(QtWidgets.QWidget):
                 self.map.canvas.setFocus()
             elif self.view3d.view is not None:
                 self.view3d.view.setFocus()
-        elif self.map.canvas.mode == MapCanvas.MODE_DRAW:
-            self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+        else:
+            if self.map.canvas.mode == MapCanvas.MODE_DRAW:
+                self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+            self._back_to_edit()
         self.view3d.set_draw(on)
 
     def _measure_toggled(self, on):
@@ -1058,8 +1054,16 @@ class PilesPage(QtWidgets.QWidget):
             self.act_detect.setChecked(False)
             self.map.canvas.set_mode(MapCanvas.MODE_MEASURE)
             self.map.canvas.setFocus()
-        elif self.map.canvas.mode == MapCanvas.MODE_MEASURE:
-            self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+        else:
+            if self.map.canvas.mode == MapCanvas.MODE_MEASURE:
+                self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+            self._back_to_edit()
+
+    def _back_to_edit(self):
+        """No tool on any more: clicking a pile edits its toe again."""
+        if not any(a.isChecked() for a in (self.act_draw, self.act_measure, self.act_detect, self.act_edit)):
+            QtCore.QTimer.singleShot(0, lambda: None if any(a.isChecked() for a in (
+                self.act_draw, self.act_measure, self.act_detect)) else self.act_edit.setChecked(True))
 
     def _edit_toggled(self, on):
         if on:
@@ -1082,8 +1086,10 @@ class PilesPage(QtWidgets.QWidget):
                 self.map.canvas.setFocus()
             elif self.view3d.view is not None:
                 self.view3d.view.setFocus()
-        elif self.map.canvas.mode == MapCanvas.MODE_DETECT:
-            self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+        else:
+            if self.map.canvas.mode == MapCanvas.MODE_DETECT:
+                self.map.canvas.set_mode(MapCanvas.MODE_NONE)
+            self._back_to_edit()
         self.view3d.set_detect(on)
         self.detect_hint.setVisible(on and self.map.isVisible())
 

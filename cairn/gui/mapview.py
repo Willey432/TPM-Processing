@@ -9,7 +9,7 @@ from shapely.geometry import Point, Polygon
 from ..core.surface import hillshade
 from ..core.elevation import SCALES, STRETCHES, ElevationStyle, colormap, elevation_rgba
 
-from .common import T as _T
+from .common import T as _T, WrapBar
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=True, background=_T["plot_bg"], foreground=_T["plot_fg"])
 
 INK = "#191919"
@@ -396,8 +396,9 @@ class MapCanvas(pg.PlotWidget):
         self.end_edit()
         if pid not in self.pile_items:
             return
-        coords = self.pile_items[pid][2]
-        roi = pg.PolyLineROI(coords, closed=True, pen=_pen("#ffcc00", 2.5),
+        from ..core.volumes import edit_points
+        coords = edit_points(self.pile_items[pid][2])      # few enough points to grab (shape kept)
+        roi = pg.PolyLineROI(coords, closed=True, pen=_pen("#ffcc00", 2.5), movable=False,
                              handlePen=_pen("#191919", 1.5), handleHoverPen=_pen("#ff3b30", 2))
         roi.setZValue(60)
         self.vb.addItem(roi)
@@ -696,7 +697,7 @@ class MapPanel(QtWidgets.QWidget):
         super().__init__(parent)
         self.state = state
         self.canvas = MapCanvas(self)
-        self.toolbar = QtWidgets.QToolBar()
+        self.toolbar = WrapBar()
         self.toolbar.setIconSize(QtCore.QSize(16, 16))
         self.layer_combo = QtWidgets.QComboBox()
         self.layer_combo.addItems(["Orthomosaic", "Elevation", "Hillshade"])

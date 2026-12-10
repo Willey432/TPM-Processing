@@ -1035,3 +1035,47 @@ class ClickCard(QtWidgets.QFrame):
         if e.button() == QtCore.Qt.LeftButton and self.rect().contains(e.position().toPoint()):
             self.clicked.emit()
         super().mouseReleaseEvent(e)
+
+
+class WrapBar(QtWidgets.QWidget):
+    """A toolbar that wraps onto another line when the window is narrow, instead of hiding its last buttons
+    behind a small » arrow (QToolBar does that, and the buttons were easy to miss). Same calls as QToolBar:
+    addAction(text or QAction), addWidget(widget), addSeparator()."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("wrapbar")
+        self._lay = FlowLayout(self, spacing=3)
+        self._lay.setContentsMargins(4, 2, 4, 2)
+        self._buttons: dict = {}
+
+    def setIconSize(self, _size):  # noqa: N802  (kept for QToolBar code)
+        pass
+
+    def addWidget(self, w):  # noqa: N802
+        self._lay.addWidget(w)
+        return w                          # (like QToolBar's action: setVisible() hides it)
+
+    def addAction(self, a, *args):  # noqa: N802
+        if isinstance(a, str):
+            a = QtGui.QAction(a, self)
+        b = QtWidgets.QToolButton()
+        b.setAutoRaise(True)
+        b.setDefaultAction(a)
+        b.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        b.setVisible(a.isVisible())
+        a.changed.connect(lambda b=b, a=a: b.setVisible(a.isVisible()))
+        self._buttons[a] = b
+        self._lay.addWidget(b)
+        return a
+
+    def widgetForAction(self, a):  # noqa: N802
+        return self._buttons.get(a)
+
+    def addSeparator(self):  # noqa: N802
+        s = QtWidgets.QFrame()
+        s.setObjectName("wrapsep")
+        s.setFixedSize(13, 22)
+        s.setStyleSheet(f"QFrame#wrapsep {{ border:none; border-left:1px solid {T['border2']}; margin:0 6px; }}")
+        self._lay.addWidget(s)
+        return s

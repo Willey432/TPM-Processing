@@ -105,8 +105,13 @@ def test_photos_and_processing_page(tmp_path, monkeypatch):
     # start: goes to the server through the batch queue with this page's settings
     page.preset.setCurrentIndex(page.preset.findData("max"))
     state.dirty = False
+    gcp = page.gcp_file()
+    sent_path = state.project.path
     page.start()
     path, url, kw = host.pages["batch"].sent[-1]
-    assert url == "http://desktop:3000" and kw["preset"] == "max" and kw["gcp_file"] == page.gcp_file()
+    assert url == "http://desktop:3000" and kw["preset"] == "max" and kw["gcp_file"] == gcp
+    # the page is then free for the next flight: a new, empty survey
+    assert path == sent_path and not state.project.path and not state.project.images
+    assert "was sent to Desktop" in page.log.toPlainText()
     host.close()
     state.project.close()

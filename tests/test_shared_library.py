@@ -142,3 +142,23 @@ class _Settings:
 
     def setValue(self, k, v):  # noqa: N802
         self.store[k] = v
+
+
+def test_a_survey_sent_for_processing_finds_its_piles_only_from_an_earlier_survey(tmp_path, appdata):
+    """No earlier survey of the site: nothing is auto-detected. An earlier one with piles: it is the
+    template (its piles are looked for where they were)."""
+    from cairn.core import batch as B
+    from cairn.core import library as L
+    from cairn.core.project import Project, Stockpile
+    root = str(tmp_path / "lib")
+    first = L.create_survey(root, "Acme", "North Pit", "2026-10-14")
+    assert B.earlier_survey_with_piles(first) == ""
+    first.stockpiles = [Stockpile(id=1, name="Sand", polygon=[(0, 0), (5, 0), (5, 5)], material="Sand")]
+    first.save()
+    nov = L.create_survey(root, "Acme", "North Pit", "2026-11-12")
+    other_site = L.create_survey(root, "Acme", "South Pit", "2026-11-12")
+    assert B.earlier_survey_with_piles(nov) == first.path
+    assert B.earlier_survey_with_piles(other_site) == ""
+    assert B.earlier_survey_with_piles(first) == ""          # nothing earlier than itself
+    for p in (first, nov, other_site):
+        p.close()

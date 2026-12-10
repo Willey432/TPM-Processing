@@ -610,6 +610,9 @@ class ProcessPage(QtWidgets.QWidget):
         if not self.devices.is_local():
             self.send_to_server()
             return
+        if self.engine.currentData() == "nodeodm" and self.node_url.text().strip():
+            self.send_to_server(self._queue_node())       # a processing server: through the queue too
+            return
         opt = self.options()
         p.processing = opt.to_dict()
         p.processing["extra_args"] = self.extra.text().strip()
@@ -708,12 +711,38 @@ class ProcessPage(QtWidgets.QWidget):
         self.proc.start(cmd[0], cmd[1:])
         self._running(True)
 
-    def send_to_server(self):
-        """Hand the survey to the batch queue for the chosen server, with this page's settings."""
+    def _queue_node(self):
+        """The processing server set under Advanced (engine: processing server), as a queue device:
+        (url, name). It is added to the queue's servers if it isn't one yet."""
+        from ..core import batch as B
+        url = self.node_url.text().strip()
+        if "://" not in url:
+            url = "http://" + url
+        bp = getattr(self.window(), "pages", {}).get("batch")
+        if bp is None:
+            return None
+        for n in bp.q.nodes:
+            if n.url.rstrip("/") == url.rstrip("/"):
+                return n.url, n.name
+        from ..core import serverhost as SH
+        label = "This computer" if SH.is_this_computer(url) else url.split("://", 1)[-1].split(":")[0]
+        with bp.q.lock:
+            bp.q.nodes.append(B.Node(url, odm.clean_token(self.node_token.text()), label=label))
+            bp.q.save()
+        bp._fill_nodes()
+        return url, label
+
+    def send_to_server(self, target=None):
+        """Hand the survey to the batch queue for the chosen server, with this page's settings; then this
+        page starts a new survey (the run is followed on the Processing queue and Status pages)."""
         p = self.state.project
-        d = self.devices.selected()
         win = self.window()
         bp = getattr(win, "pages", {}).get("batch")
+        if target is not None:
+            from types import SimpleNamespace
+            d = SimpleNamespace(url=target[0], name=target[1])
+        else:
+            d = self.devices.selected()
         if d is None or bp is None:
             return
         if self.state.dirty and hasattr(win, "save_project") and not win.save_project():
@@ -732,14 +761,29 @@ class ProcessPage(QtWidgets.QWidget):
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "Process", str(exc))
             return
-        self.log.clear()
-        self._log(f"Sent to {d.name} through the batch queue ({job.image_count or len(p.images):,} photos"
-                  + (", with GCPs" if opt.gcp_file else "") + ").")
-        self._log("The photos upload in the background. You can follow it on the Processing queue page, or close "
-                  f"{APP_NAME} once the upload is done: the results come back into this survey.")
-        self.stage.setText(f"Sent to {d.name} · see the Processing queue page")
-        self.state.status.emit(f"{job.site}: sending the photos to {d.name}…")
+        n = job.image_count or len(p.images)
+        self.state.status.emit(f"{job.site}: sent to {d.name} ({n:,} photos). Follow it on the Processing queue "
+                               "and Status pages; the results come back into the survey.")
+        self._fresh_page(f"✓ {job.site} was sent to {d.name} ({n:,} photos"
+                         + (", with GCPs" if opt.gcp_file else "") + "). It is on the Processing queue and "
+                         "Status pages, and its results come back into the survey by themselves.\n\n"
+                         "Add the next flight's photos to start another survey.")
         QtCore.QTimer.singleShot(500, self.devices.refresh)
+
+    def _fresh_page(self, message: str = ""):
+        """Start a new, empty survey on this page (the one just sent is saved and on its way)."""
+        from ..core.project import Project
+        from .common import settings as _settings
+        np_ = Project()
+        np_.units = _settings().value("default_units", "us")
+        self.state.set_project(np_)
+        self.state.dirty = False
+        self.log.clear()
+        if message:
+            self._log(message)
+        self.stage.setText("Idle")
+        self._set_bar(0, animate=False)
+        self.elapsed.setText("")
 
     def _start_nodeodm(self, imgs, opt, wd):
         from .common import Worker

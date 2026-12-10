@@ -246,7 +246,9 @@ class BatchQueue:
         info = survey_job_info(path)
         if not info["images_dir"]:
             raise RuntimeError("This survey has no photos. Add the flight's photos on the Photos & processing page first.")
-        kw.setdefault("auto_detect", True)
+        # piles are found only from the site's previous survey (where they were last time); with no
+        # previous survey nothing is auto-detected: the piles are outlined on the Stockpiles page
+        kw.setdefault("auto_detect", False)
         from .activity import current_user
         kw.setdefault("added_by", current_user())
         return self.add_job(info["site"], info["images_dir"], customer=info["customer"], template=info["previous"],
@@ -329,10 +331,39 @@ def survey_job_info(project_path: str) -> dict:
         if imgs and not images_dir:
             images_dir = os.path.commonpath([os.path.dirname(f) for f in imgs])
         prev = p.previous_survey if p.previous_survey and os.path.exists(p.previous_survey) else ""
+        if not prev:
+            prev = earlier_survey_with_piles(p)
         return {"customer": customer, "site": site or p.name, "images_dir": images_dir, "previous": prev,
                 "n_images": len(imgs)}
     finally:
         p.close()
+
+
+def earlier_survey_with_piles(p) -> str:
+    """The same site's latest earlier survey that has piles outlined (found in the site's folder), or ''.
+    A new survey's piles are found where that one's were."""
+    from . import library as L
+    folder = os.path.dirname(os.path.abspath(p.path))
+    site_dir = ""
+    for up in (os.path.dirname(folder), os.path.dirname(os.path.dirname(folder))):   # <site>/<section>/<date>
+        if os.path.exists(os.path.join(up, L.SITE_MARK)):
+            site_dir = up
+            break
+    if not site_dir:
+        return ""
+    customer, site = p.customer_site()
+    found = []
+    for f in L.find_projects(site_dir):
+        if os.path.normcase(os.path.abspath(f)) == os.path.normcase(os.path.abspath(p.path)):
+            continue
+        try:
+            info = L.read_survey(f)
+        except Exception:  # noqa: BLE001
+            continue
+        if info.piles:
+            found.append(info)
+    best = L.find_previous(found, customer, site, p.survey_date(), exclude=p.path)
+    return best.path if best else ""
 
 
 # ----------------------------------------------------------------- delivery

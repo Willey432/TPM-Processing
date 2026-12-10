@@ -322,3 +322,35 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     if keep_grids:
         return res, VolumeGrids(grid=grid, base=base, dh=dh, mask=mask)
     return res
+
+
+def edit_points(coords, max_points: int = 60, max_area_change: float = 0.01) -> list[tuple[float, float]]:
+    """A toe outline with few enough points to drag by hand. Detected outlines follow the ground cell by
+    cell (hundreds of points, too close together to grab); this keeps the shape (the area changes by at
+    most ``max_area_change``) with at most about ``max_points`` points."""
+    pts = [(float(x), float(y)) for x, y in coords]
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    if len(pts) <= max_points:
+        return pts
+    try:
+        poly = Polygon(pts)
+        if not poly.is_valid:
+            poly = make_valid(poly)
+            if poly.geom_type != "Polygon":
+                poly = max(getattr(poly, "geoms", [poly]), key=lambda g: g.area)
+        area = poly.area
+        size = math.sqrt(max(area, 1e-9))
+    except Exception:  # noqa: BLE001
+        return pts
+    best = pts
+    tol = size * 0.002
+    for _ in range(14):
+        s = poly.simplify(tol, preserve_topology=True)
+        if s.is_empty or s.geom_type != "Polygon" or abs(s.area - area) > max_area_change * area:
+            break
+        best = [(float(x), float(y)) for x, y in list(s.exterior.coords)[:-1]]
+        if len(best) <= max_points:
+            break
+        tol *= 1.6
+    return best if len(best) >= 3 else pts

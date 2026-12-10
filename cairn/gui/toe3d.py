@@ -28,7 +28,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.surface import hillshade
-from .common import T, ValueCombo, Worker, muted, settings
+from .common import T, ValueCombo, WrapBar, Worker, muted, settings
 
 PICK_PX = 11          # how close (screen pixels) a click must be to grab a handle
 CLICK_PX = 5          # a press and release closer than this is a click, not a drag
@@ -282,7 +282,7 @@ class SiteView3D(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        bar = QtWidgets.QToolBar()
+        bar = WrapBar()
         bar.setIconSize(QtCore.QSize(16, 16))
         bar.addWidget(QtWidgets.QLabel(" 3D  "))
         self.mode = QtWidgets.QComboBox()
@@ -811,7 +811,8 @@ class SiteView3D(QtWidgets.QWidget):
             self.edit_pts = np.zeros((0, 2))
             return
         if self._drag is None:
-            self.edit_pts = np.array(pile.polygon, float)
+            from ..core.volumes import edit_points
+            self.edit_pts = np.array(edit_points(pile.polygon) if self.editing else pile.polygon, float)
         xyz = self.drape(self.edit_pts)
         r, g, b, _ = self._rgb(self.project.pile_color(pile))
         sel.setData(pos=xyz, color=(r, g, b, 1.0))
