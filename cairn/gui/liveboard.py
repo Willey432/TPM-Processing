@@ -7,7 +7,7 @@ from PySide6 import QtCore
 
 from ..core import livestatus as LS
 
-POLL_MS = 10_000
+POLL_MS = 3_000
 
 
 class LiveBoard(QtCore.QObject):

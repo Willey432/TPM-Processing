@@ -139,6 +139,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self._prime_opengl()
         self.state.set_project(Project())
         self.nav.setCurrentRow(0)
+        from .library_sync import library_sync
+        sync = library_sync()
+        sync.skip_fn = self._sync_skip
+        sync.status.connect(self.status_lbl.setText)
+        sync.synced.connect(lambda _done: self.pages["projects"].scan(force=True))
+
+    def _sync_skip(self):
+        """Surveys not to copy up yet: the one open here, and any being processed."""
+        out = [self.state.project.path] if self.state.project.path else []
+        pr = self.pages.get("process")
+        if pr is not None and getattr(pr, "_live_path", ""):
+            out.append(pr._live_path)
+        try:
+            from ..core import batch as B
+            out += [j.project_path for j in self.pages["batch"].q.jobs
+                    if j.project_path and j.status in ("queued", "held") + B.ACTIVE]
+        except Exception:  # noqa: BLE001
+            pass
+        return out
 
     # ------------------------------------------------------------- menus
     def _build_menus(self):
@@ -273,7 +292,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.load(f)
 
     def load(self, path):
-        from ..core import editlock
+        from ..core import editlock, libsync
+        moved = libsync.synced_target(path)
+        if moved:                       # this computer's old copy: the survey now lives in the shared library
+            path = moved
         other = editlock.holder(path)
         if other is not None:
             box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
@@ -292,11 +314,52 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, APP_NAME, f"Could not open project:\n{exc}")
             return
         missing = [x for x in (p.dsm_path, p.ortho_path) if x and not os.path.exists(x)]
+        if not self._fetch_from_server(p):
+            p.close()
+            return
         self.state.set_project(p)
         self._push_recent(os.path.abspath(path))
         self.show_page("piles" if p.stockpiles or p.dsm_path else "process")
         if missing:
             QtWidgets.QMessageBox.warning(self, APP_NAME, "These files were not found (moved?):\n" + "\n".join(missing))
+
+    def _fetch_from_server(self, p) -> bool:
+        """A survey in the shared library: bring its point cloud and surfaces to this computer first (only
+        what changed since last time). False if the user stopped it."""
+        from ..core import remotecache as RC
+        from .common import Worker
+        files = RC.survey_files(p)
+        todo = RC.to_fetch(files)
+        if not todo:
+            return True
+        size = sum(s_ for _f, s_ in todo)
+        dlg = QtWidgets.QProgressDialog(f"Getting {p.name} from the server ({RC.human(size)})…", "Open without them",
+                                        0, 100, self)
+        dlg.setWindowTitle("Shared library")
+        dlg.setWindowModality(QtCore.Qt.WindowModal)
+        dlg.setMinimumDuration(300)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        res = {}
+        w = Worker(lambda progress: RC.fetch_all(files, progress, lambda: w.cancelled), self)
+        w.progress.connect(lambda v, t: (dlg.setValue(max(0, min(100, v))), dlg.setLabelText(
+            f"Getting {p.name} from the server…\n{t}")))
+        w.done.connect(lambda _n: res.setdefault("ok", True))
+        w.failed.connect(lambda msg: res.setdefault("err", msg))
+        w.finished.connect(dlg.reset)
+        dlg.canceled.connect(lambda: (w.cancel(), RC.SKIP.update(os.path.normcase(os.path.abspath(f))
+                                                                for f, _s in todo)))
+        w.start()
+        loop = QtCore.QEventLoop()
+        w.finished.connect(loop.quit)
+        if w.isRunning():
+            loop.exec()
+        dlg.close()
+        if "err" in res and "cancel" not in res["err"].lower():
+            QtWidgets.QMessageBox.warning(self, "Shared library", "Some files couldn't be brought from the server; "
+                                          f"they are read from it directly.\n\n{res['err'][:300]}")
+        return True
 
     def save_project(self) -> bool:
         p = self.state.project
@@ -306,9 +369,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 return self.save_project_as()
             # filed by itself: <library>/<Customer>/<Site>/<Section>/<date>/<Site> <date>.tpm
             from ..core import library as L
-            from .page_projects import library_roots
+            from .page_projects import library_roots, save_root
             try:
-                L.add_site(library_roots()[0], cust, site)
+                L.add_site(save_root(), cust, site)
             except OSError:
                 return self.save_project_as()
             path = self.pages["projects"].default_save_path(p)
@@ -595,8 +658,8 @@ def cli(argv) -> int | None:
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
         root = opt("--root", "")
         if not root:
-            from .page_projects import library_roots
-            root = library_roots()[0]
+            from .page_projects import library_roots, save_root
+            root = save_root()
         serve(root, int(opt("--port", "8765")))
         return 0
     if len(argv) >= 3 and argv[1] == "--demo":

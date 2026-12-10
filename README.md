@@ -126,7 +126,10 @@ their progress, who started them and when they should be done. Runs that belong 
 with a dashed outline: move or cancel them on the device that sent them. A run that hasn't updated for five
 minutes says *not heard from*, e.g. when the laptop that was uploading went offline.
 
-This needs every device to use the same projects folder (on the laptop: `\\<desktop name>\TPM Projects`).
+This needs every device to use the same projects library (see *One library for every computer*). The
+**Processing queue** also reads each processing server directly, every few seconds while the page is open,
+so each device's column shows what that server is running – with live progress and who sent it – even for
+surveys sent by a computer that isn't connected to the library.
 
 ## On your iPhone or iPad
 
@@ -349,21 +352,33 @@ saved with the project and used on the Cut / fill map too.
 
 ---
 
-## Sharing projects between computers (the server as your cloud)
+## One library for every computer (the server as your cloud)
 
-Keep the **projects folder on your processing server** so every computer works on the same surveys:
-point clouds, piles, reports and all.
+The processing server keeps the **projects library**: every survey, point cloud, surface, pile and report.
+Every computer works from it, so whatever one computer has, they all have.
 
-1. On the server, right-click `processing_server.bat` ▸ *Run as administrator* with the word `projects`
-   (from a Command Prompt run as administrator: `processing_server.bat projects`). It makes
-   `C:\TPM Projects`, shares it as **TPM Projects** and shows its address, e.g. `\\DESKTOP\TPM Projects`.
-2. On every computer: **Projects ▸ 📁 Projects folder…**, enter that address (on the server itself,
-   `C:\TPM Projects`). Away from the office, connect over Tailscale first; the address is the same.
+1. **On the server:** **Projects ▸ 📁 Projects folder… ▸ Share this folder with the other computers**
+   (Windows asks for permission). It shares the server's projects folder as **TPM Projects** and shows its
+   addresses, e.g. `\\DESKTOP\TPM Projects` at the office and `\\100.x.x.x\TPM Projects` from anywhere
+   with Tailscale.
+2. **On every other computer:** **Projects ▸ 📁 Projects folder… ▸ Use the server's library**. The
+   address is filled in from your processing server; press **Connect**. The first time, it asks for the
+   server computer's Windows user and password (saved on this computer, asked only once).
 
-Surveys are opened and saved straight on the server, and results from processing land there too, so
-there is nothing to copy. **Closing TPM Processing saves your changes by itself** (it only asks about
-a survey that has no customer and site yet). If a survey is already open on another computer, you're
-told who has it open before opening it, so two people don't overwrite each other's changes.
+Then:
+
+* **Surveys this computer already had are copied up to the library by themselves** (in the background,
+  every few minutes). This computer's own copies stay where they were as a backup, and are no longer listed.
+* New surveys are saved straight into the library. Away from the server, they are kept on this computer
+  and copied up as soon as the server can be reached again.
+* **Opening a survey brings its point cloud and surfaces to this computer** (with a progress bar), once;
+  after that it opens at once, and is fetched again only when it changed on the server. A survey opened
+  before keeps working when the server can't be reached. *Projects folder…* shows how much is kept and
+  can clear it.
+* The **Projects**, **Status** and **Processing queue** pages show every computer's surveys and runs.
+
+If a survey is already open on another computer, you're told who has it open before opening it, so two
+people don't overwrite each other's changes. **Closing TPM Processing saves your changes by itself.**
 
 ## Processing on another computer (laptop → desktop)
 

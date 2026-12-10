@@ -91,6 +91,19 @@ def library_roots() -> list[str]:
     return roots or [L.default_root()]
 
 
+def save_root() -> str:
+    """Where a new survey goes: the first library folder that can be reached (the shared library, or this
+    computer's own folder while the server can't be reached; it is copied up later)."""
+    roots = library_roots()
+    for r in roots:
+        try:
+            if os.path.isdir(r):
+                return r
+        except OSError:
+            continue
+    return roots[0]
+
+
 def set_library_roots(roots):
     settings().setValue("library_roots", list(roots))
 
@@ -728,41 +741,18 @@ class ProjectsPage(QtWidgets.QWidget):
         self.refresh_stages()
 
     def choose_projects_folder(self):
-        """Where surveys are saved: <folder>/<Customer>/<Site>/<Section>/<date>/."""
+        """The projects library: shared from the processing server, or a folder of this computer's own."""
+        from .library_sync import SharedLibraryDialog, library_sync
+        from .server_panel import server_mode
         roots = library_roots()
-        dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle("Projects folder")
-        dlg.setMinimumWidth(560)
-        lay = QtWidgets.QVBoxLayout(dlg)
-        lay.addWidget(muted("Where every survey is saved: <i>Projects folder › Customer › Site › Section › date</i>."
-                            "<br><br>To share surveys between computers, keep it on your processing server: run "
-                            "<b>processing_server.bat projects</b> there (as administrator), then enter the address "
-                            "it shows, for example <b>\\\\DESKTOP\\TPM Projects</b>, on every computer."))
-        row = QtWidgets.QHBoxLayout()
-        edit = QtWidgets.QLineEdit(roots[0] if roots else "")
-        edit.setPlaceholderText(r"C:\TPM Projects  or  \\DESKTOP\TPM Projects")
-        row.addWidget(edit, 1)
-        br = QtWidgets.QPushButton("Browse…")
-        br.clicked.connect(lambda: edit.setText(QtWidgets.QFileDialog.getExistingDirectory(
-            dlg, "Projects folder", edit.text()) or edit.text()))
-        row.addWidget(br)
-        lay.addLayout(row)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(dlg.accept)
-        bb.rejected.connect(dlg.reject)
-        lay.addWidget(bb)
-        if dlg.exec() != QtWidgets.QDialog.Accepted or not edit.text().strip():
+        dlg = SharedLibraryDialog(roots, server_mode(), self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted or not dlg.chosen:
+            self.scan(force=True)
             return
-        d = os.path.normpath(edit.text().strip())
-        if not os.path.isdir(d):
-            try:
-                os.makedirs(d, exist_ok=True)
-            except OSError as exc:
-                QtWidgets.QMessageBox.warning(self, "Projects folder", f"Can't reach {d}:\n{exc}\n\nIs the server "
-                                              "on, and is this computer signed in to it?")
-                return
-        set_library_roots([d] + [r for r in roots if not _same(r, d)])
+        d = dlg.chosen
+        set_library_roots([d] + [r for r in roots if not _same(r, d)])     # (the others stay listed until copied up)
         self.scan(force=True)
+        library_sync().run()
         self.state.status.emit(f"New surveys are saved in {d}")
 
     def go_back(self):
@@ -1257,7 +1247,7 @@ class ProjectsPage(QtWidgets.QWidget):
 
     def _library_root(self) -> str:
         roots = self._roots()
-        return roots[0] if roots else L.default_root()
+        return save_root() if roots else L.default_root()
 
     def add_customer(self):
         name = self._ask_name("New customer", "Customer name:", self.lib.customers())
@@ -2087,8 +2077,8 @@ class ProjectsPage(QtWidgets.QWidget):
         cust, site = project.customer_site()
         if cust and site:
             day = project.survey_date() or date.today().isoformat()
-            return L.survey_path(library_roots()[0], cust, site, day, project.report.section)
+            return L.survey_path(save_root(), cust, site, day, project.report.section)
         return os.path.join(os.path.expanduser("~"), "Documents", f"{project.name}{PROJECT_EXT}")
 
 
-__all__ = ["ProjectsPage", "NewSurveyDialog", "LibraryFoldersDialog", "library_roots", "fill_change_table"]
+__all__ = ["ProjectsPage", "NewSurveyDialog", "LibraryFoldersDialog", "library_roots", "save_root", "fill_change_table"]

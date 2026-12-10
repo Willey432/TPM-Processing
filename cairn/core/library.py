@@ -260,7 +260,10 @@ def find_projects(root: str):
     base_depth = root.rstrip(os.sep).count(os.sep)
     for cur, dirs, files in os.walk(root):
         depth = cur.rstrip(os.sep).count(os.sep) - base_depth
-        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS and not d.startswith(".") and depth < MAX_DEPTH]
+        dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS and not d.startswith(".") and depth < MAX_DEPTH
+                   and not d.endswith(".part")]
+        if ".tpm-synced" in files:      # copied up to the shared library (core/libsync): that copy is the one
+            continue
         for fn in files:
             if is_project_file(fn):
                 yield os.path.join(cur, fn)

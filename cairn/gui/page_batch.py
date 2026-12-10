@@ -375,10 +375,23 @@ class BatchPage(QtWidgets.QWidget):
         self._live_sent: set = set()
         self._live_t = 0.0
         board().changed.connect(self._live_changed)
+        from .node_watch import NodeWatcher
+        self.watch = NodeWatcher(lambda: [(n.url, n.token) for n in list(self.q.nodes) if n.enabled], self)
+        self.watch.changed.connect(self._live_changed)
         self._fill_nodes()
         self._render()
         if any(j.status in B.ACTIVE for j in self.q.jobs) and self.q.nodes:
             self.runner.start()          # carry on with what was running when the program closed
+
+    def showEvent(self, e):  # noqa: N802
+        super().showEvent(e)
+        self.watch.start()               # each server's live tasks, read while this page is open
+        from .liveboard import board
+        board().poll()
+
+    def hideEvent(self, e):  # noqa: N802
+        super().hideEvent(e)
+        self.watch.stop()
 
     def _server_mode_toggled(self, on: bool, save: bool = True):
         from .server_panel import set_server_mode
@@ -399,7 +412,7 @@ class BatchPage(QtWidgets.QWidget):
     def _publish_live(self, force=False):
         """Tell every device how this computer's queue is doing (see core/livestatus)."""
         import time as _t
-        if not force and _t.time() - self._live_t < 5:
+        if not force and _t.time() - self._live_t < 3:
             return
         self._live_t = _t.time()
         from .liveboard import board
@@ -429,13 +442,16 @@ class BatchPage(QtWidgets.QWidget):
                                 user=j.added_by, images=j.image_count, position=k,
                                 eta=f.done.isoformat(timespec="minutes") if f and f.done else "",
                                 customer=j.customer, site=j.site, date=os.path.basename(os.path.dirname(j.project_path)),
-                                job=j.id, error=j.message if j.status == "failed" else "")
+                                job=j.id, task=j.task_uuid or "",
+                                error=j.message if j.status == "failed" else "")
                 now_sent.add(j.project_path)
         for path in self._live_sent - now_sent:
             board().clear(path)
         self._live_sent = now_sent
 
     def _tick(self):
+        if self.isVisible() and self._own_local_note() is not None:
+            self._dirty = True           # this computer's own run: follow it live (redrawn only when it moves)
         self._publish_live(force=self._dirty)
         if self._dirty:
             self._dirty = False
@@ -543,8 +559,9 @@ class BatchPage(QtWidgets.QWidget):
         """One column per device: what it is running and what waits for it, each with when it is done."""
         cols = self.device_jobs(jobs, fc)
         from .liveboard import board
+        self._matched = self._matched_tasks(jobs)
         sig = (tuple(sorted((k, v.get("status"), v.get("progress"), v.get("updated")) for k, v in board().notes.items())),
-               T.get("surface"), self._sel_id, tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
+               T.get("surface"), self._sel_id, self.watch._sig(), self._local_sig(), tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
                                                                fc[j.id].done.strftime("%d%H%M") if j.id in fc and fc[j.id].done else "")
                                                               for j in v)) for u, v in cols.items()))
         if sig == self._srv_sig:
@@ -574,27 +591,108 @@ class BatchPage(QtWidgets.QWidget):
                                                            extra), 1)
         self.srv_lay.addStretch(0)
 
+    def _own_local_note(self) -> dict | None:
+        """The run started on this computer's Photos & processing page, as it is right now."""
+        pr = (getattr(self.window(), "pages", {}) or {}).get("process")
+        if not pr or not getattr(pr, "_live_path", "") or not hasattr(pr, "live_note"):
+            return None
+        try:
+            n = pr.live_note()
+        except Exception:  # noqa: BLE001
+            return None
+        if not n:
+            return None
+        n.update(path=os.path.abspath(pr._live_path), device=_host(),
+                 rel=os.path.basename(os.path.dirname(pr._live_path)))
+        return n
+
+    def _local_sig(self):
+        n = self._own_local_note()
+        return (n.get("status"), n.get("progress"), n.get("stage"), n.get("task")) if n else None
+
+    def _this_node_name(self) -> str:
+        from ..core import serverhost as SH
+        for n in self.q.nodes:
+            try:
+                if n.enabled and SH.is_this_computer(n.url):
+                    return n.label or n.url.split("://", 1)[-1]
+            except Exception:  # noqa: BLE001
+                pass
+        return ""
+
     def _remote_runs(self, jobs) -> dict:
         """{device name (lower case): [live note, …]} of runs this computer's queue does not hold:
-        surveys processed on other computers or sent by other devices."""
+        surveys processed on other computers or sent by other devices, and the one started on this
+        computer's Photos & processing page."""
         from .liveboard import board
         mine = {j.id for j in jobs}
         mine_paths = {os.path.normcase(os.path.abspath(j.project_path)) for j in jobs if j.project_path
                       and j.status in ("queued", "held", "failed") + B.ACTIVE}
+        names = {n.url: n.label or n.url.split("://", 1)[-1] for n in self.q.nodes}
+        task_url = {t.uuid: url for url, v in self.watch.jobs.items() for t in v}
+        notes = dict(board().notes)
+        own = self._own_local_note()
+        if own:
+            notes[os.path.normcase(own["path"])] = own
+        here = None
         out: dict = {}
-        for key, n in board().notes.items():
+        for key, n in notes.items():
             if n.get("job") in mine or key in mine_paths:
                 continue
-            if n.get("job") == "local" and n.get("device") == _host() and self._local_running():
-                continue
+            n = dict(n)
+            t = n.get("task")
+            if t and t in task_url:                   # placed on the server that is really running it
+                n["where"] = names.get(task_url[t], n.get("where"))
+            elif n.get("where") and n.get("where") == _host() and n.get("device") == _host():
+                here = self._this_node_name() if here is None else here
+                n["where"] = here or n["where"]
             out.setdefault((n.get("where") or "Another device").lower(), []).append(n)
         for v in out.values():
             v.sort(key=lambda n: (0 if n.get("status") in B.ACTIVE else 1, n.get("position") or 0))
         return out
 
-    def _local_running(self) -> bool:
-        pr = (getattr(self.window(), "pages", {}) or {}).get("process")
-        return bool(pr and getattr(pr, "_live_path", ""))
+    def _matched_tasks(self, jobs) -> set:
+        from .liveboard import board
+        got = {j.task_uuid for j in jobs if j.task_uuid}
+        got |= {n.get("task") for n in board().notes.values() if n.get("task")}
+        own = self._own_local_note()
+        if own and own.get("task"):
+            got.add(own["task"])
+        return got
+
+    def _server_row(self, sj):
+        """A task the server is running that no queue or live note here knows about (sent from another
+        computer that doesn't share the projects folder, for example)."""
+        from ..core import serverhost as SH
+        row = QtWidgets.QFrame()
+        row.setObjectName("jobrow")
+        row.setStyleSheet(f"QFrame#jobrow {{ background:{T['surface2']}; border:1px dashed {T['border2']}; "
+                          "border-radius:10px; } QFrame#jobrow QLabel { background: transparent; }")
+        v = QtWidgets.QVBoxLayout(row)
+        v.setContentsMargins(10, 6, 8, 7)
+        v.setSpacing(1)
+        run = sj.status == "running"
+        t = QtWidgets.QLabel(("▶ " if run else "") + sj.name)
+        t.setStyleSheet("font-weight:600")
+        t.setWordWrap(True)
+        v.addWidget(t)
+        bits = [f"{sj.images:,} photos" if sj.images else "",
+                f"Processing {sj.progress:.0f}%" if run else "Waiting on the server",
+                f"running {SH.duration(sj.run_s)}" if run and sj.run_s else ""]
+        m = muted(" · ".join(x for x in bits if x))
+        m.setWordWrap(True)
+        v.addWidget(m)
+        v.addWidget(muted((f"Sent from {sj.sender}" if sj.sender else "Sent from another computer") +
+                          " · on the server"))
+        if run:
+            bar = QtWidgets.QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(int(sj.progress))
+            bar.setTextVisible(False)
+            bar.setFixedHeight(4)
+            bar.setStyleSheet("QProgressBar{min-height:4px;max-height:4px;}")
+            v.addWidget(bar)
+        return row
 
     def _remote_row(self, n):
         """A run from another device: shown, not moved (it is moved on the device that sent it)."""
@@ -616,13 +714,20 @@ class BatchPage(QtWidgets.QWidget):
         m = muted(" · ".join(bits + [LS.describe(n)]))
         m.setWordWrap(True)
         v.addWidget(m)
+        if run and n.get("stage"):
+            sg = QtWidgets.QLabel(str(n["stage"])[:160])
+            sg.setWordWrap(True)
+            sg.setStyleSheet(f"color:{T['accent_text']}")
+            v.addWidget(sg)
         if n.get("status") == "failed" and n.get("error"):
             e = QtWidgets.QLabel(n["error"])
             e.setWordWrap(True)
             e.setStyleSheet(f"color:{STATUS['critical']}")
             v.addWidget(e)
-        src = f"Sent from {n.get('device')}" if n.get("job") != "local" else f"Started on {n.get('device')}"
-        v.addWidget(muted(src + " · change it there"))
+        own = n.get("job") == "local" and n.get("device") == _host()
+        src = (f"Sent from {n.get('device')}" if n.get("job") != "local" else
+               "Started on this computer's Photos & processing page" if own else f"Started on {n.get('device')}")
+        v.addWidget(muted(src + ("" if own else " · change it there")))
         if run:
             bar = QtWidgets.QProgressBar()
             bar.setRange(0, 100)
@@ -652,23 +757,37 @@ class BatchPage(QtWidgets.QWidget):
         top.addWidget(nm)
         top.addStretch(1)
         last = max((fc[j.id].done for j in items if j.id in fc and fc[j.id].done), default=None)
-        busy = len(items) + len(extra)
+        srv = [t for t in self.watch.active(url) if t.uuid not in getattr(self, "_matched", set())] if url else []
+        busy = len(items) + len(extra) + len(srv)
         top.addWidget(muted(f"{busy} in queue" + (f" · clear {W.when_text(last)}" if last else "") if busy else "Free"))
         fl.addLayout(top)
         if url:
             st = self._node_state.get(url, "") if hasattr(self, "_node_state") else ""
+            live = self.watch.state.get(url)
+            if live:
+                st = live
+            elif url in self.watch.state:
+                run = sum(t.status == "running" for t in self.watch.jobs.get(url, []))
+                st = (f"<span style='color:{STATUS['good']}'>●</span> live · " +
+                      (f"{run} running on the server" if run else "server idle"))
             sub = muted(url.split("://", 1)[-1] + (f" · {st}" if st else ""))
             fl.addWidget(sub)
         waiting = [j for j in items if j.status in ("queued", "held")]
         for n in extra:
             if n.get("status") in B.ACTIVE:
                 fl.addWidget(self._remote_row(n))
+        for t in srv:
+            if t.status == "running":
+                fl.addWidget(self._server_row(t))
         for j in items:
             fl.addWidget(self._job_row(j, fc.get(j.id), url, waiting))
+        for t in srv:
+            if t.status != "running":
+                fl.addWidget(self._server_row(t))
         for n in extra:
             if n.get("status") not in B.ACTIVE:
                 fl.addWidget(self._remote_row(n))
-        if not items and not extra:
+        if not items and not extra and not srv:
             fl.addWidget(muted("Nothing queued on this device."))
         fl.addStretch(1)
         return fr
@@ -725,7 +844,12 @@ class BatchPage(QtWidgets.QWidget):
             e.setWordWrap(True)
             e.setStyleSheet(f"color:{STATUS['critical']}")
             txt.addWidget(e)
-        elif f and f.done:
+        if run and j.message:
+            sg = QtWidgets.QLabel(j.message[:160])
+            sg.setWordWrap(True)
+            sg.setStyleSheet(f"color:{T['accent_text']}")
+            txt.addWidget(sg)
+        if j.status != "failed" and f and f.done:
             d = QtWidgets.QLabel(f"done ~<b>{W.when_text(f.done)}</b>" +
                                  (f"  <span style='color:{T['ink2']}'>({self._estimate(j)})</span>"
                                   if self._estimate(j) else ""))

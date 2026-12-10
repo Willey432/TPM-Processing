@@ -125,7 +125,8 @@ class Surface:
     def __init__(self, path: str, label: str = "", target_crs=None):
         self.path = path
         self.label = label or os.path.basename(path)
-        self._src = rasterio.open(path)
+        from .remotecache import local
+        self._src = rasterio.open(local(path))        # a survey on the server: its local copy
         self._ds = self._src
         self.z_scale = 1.0
         self.source_crs = self._src.crs
@@ -240,7 +241,8 @@ class Ortho:
 
     def __init__(self, path: str):
         self.path = path
-        self._src = rasterio.open(path)
+        from .remotecache import local
+        self._src = rasterio.open(local(path))
         self.crs = self._src.crs
         self.bounds = tuple(self._src.bounds)
         self.width, self.height = self._src.width, self._src.height

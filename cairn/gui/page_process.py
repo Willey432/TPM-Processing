@@ -630,6 +630,7 @@ class ProcessPage(QtWidgets.QWidget):
         p.odm_dir = wd
         self._run_info = {"name": p.name, "images": len(imgs), "preset": opt.preset}
         self._live_path, self._live_images, self._live_t = p.path, len(imgs), 0.0
+        self._live_task = ""
         from ..core import activity
         activity.log(p, activity.PROCESSING, "on this computer")
         self.state.mark_dirty()
@@ -763,6 +764,9 @@ class ProcessPage(QtWidgets.QWidget):
     def _node_progress(self, p, text):
         if text.startswith("LOG:"):
             self._log(text[4:])
+            if text.startswith("LOG:NodeODM task ") and text.rstrip().endswith(" created"):
+                self._live_task = text[len("LOG:NodeODM task "):].split()[0]
+                self._live(force=True)
             if self.prog is not None:
                 self.prog.feed(text[4:])
             return
@@ -773,17 +777,14 @@ class ProcessPage(QtWidgets.QWidget):
             self.stage.setText(text)
 
     # ---- the run's live status, seen by every device (Status board, Processing queue, phone)
-    def _live(self, status: str = "processing", force: bool = False):
+    def live_note(self, status: str = "processing") -> dict | None:
+        """This computer's run as a live note (what every other device is told), or None."""
         path = getattr(self, "_live_path", "")
         if not path:
-            return
-        now = time.time()
-        if not force and now - getattr(self, "_live_t", 0.0) < 10:
-            return
-        self._live_t = now
+            return None
         from datetime import datetime, timedelta
         from ..core.activity import current_user
-        from .liveboard import board
+        now = time.time()
         pct = self.prog.value() if self.prog is not None else 0.0
         eta = ""
         if status == "processing" and self.prog is not None and getattr(self, "t0", 0):
@@ -791,9 +792,23 @@ class ProcessPage(QtWidgets.QWidget):
             left = max(60.0, (self.prog.expected_s - el) if pct < 5 else el * (100 - pct) / max(pct, 1))
             eta = (datetime.now() + timedelta(seconds=left)).isoformat(timespec="minutes")
         p = self.state.project
-        board().publish(path, status=status, progress=round(pct), stage=self.stage.text(), where=_host(),
-                        user=current_user(), images=getattr(self, "_live_images", 0), eta=eta,
-                        customer=p.report.customer, site=p.report.site, date=p.survey_date(), job="local")
+        return dict(status=status, progress=round(pct), stage=self.stage.text(), where=_host(),
+                    user=current_user(), images=getattr(self, "_live_images", 0), eta=eta,
+                    customer=p.report.customer, site=p.report.site, date=p.survey_date(), job="local",
+                    task=getattr(self, "_live_task", ""))
+
+    def _live(self, status: str = "processing", force: bool = False):
+        path = getattr(self, "_live_path", "")
+        if not path:
+            return
+        now = time.time()
+        if not force and now - getattr(self, "_live_t", 0.0) < 3:
+            return
+        self._live_t = now
+        from .liveboard import board
+        note = self.live_note(status)
+        if note:
+            board().publish(path, **note)
 
     def _live_end(self):
         path = getattr(self, "_live_path", "")

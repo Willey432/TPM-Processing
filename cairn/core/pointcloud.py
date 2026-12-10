@@ -45,7 +45,8 @@ def _rgb8(las_chunk) -> np.ndarray | None:
 def iter_las(path: str, chunk_size: int = 2_000_000):
     """Yield (xyz, rgb) chunks from a LAS/LAZ file."""
     import laspy
-    with laspy.open(path) as fh:
+    from .remotecache import local
+    with laspy.open(local(path)) as fh:
         for ch in fh.chunk_iterator(chunk_size):
             xyz = np.stack([np.asarray(ch.x), np.asarray(ch.y), np.asarray(ch.z)], axis=1)
             yield xyz, _rgb8(ch)
@@ -80,7 +81,8 @@ def cloud_info(path: str) -> dict:
     ext = os.path.splitext(path)[1].lower()
     if ext in (".las", ".laz"):
         import laspy
-        with laspy.open(path) as fh:
+        from .remotecache import local
+        with laspy.open(local(path)) as fh:
             h = fh.header
             return {"points": int(h.point_count), "mins": tuple(h.mins), "maxs": tuple(h.maxs),
                     "crs": _las_crs(h)}
