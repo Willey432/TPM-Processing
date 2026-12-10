@@ -285,7 +285,12 @@ panel and the report say which was used. Piles measured before keep the base the
 **Auto-detect** (*Find piles*) searches the whole site, then shows every pile it found, one at a time over
 the photo, before anything is added. For each one choose **Add** (A), **Skip** (S), or **Not a pile** (N),
 which also leaves that spot out of later searches. *Add all* / *Skip all* set them all at once. Nothing
-is added until you press **Add N piles**.
+is added until you press **Add N piles**. The same window opens after a box search with 🎯 Detect.
+
+A pile's toe can be fixed in that window before it is added: **drag its white points**, **click the ground
+just outside the pile** to take the toe out to there, and **right-click a point** to remove it. Its volume
+and area are measured again as you go, an edited pile is added, and *Undo toe changes* puts the toe back
+the way it was found.
 
 **🎯 Detect** (Stockpiles toolbar, second row, or the **A** key) finds only the piles you point to:
 

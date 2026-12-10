@@ -1318,9 +1318,10 @@ class PilesPage(QtWidgets.QWidget):
                     "🎯 Detect (A) or draw it with Draw pile (D).")
                 return
             from .review_found import ADD, IGNORE, FoundPilesDialog
-            d = FoundPilesDialog(previews, self)
+            d = FoundPilesDialog(previews, self, measure=self._measure_outline(method))
             if d.exec() != QtWidgets.QDialog.Accepted:
                 return
+            found = self._take_edits(found, d)
             for (c, _dbt), st in zip(found, d.states):
                 if st == IGNORE:
                     self._ignore(c.polygon)
@@ -1544,6 +1545,42 @@ class PilesPage(QtWidgets.QWidget):
             out.append({"polygon": c.polygon, "rgb": rgb, "extent": extent, "lines": lines, "others": others})
         return out
 
+    def _measure_outline(self, method):
+        """For the review of piles found: the area and volume of an outline edited there."""
+        dsm = self.p.dsm()
+        u = self._u()
+
+        def lines(poly):
+            from shapely.geometry import Polygon
+            from ..core.volumes import compute_volume
+            out = []
+            if dsm is None:
+                return out
+            try:
+                out.append(f"Volume {u.fmt_volume(compute_volume(dsm, poly, method).cut_m3)}")
+            except Exception:  # noqa: BLE001
+                pass
+            out.append(f"Area {u.fmt_area(Polygon(poly).area * dsm.unit_m ** 2)}")
+            return out
+        return lines
+
+    def _take_edits(self, found, d):
+        """The toes edited in the review: those outlines are the ones added (and not asked about again)."""
+        from shapely.geometry import Polygon
+        dsm = self.p.dsm()
+        um = dsm.unit_m if dsm is not None else 1.0
+        out = list(found)
+        for i in sorted(d.edited):
+            c, _dbt = out[i]
+            c.polygon = [tuple(map(float, q)) for q in d.polygons[i]]
+            try:
+                c.area_m2 = Polygon(c.polygon).area * um * um
+            except Exception:  # noqa: BLE001
+                pass
+            c.metrics = dict(c.metrics, note="")
+            out[i] = (c, None)
+        return out
+
     def _option_lines(self, doubt):
         u = self._u()
         ch, vols = doubt["choices"], doubt["vols"]
@@ -1734,10 +1771,11 @@ class PilesPage(QtWidgets.QWidget):
                 self._add_detected_area(aside)
                 return
             from .review_found import ADD, IGNORE, FoundPilesDialog
-            d = FoundPilesDialog(previews, self)
+            d = FoundPilesDialog(previews, self, measure=self._measure_outline(method))
             if d.exec() != QtWidgets.QDialog.Accepted:
                 self.state.status.emit("Nothing added.")
                 return
+            found = self._take_edits(found, d)
             for (c, _dbt), st in zip(found, d.states):
                 if st == IGNORE:
                     self._ignore(c.polygon)
@@ -1763,8 +1801,7 @@ class PilesPage(QtWidgets.QWidget):
         piles = [c for c in cands if c.kind == "pile"]
         aside = [c for c in cands if c.kind != "pile"]
         existing = [q for q in (_poly(p.polygon) for p in self.p.stockpiles) if q is not None]
-        last = self.p.stockpiles[-1] if self.p.stockpiles else None
-        base = "auto"
+        base = self._base_for_new()
         added, known, notes = [], 0, []
         for c in piles:
             new = _poly(c.polygon)
