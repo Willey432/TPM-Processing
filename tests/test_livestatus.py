@@ -77,3 +77,12 @@ def test_automatic_base_on_the_demo_site(tmp_path):
     res = p.compute_piles(list(p.stockpiles))
     for _pid, r, err in res:
         assert err in (None, "") and r.auto and r.method in ("plane", "tin") and r.cut_m3 > 0
+
+
+def test_pasted_tokens_are_cleaned():
+    from cairn.engine.odm import NodeOdmClient, clean_token
+    t = "0f3a9c2e7b1d4e8fa6c5b2d9e0f1a2b3"
+    for pasted in (t, f"  {t}\n", f"Token:    {t}", f'"{t}"', f"token = {t} ", f"0f3a9c2e 7b1d4e8f a6c5b2d9e0f1a2b3"):
+        assert clean_token(pasted) == t
+    assert clean_token("") == "" and clean_token(None) == ""
+    assert NodeOdmClient("desktop:3000", f"Token: {t}").token == t

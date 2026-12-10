@@ -60,7 +60,16 @@ class ServerDialog(QtWidgets.QDialog):
         self.token.setPlaceholderText("the token processing_server.bat shows (empty if none)")
         form.addRow("Name", self.name)
         form.addRow("Address", self.url)
-        form.addRow("Token", self.token)
+        show = QtWidgets.QPushButton("Show")
+        show.setCheckable(True)
+        show.toggled.connect(lambda on: (self.token.setEchoMode(QtWidgets.QLineEdit.Normal if on else
+                                                                QtWidgets.QLineEdit.Password),
+                                         show.setText("Hide" if on else "Show")))
+        trow = QtWidgets.QHBoxLayout()
+        trow.setContentsMargins(0, 0, 0, 0)
+        trow.addWidget(self.token, 1)
+        trow.addWidget(show)
+        form.addRow("Token", trow)
         lay.addLayout(form)
         tr = QtWidgets.QHBoxLayout()
         tb = QtWidgets.QPushButton("Test connection")
@@ -89,7 +98,7 @@ class ServerDialog(QtWidgets.QDialog):
         return url
 
     def test(self):
-        url, token = self.address(), self.token.text().strip()
+        url, token = self.address(), odm.clean_token(self.token.text())
         if not url:
             self.result.setText("Enter the address first.")
             return
@@ -110,6 +119,11 @@ class ServerDialog(QtWidgets.QDialog):
                                 f"{info.get('engineVersion', '')}" + (f" · {extra}" if extra else ""))
 
         def failed(msg):
+            if "token" in msg.lower():
+                self.result.setText(f"<span style='color:{STATUS['critical']}'>✖ Wrong token.</span> On the desktop "
+                                    "run <code>processing_server.bat status</code>: it copies the token, then paste "
+                                    "it here with Ctrl+V. Press Show to check it.")
+                return
             self.result.setText(f"<span style='color:{STATUS['critical']}'>✖ {msg[:300]}</span><br>Is the desktop on, "
                                 "Docker running and processing_server.bat started? Away from home: is Tailscale "
                                 "connected on both computers?")
@@ -128,7 +142,7 @@ class ServerDialog(QtWidgets.QDialog):
         self.accept()
 
     def node(self) -> B.Node:
-        return B.Node(self.address(), self.token.text().strip(), label=self.name.text().strip())
+        return B.Node(self.address(), odm.clean_token(self.token.text()), label=self.name.text().strip())
 
 
 class ProgressDelegate(QtWidgets.QStyledItemDelegate):

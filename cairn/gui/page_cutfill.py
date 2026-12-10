@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ..core.cutfill import MODES, compute_cutfill
 from ..core.mapping import CUTFILL_CMAP
-from .common import T, ValueCombo, h1, hint, muted, nitem, open_path, run_task, titem
+from .common import T, ValueCombo, fit_form, h1, hint, muted, nitem, open_path, run_task, scroll_column, titem
 from .mapview import MapCanvas, MapPanel, rgba_from_cmap
 
 
@@ -34,15 +34,13 @@ class CutFillPage(QtWidgets.QWidget):
         self.map.canvas.mouseMovedData.connect(self._cursor)
         split.addWidget(self.map)
 
-        side = QtWidgets.QWidget()
-        sl = QtWidgets.QVBoxLayout(side)
-        sl.setContentsMargins(12, 10, 12, 10)
+        side, sl = scroll_column(300, 0, (12, 10, 12, 10))
         sl.addWidget(h1("Cut / fill"))
         sl.addWidget(hint("Next: choose what to compare with, then press Compute cut / fill."))
         sl.addWidget(muted("Compare today's surface with a design grade (LandXML TIN or a flat elevation) or with "
                            "an earlier survey. Red = cut, blue = fill."))
         g = QtWidgets.QGroupBox("Reference surface")
-        gl = QtWidgets.QFormLayout(g)
+        gl = fit_form(QtWidgets.QFormLayout(g))
         self.ref_type = QtWidgets.QComboBox()
         self.ref_type.addItem("Earlier survey / surface (GeoTIFF)", "surface")
         self.ref_type.addItem("Design surface (LandXML TIN)", "landxml")
@@ -77,7 +75,7 @@ class CutFillPage(QtWidgets.QWidget):
         sl.addWidget(g)
 
         g2 = QtWidgets.QGroupBox("Area && grid")
-        g2l = QtWidgets.QFormLayout(g2)
+        g2l = fit_form(QtWidgets.QFormLayout(g2))
         self.boundary_lbl = muted("Whole overlapping area")
         g2l.addRow("Boundary", self.boundary_lbl)
         self.regions = QtWidgets.QCheckBox("Report each stockpile as a region")
@@ -106,6 +104,7 @@ class CutFillPage(QtWidgets.QWidget):
         self.reg_table.verticalHeader().setVisible(False)
         self.reg_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.reg_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.reg_table.setMinimumHeight(180)
         sl.addWidget(self.reg_table, 1)
         split.addWidget(side)
         split.setSizes([900, 430])

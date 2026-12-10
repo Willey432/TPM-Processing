@@ -93,6 +93,7 @@ where tailscale >nul 2>nul || if exist "%ProgramFiles%\Tailscale\tailscale.exe" 
 set "TSIP="
 for /f "usebackq delims=" %%i in (`"%TS%" ip -4 2^>nul`) do if not defined TSIP set "TSIP=%%i"
 echo.
+<nul set /p "=%TOKEN%" | clip
 echo  ======================================================================
 echo   The TPM Processing server is running (%RUNNING%).
 echo.
@@ -102,6 +103,7 @@ echo     Address:  http://%COMPUTERNAME%:%PORT%      (at home, on the same netwo
 if defined TSIP echo               http://%TSIP%:%PORT%      (from anywhere, with Tailscale)
 if not defined TSIP echo     From anywhere: install Tailscale on both computers - https://tailscale.com/download
 echo     Token:    %TOKEN%
+echo               (copied - paste it into the Token box with Ctrl+V; press Show there to check it)
 echo.
 echo   Keep this PC on and awake (Settings ^> System ^> Power: never sleep when
 echo   plugged in) and Docker Desktop set to start when you sign in.

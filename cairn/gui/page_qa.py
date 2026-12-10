@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import accuracy, exports
 from ..core.surface import crs_label
-from .common import T, ValueCombo, h1, hint, muted, nitem, open_path, run_task, settings, titem
+from .common import T, ValueCombo, fit_form, h1, hint, muted, nitem, open_path, run_task, settings, titem
 
 CONTOUR_STEPS = (0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50)
 
@@ -113,7 +113,7 @@ class QAPage(QtWidgets.QWidget):
         # preview ----------------------------------------------------------------
         self.preview = QtWidgets.QLabel("Press Preview to see the contour map.")
         self.preview.setAlignment(QtCore.Qt.AlignCenter)
-        self.preview.setMinimumSize(420, 320)
+        self.preview.setMinimumSize(240, 200)
         self.preview.setObjectName("cmappreview")
         self.preview.setStyleSheet(f"QLabel#cmappreview {{ background:{T['surface']}; border:1px solid "
                                    f"{T['border']}; border-radius:14px; color:{T['ink2']}; }}")
@@ -121,14 +121,15 @@ class QAPage(QtWidgets.QWidget):
         row.addWidget(self.preview, 3)
 
         side = QtWidgets.QWidget()
-        side.setMaximumWidth(460)
         right = QtWidgets.QVBoxLayout(side)
         right.setContentsMargins(0, 0, 0, 0)
         sc = QtWidgets.QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QtWidgets.QFrame.NoFrame)
         sc.setWidget(side)
-        sc.setMinimumWidth(380)
+        sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        sc.setMinimumWidth(320)
+        sc.setMaximumWidth(470)
         row.addWidget(sc, 2)
 
         g0 = QtWidgets.QGroupBox("Contour map")
@@ -151,7 +152,7 @@ class QAPage(QtWidgets.QWidget):
         right.addWidget(g0)
 
         g2 = QtWidgets.QGroupBox("Contour lines for CAD / GIS")
-        g2l = QtWidgets.QFormLayout(g2)
+        g2l = fit_form(QtWidgets.QFormLayout(g2))
         self.interval = ValueCombo(CONTOUR_STEPS, "{:g}", 1.0, exact=True)
         self.major = ValueCombo((2, 3, 4, 5, 10), "every {:g}", 5, exact=True)
         g2l.addRow("Interval", self.interval)
@@ -176,6 +177,9 @@ class QAPage(QtWidgets.QWidget):
             self.fmt.addItem(f"{k} ({v})", k)
         b = QtWidgets.QPushButton("Import…")
         b.clicked.connect(self.import_points)
+        # long format names shrink with the panel instead of pushing it off the screen
+        self.fmt.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.fmt.setMinimumContentsLength(8)
         h.addWidget(self.fmt, 1)
         h.addWidget(b)
         gl.addLayout(h)

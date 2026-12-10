@@ -7,7 +7,7 @@ import tempfile
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import units as U
-from .common import h1, hint, muted, open_path, run_task
+from .common import fit_form, h1, hint, muted, open_path, run_task, scroll_column
 
 
 class ReportPage(QtWidgets.QWidget):
@@ -18,8 +18,9 @@ class ReportPage(QtWidgets.QWidget):
         self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 14)
-        left = QtWidgets.QVBoxLayout()
-        lay.addLayout(left, 0)
+        # the settings scroll when the window is short instead of being squeezed together
+        sc, left = scroll_column(340, 520)
+        lay.addWidget(sc, 2)
         left.addWidget(h1("Report"))
         self.next_hint = hint("")
         left.addWidget(self.next_hint)
@@ -28,7 +29,7 @@ class ReportPage(QtWidgets.QWidget):
         left.addWidget(muted("Produces a CSV for spreadsheets, a formatted Excel workbook, a PDF for the customer and "
                              "a PNG map, all from the same numbers."))
         g = QtWidgets.QGroupBox("Report details")
-        f = QtWidgets.QFormLayout(g)
+        f = fit_form(QtWidgets.QFormLayout(g))
         self.company = QtWidgets.QLineEdit()
         self.contact = QtWidgets.QLineEdit()
         self.customer = QtWidgets.QLineEdit()
@@ -38,7 +39,7 @@ class ReportPage(QtWidgets.QWidget):
         self.date = DateButton()
         self.by = QtWidgets.QLineEdit()
         self.notes = QtWidgets.QPlainTextEdit()
-        self.notes.setMaximumHeight(70)
+        self.notes.setFixedHeight(70)
         self.logo = QtWidgets.QLineEdit()
         lb = QtWidgets.QToolButton()
         lb.setText("…")
@@ -60,7 +61,7 @@ class ReportPage(QtWidgets.QWidget):
         f.addRow("Notes", self.notes)
         left.addWidget(g)
         g2 = QtWidgets.QGroupBox("Layout")
-        f2 = QtWidgets.QFormLayout(g2)
+        f2 = fit_form(QtWidgets.QFormLayout(g2))
         self.units = QtWidgets.QComboBox()
         for k, s in U.SYSTEMS.items():
             self.units.addItem(s.label, k)
@@ -72,8 +73,9 @@ class ReportPage(QtWidgets.QWidget):
         self.extent.addItem("Whole site", "site")
         self.extent.addItem("Zoom to stockpiles", "piles")
         self.hdr = QtWidgets.QCheckBox("Header && summary block in CSV")
-        self.val = QtWidgets.QCheckBox("Show inventory value ($) - set prices in Materials")
-        self.chg = QtWidgets.QCheckBox("Changes since the previous survey (when there is one)")
+        self.val = QtWidgets.QCheckBox("Show inventory value ($)")
+        self.val.setToolTip("Set the prices in Materials")
+        self.chg = QtWidgets.QCheckBox("Changes since the last survey")
         self.chg.setToolTip("Adds each pile's change since the site's previous survey: a section in the PDF, a "
                             "Changes sheet in Excel and a _Changes.csv file")
         f2.addRow("Units", self.units)
@@ -84,14 +86,14 @@ class ReportPage(QtWidgets.QWidget):
         f2.addRow(self.chg)
         left.addWidget(g2)
         g3 = QtWidgets.QGroupBox("Files")
-        f3 = QtWidgets.QHBoxLayout(g3)
+        f3 = QtWidgets.QGridLayout(g3)
         self.o_csv = QtWidgets.QCheckBox("CSV")
         self.o_xlsx = QtWidgets.QCheckBox("Excel")
         self.o_pdf = QtWidgets.QCheckBox("PDF")
         self.o_png = QtWidgets.QCheckBox("PNG map")
-        for w in (self.o_csv, self.o_xlsx, self.o_pdf, self.o_png):
+        for i, w in enumerate((self.o_csv, self.o_xlsx, self.o_pdf, self.o_png)):
             w.setChecked(True)
-            f3.addWidget(w)
+            f3.addWidget(w, i // 2, i % 2)
         left.addWidget(g3)
         bh = QtWidgets.QHBoxLayout()
         pv = QtWidgets.QPushButton("Refresh preview")
@@ -107,9 +109,9 @@ class ReportPage(QtWidgets.QWidget):
         self.pic = QtWidgets.QLabel("Preview appears here")
         self.pic.setAlignment(QtCore.Qt.AlignCenter)
         self.pic.setStyleSheet("background:white;color:#5f6368;border:1px solid #e3e6ea")  # paper preview
-        self.pic.setMinimumWidth(500)
+        self.pic.setMinimumWidth(240)
         self.pic.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
-        lay.addWidget(self.pic, 1)
+        lay.addWidget(self.pic, 3)
         self._pix = None
 
         for w in (self.company, self.contact, self.customer, self.site, self.location, self.by, self.logo):

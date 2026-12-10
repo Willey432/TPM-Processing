@@ -779,6 +779,31 @@ def fit_wrapped(label: QtWidgets.QLabel) -> QtWidgets.QLabel:
     return label
 
 
+def scroll_column(min_w: int = 320, max_w: int = 520, margins=(0, 0, 8, 0)):
+    """A side column that scrolls instead of squeezing its contents when the window is short.
+    Returns (scroll_area, layout); add the scroll area to the page and the widgets to the layout."""
+    sc = QtWidgets.QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+    sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+    sc.setMinimumWidth(min_w)
+    if max_w:
+        sc.setMaximumWidth(max_w)
+    inner = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(inner)
+    lay.setContentsMargins(*margins)
+    sc.setWidget(inner)
+    return sc, lay
+
+
+def fit_form(form: QtWidgets.QFormLayout) -> QtWidgets.QFormLayout:
+    """Let a form put a field under its label when the column is narrow, rather than squash it."""
+    form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
+    form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+    form.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+    return form
+
+
 def open_path(path: str):
     QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
 

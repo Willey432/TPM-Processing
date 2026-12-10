@@ -438,6 +438,15 @@ def is_network_error(exc: BaseException) -> bool:
     return False
 
 
+def clean_token(token: str | None) -> str:
+    """The token as NodeODM expects it, from whatever was pasted: drops spaces, quotes and a leading
+    "Token:" copied along with it from processing_server.bat's window."""
+    t = (token or "").strip().strip("'\"").strip()
+    if t.lower().startswith("token"):
+        t = t[5:].lstrip(" :=\t")
+    return "".join(t.split())
+
+
 class NodeOdmClient:
     """NodeODM REST client: resumable upload in batches, poll, download.
 
@@ -453,7 +462,7 @@ class NodeOdmClient:
         self.url = url.rstrip("/")
         if not self.url.startswith(("http://", "https://")):
             self.url = "http://" + self.url
-        self.token = token
+        self.token = clean_token(token)
         self.retries, self.retry_wait = retries, retry_wait
         self.s = requests.Session()
 
@@ -473,7 +482,8 @@ class NodeOdmClient:
             if "not found" in low or "invalid uuid" in low or "no task" in low:
                 raise TaskGone(msg)
             if "token" in low or "unauthorized" in low:
-                raise NodeOdmError(f"The server refused the token ({msg}). Check the token in the server list.")
+                raise NodeOdmError(f"The server refused the token ({msg}). On the desktop run processing_server.bat status, "
+                                  "then copy its token into Processing queue > Processing servers (double-click the server).")
             raise NodeOdmError(msg)
         r.raise_for_status()                      # (5xx: the server is restarting or overloaded; retried)
         if d is None:
