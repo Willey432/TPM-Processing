@@ -117,13 +117,36 @@ class CutFillPage(QtWidgets.QWidget):
         return self.state.project
 
     def _cursor(self, x, y):
-        if self.result is None or self.result.grid is None:
-            return
-        v = self.result.grid.sample([x], [y])[0]
+        """Live readout where the mouse is: the surface's elevation, and once compared, the reference's
+        elevation and the cut or fill there."""
+        u = self.p.unit_system
+        dsm = self.p.dsm()
+        z = np.nan
+        if dsm is not None:
+            z = float(dsm.overview(2048).sample([x], [y])[0])
+        um = dsm.unit_m if dsm is not None else 1.0
+        lines, status = [], [f"E {x:,.2f}   N {y:,.2f}"]
+        if np.isfinite(z):
+            lines.append(f"Elevation <b>{u.length_from_m(z * um):,.2f} {u.length}</b>")
+            status.append(f"Elev {u.length_from_m(z * um):,.2f} {u.length}")
+        r = self.result
+        v = float(r.grid.sample([x], [y])[0]) if r is not None and r.grid is not None else np.nan
         if np.isfinite(v):
-            u = self.p.unit_system
-            kind = "fill" if v > 0 else ("cut" if v < 0 else "on grade")
-            self.state.status.emit(f"E {x:,.2f}   N {y:,.2f}   {kind} {u.fmt_length(abs(v))}")
+            design = r.mode == "design"
+            kind = ("fill" if v > 0 else "cut") if abs(v) > 1e-9 else "on grade"
+            if design and kind != "on grade":
+                kind += " to grade"
+            elif not design:
+                kind = {"fill": "gained", "cut": "removed"}.get(kind, "no change")
+            if np.isfinite(z):
+                ref_z = z * um + (v if design else -v)          # metres
+                lines.append(f"{'Grade' if design else 'Earlier'} {u.length_from_m(ref_z):,.2f} {u.length}")
+            col = "#60A5FA" if v > 0 else ("#F87171" if v < 0 else "#e5e7eb")
+            lines.append(f"<span style='color:{col}'><b>{kind[0].upper() + kind[1:]} "
+                         f"{u.fmt_length(abs(v))}</b></span>")
+            status.append(f"{kind} {u.fmt_length(abs(v))}")
+        self.map.canvas.set_readout("<br>".join(lines))
+        self.state.status.emit("   ".join(status))
 
     # ------------------------------------------------------------------ setup
     def reload(self):

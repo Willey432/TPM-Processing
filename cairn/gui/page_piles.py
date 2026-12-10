@@ -584,6 +584,8 @@ class PilesPage(QtWidgets.QWidget):
         u = self._u()
         ztxt = f"   Elev {u.length_from_m(z * dsm.unit_m):,.2f} {u.length}" if np.isfinite(z) else ""
         self.state.status.emit(f"E {x:,.2f}   N {y:,.2f}{ztxt}")
+        self.map.canvas.set_readout(f"Elevation <b>{u.length_from_m(z * dsm.unit_m):,.2f} {u.length}</b>"
+                                    if np.isfinite(z) else "")
 
     # ----------------------------------------------------------------- views
     def show_view(self, key: str, remember=True, cloud=False):

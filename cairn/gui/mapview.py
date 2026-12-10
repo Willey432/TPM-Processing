@@ -214,6 +214,16 @@ class MapCanvas(pg.PlotWidget):
         self.scene().sigMouseMoved.connect(self._moved)
         self.scene().sigMouseClicked.connect(self._clicked)
         self.unit_m = 1.0
+        # live readout beside the mouse (elevation, cut / fill…), filled in by the page
+        self.readout = QtWidgets.QLabel(self)
+        self.readout.setObjectName("mapreadout")
+        self.readout.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.readout.setTextFormat(QtCore.Qt.RichText)
+        self.readout.setStyleSheet("QLabel#mapreadout { background: rgba(20, 22, 26, 225); color: #f2f4f7; "
+                                   "border: 1px solid rgba(255, 255, 255, 60); border-radius: 7px; "
+                                   "padding: 4px 8px; font-size: 12px; }")
+        self.readout.hide()
+        self._mouse_px = None
         self.measure_fmt = None   # callable(length_m, area_m2) -> str
         self.north = NorthArrow(self)
         self.north.clicked.connect(lambda: self.set_rotation(0.0))
@@ -450,9 +460,32 @@ class MapCanvas(pg.PlotWidget):
             return
         super().keyPressEvent(ev)
 
+    def set_readout(self, html: str):
+        """Show ``html`` beside the mouse (hidden when empty or the mouse is off the map)."""
+        if not html or self._mouse_px is None:
+            self.readout.hide()
+            return
+        self.readout.setText(html)
+        self.readout.adjustSize()
+        m = self._mouse_px
+        w, h = self.readout.width(), self.readout.height()
+        x = m.x() + 18 if m.x() + 18 + w < self.width() - 4 else m.x() - 14 - w
+        y = m.y() + 18 if m.y() + 18 + h < self.height() - 4 else m.y() - 14 - h
+        self.readout.move(int(max(4, x)), int(max(4, y)))
+        self.readout.show()
+        self.readout.raise_()
+
+    def leaveEvent(self, ev):
+        self._mouse_px = None
+        self.readout.hide()
+        super().leaveEvent(ev)
+
     def _moved(self, pos):
         if not self.vb.sceneBoundingRect().contains(pos):
+            self._mouse_px = None
+            self.readout.hide()
             return
+        self._mouse_px = self.viewport().mapTo(self, self.mapFromScene(pos))
         p = self.vb.scene_to_data(pos)
         self.mouseMovedData.emit(p.x(), p.y())
         if self.mode and self.draw_pts:

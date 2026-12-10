@@ -69,6 +69,14 @@ def _write(root: str, data: dict | None, rel: str):
     os.replace(tmp, f)
 
 
+def _places(root: str, also) -> list[str]:
+    out = [root]
+    for r in also or ():
+        if r and os.path.normcase(os.path.abspath(r)) != os.path.normcase(os.path.abspath(root)):
+            out.append(r)
+    return out
+
+
 class Publisher:
     """Writes notes in the background, skipping repeats (a note is rewritten when it changes, and at
     least every HEARTBEAT_S while active)."""
@@ -81,9 +89,11 @@ class Publisher:
         self._t = threading.Thread(target=self._run, daemon=True)
         self._t.start()
 
-    def publish(self, survey_path: str, roots, **info) -> bool:
+    def publish(self, survey_path: str, roots, also=(), **info) -> bool:
         """Say how a survey's run is going (status: queued, held, uploading, processing, downloading,
-        reporting or failed). Returns False when the survey is not in a projects folder."""
+        reporting or failed). Returns False when the survey is not in a projects folder.
+        also: other projects folders to put the note in too (the shared library, for a survey still only
+        on this computer, so every other computer sees its run)."""
         root = root_of(survey_path, roots)
         if not root:
             return False
@@ -98,10 +108,11 @@ class Publisher:
                 return True
             self._last[key] = (sig, now)
         data["updated"] = datetime.now().isoformat(timespec="seconds")
-        self._q.put((root, data, rel))
+        for r in _places(root, also):
+            self._q.put((r, dict(data, elsewhere=True) if r != root else data, rel))
         return True
 
-    def clear(self, survey_path: str, roots):
+    def clear(self, survey_path: str, roots, also=()):
         """The run is over (finished or cancelled): take its note away."""
         root = root_of(survey_path, roots)
         if not root:
@@ -109,7 +120,8 @@ class Publisher:
         rel = rel_key(survey_path, root)
         with self._lock:
             self._last.pop(os.path.normcase(note_path(root, rel)), None)
-        self._q.put((root, None, rel))
+        for r in _places(root, also):
+            self._q.put((r, None, rel))
 
     def flush(self, timeout: float = 5.0):
         """Wait until every queued write is done (tests, closing the program)."""

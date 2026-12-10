@@ -21,6 +21,7 @@ from .common import STATUS, T, fit_wrapped, muted, settings
 
 SHARE_NAME = "TPM Projects"
 SYNC_MS = 3 * 60 * 1000
+FIND_MS = 5 * 60 * 1000
 
 
 def shared_library() -> str:
@@ -42,7 +43,9 @@ class LibrarySync(QtCore.QObject):
     """Copies this computer's own surveys up to the shared library, in a background thread."""
     status = QtCore.Signal(str)
     synced = QtCore.Signal(list)          # project files now in the library
+    connected = QtCore.Signal(str)        # joined the server's library by itself (its address)
     _done = QtCore.Signal(object)
+    _found = QtCore.Signal(str)
 
     def __init__(self, roots_fn, skip_fn=lambda: (), parent=None):
         super().__init__(parent)
@@ -50,10 +53,56 @@ class LibrarySync(QtCore.QObject):
         self.busy = False
         self.last = ""                    # what the last run did, for the dialog
         self._done.connect(self._finish)
+        self._found.connect(self._join)
+        self._looking = False
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.run)
         self.timer.start(SYNC_MS)
         QtCore.QTimer.singleShot(4000, self.run)
+        # a computer that hasn't joined the server's library yet looks for it by itself (the processing
+        # servers in its queue), at start and every few minutes until it finds it
+        self.find_timer = QtCore.QTimer(self)
+        self.find_timer.timeout.connect(self.auto_connect)
+        self.find_timer.start(FIND_MS)
+        QtCore.QTimer.singleShot(2500, self.auto_connect)
+
+    def auto_connect(self, addresses=None):
+        """Not the server and no shared library yet: join \\<server>\TPM Projects if it can be reached."""
+        if self._looking or shared_library():
+            return
+        try:
+            from .server_panel import server_mode
+            if server_mode():
+                return                      # the server holds the library itself
+        except Exception:  # noqa: BLE001
+            pass
+        cands = list(addresses) if addresses is not None else guess_addresses()
+        if not cands:
+            return
+        self._looking = True
+
+        def look():
+            hit = ""
+            for a in cands:
+                if reachable(a):
+                    hit = a
+                    break
+            self._found.emit(hit)
+        threading.Thread(target=look, daemon=True).start()
+
+    def _join(self, address):
+        self._looking = False
+        if not address or shared_library():
+            return
+        from .page_projects import library_roots, set_library_roots
+        set_shared_library(address)
+        roots = library_roots()
+        set_library_roots([address] + [r for r in roots if not _same(r, address)])
+        self.last = (f"Joined the shared library on the processing server ({address}): new surveys are saved "
+                     "there and this computer's own surveys are being copied up, so every computer has them.")
+        self.status.emit(self.last)
+        self.connected.emit(address)
+        self.run()
 
     def run(self):
         shared = shared_library()

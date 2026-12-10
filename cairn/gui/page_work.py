@@ -44,6 +44,18 @@ def stage_pill(stage: str) -> QtWidgets.QLabel:
 B_ACTIVE = ("uploading", "processing", "downloading", "reporting")
 
 
+def _note_survey(note: dict):
+    """A survey known only from its run's note (it is still on the computer that started it): customer,
+    site and date from its place in the library ("Customer/Site/Section/date/Name.tpm")."""
+    import re
+    from ..core.library import SurveyInfo
+    parts = [p for p in str(note.get("rel", "")).split("/") if p]
+    name = os.path.splitext(parts[-1])[0] if parts else "Survey"
+    day = next((p for p in reversed(parts[:-1]) if re.match(r"\d{4}-\d{2}-\d{2}", p)), "")
+    return SurveyInfo(path=note.get("path", ""), name=name, customer=parts[0] if len(parts) > 2 else "",
+                      site=parts[1] if len(parts) > 3 else "", date=day[:10])
+
+
 class _WorkBase(QtWidgets.QWidget):
     """Reads the survey library (Projects page) and the batch queue, and refreshes while shown."""
 
@@ -95,9 +107,24 @@ class _WorkBase(QtWidgets.QWidget):
             if key == local:
                 st = G.PROCESSING
             out.append((st, s, j))
+        # runs of surveys this computer doesn't have yet (still on the computer that started them, copied up
+        # to the shared library when they're done): shown from their notes
+        have = {os.path.normcase(os.path.abspath(s.path)) for s in self.surveys()} | set(jobs)
+        for key, note in notes.items():
+            if key in have or not LS.job_status(note):
+                continue
+            out.append((G.PROCESSING if note.get("status") in LS.ACTIVE else G.QUEUED, _note_survey(note), None))
         return out
 
     def open(self, path, page=None):
+        from .liveboard import board
+        if path and not os.path.exists(path) and board().note(path):
+            note = board().note(path)
+            QtWidgets.QMessageBox.information(
+                self, "Status", f"This survey is still on {note.get('device') or 'another computer'} while it "
+                "is processed. It comes into the shared library by itself when it is done, and opens from "
+                "here then.")
+            return
         win = self.window()
         if hasattr(win, "open_survey"):
             win.open_survey(path, page=page)

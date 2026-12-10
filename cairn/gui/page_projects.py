@@ -86,6 +86,9 @@ def as_list(v) -> list:
     return [str(x) for x in v if x]
 
 
+RESCAN_MS = 60_000          # how often the (shared) library is read again
+
+
 def library_roots() -> list[str]:
     roots = as_list(settings().value("library_roots", None))
     return roots or [L.default_root()]
@@ -589,6 +592,12 @@ class ProjectsPage(QtWidgets.QWidget):
         self._rescan = False
         self._selected_key = None
         self._shown = None
+        self._lib_sig = None
+        # the library is shared with the other computers: read it again now and then, so surveys they add
+        # or change (piles done, reports made, processed) show up here without restarting
+        self.rescan_timer = QtCore.QTimer(self)
+        self.rescan_timer.timeout.connect(self._auto_rescan)
+        self.rescan_timer.start(RESCAN_MS)
 
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 12)
@@ -706,6 +715,10 @@ class ProjectsPage(QtWidgets.QWidget):
         self._scan_worker = w
         w.start()
 
+    def _auto_rescan(self):
+        if self._scanned:
+            self.scan()
+
     def _scanned_ok(self, _surveys):
         if self._rescan:
             self._rescan = False
@@ -715,6 +728,11 @@ class ProjectsPage(QtWidgets.QWidget):
         self.scan_state.setText(f"{n:,} survey{'s' * (n != 1)} · {len(roots)} library folder"
                                 f"{'s' * (len(roots) != 1)}")
         self.scan_state.setToolTip("\n".join(roots))
+        sig = (tuple(roots), tuple(sorted((os.path.normcase(s_.path), s_.mtime) for s_ in self.lib.surveys)),
+               tuple(sorted(repr(pl) for pl in getattr(self.lib, "places", []) or [])))
+        if sig == self._lib_sig:
+            return                       # nothing changed anywhere (the tree is left as it is)
+        self._lib_sig = sig
         self._fill_tree()
         self.refresh_stages()
 

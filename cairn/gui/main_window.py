@@ -188,6 +188,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sync.skip_fn = self._sync_skip
         sync.status.connect(self.status_lbl.setText)
         sync.synced.connect(lambda _done: self.pages["projects"].scan(force=True))
+        sync.connected.connect(lambda _a: self.pages["projects"].scan(force=True))
 
     def _sync_skip(self):
         """Surveys not to copy up yet: the one open here, and any being processed."""

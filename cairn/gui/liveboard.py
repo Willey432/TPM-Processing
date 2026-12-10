@@ -61,13 +61,20 @@ class LiveBoard(QtCore.QObject):
         return self.notes.get(os.path.normcase(os.path.abspath(path))) if path else None
 
     # ---- writing this computer's runs
+    @staticmethod
+    def _also() -> list[str]:
+        """The shared library, where a run's note also goes when its survey isn't there yet."""
+        from .library_sync import shared_library
+        s = shared_library()
+        return [s] if s else []
+
     def publish(self, survey_path: str, **info):
         if survey_path:
-            LS.publisher().publish(survey_path, self.roots(), **info)
+            LS.publisher().publish(survey_path, self.roots(), also=self._also(), **info)
 
     def clear(self, survey_path: str):
         if survey_path:
-            LS.publisher().clear(survey_path, self.roots())
+            LS.publisher().clear(survey_path, self.roots(), also=self._also())
             QtCore.QTimer.singleShot(1500, self.poll)
 
 

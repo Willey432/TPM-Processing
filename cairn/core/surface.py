@@ -95,14 +95,26 @@ class Grid:
         x = np.atleast_1d(np.asarray(x, float))
         y = np.atleast_1d(np.asarray(y, float))
         row, col = self.rowcol(x, y)
-        row = row - 0.5
-        col = col - 0.5
-        valid = ~np.isnan(self.data)
-        filled = np.where(valid, self.data, 0.0)
-        num = ndimage.map_coordinates(filled, [row, col], order=1, mode="nearest")
-        den = ndimage.map_coordinates(valid.astype(float), [row, col], order=1, mode="nearest")
-        out = np.where(den > 0.5, num / np.maximum(den, 1e-12), np.nan)
+        row = np.atleast_1d(row - 0.5)
+        col = np.atleast_1d(col - 0.5)
         r, c = self.data.shape
+        data, r0, c0 = self.data, 0, 0
+        if row.size <= 64:                 # a few points (the mouse): only the cells around them
+            fr, fc = row[np.isfinite(row)], col[np.isfinite(col)]
+            if fr.size and fc.size:
+                r0 = int(np.clip(np.floor(fr.min()) - 2, 0, r))
+                r1 = int(np.clip(np.ceil(fr.max()) + 3, 0, r))
+                c0 = int(np.clip(np.floor(fc.min()) - 2, 0, c))
+                c1 = int(np.clip(np.ceil(fc.max()) + 3, 0, c))
+                if r1 > r0 and c1 > c0:
+                    data = self.data[r0:r1, c0:c1]
+                else:
+                    data, r0, c0 = self.data, 0, 0
+        valid = ~np.isnan(data)
+        filled = np.where(valid, data, 0.0)
+        num = ndimage.map_coordinates(filled, [row - r0, col - c0], order=1, mode="nearest")
+        den = ndimage.map_coordinates(valid.astype(float), [row - r0, col - c0], order=1, mode="nearest")
+        out = np.where(den > 0.5, num / np.maximum(den, 1e-12), np.nan)
         outside = (row < -0.5) | (col < -0.5) | (row > r - 0.5) | (col > c - 0.5)
         out[outside] = np.nan
         return out
