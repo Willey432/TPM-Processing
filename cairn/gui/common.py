@@ -934,3 +934,104 @@ def record(page, what: str, detail: str = "", save: bool = True):
     win = page.window()
     if save and st.project.path and hasattr(win, "save_project"):
         win.save_project()
+
+
+class FlowLayout(QtWidgets.QLayout):
+    """Lays widgets out left to right and wraps them onto the next line when there isn't room (toolbars
+    that must fit narrow windows). ``addStretch`` is accepted and ignored (items keep their size)."""
+
+    def __init__(self, parent=None, spacing: int = 8):
+        super().__init__(parent)
+        self._items: list = []
+        self._sp = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):  # noqa: N802
+        self._items.append(item)
+
+    def addStretch(self, _s=0):  # noqa: N802
+        pass
+
+    def addSpacing(self, n):  # noqa: N802
+        self.addItem(QtWidgets.QSpacerItem(n, 0, QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Minimum))
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):  # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):  # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return QtCore.Qt.Orientations(0)
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, w):  # noqa: N802
+        return self._do(QtCore.QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._do(rect, False)
+
+    def sizeHint(self):  # noqa: N802
+        w = sum(i.sizeHint().width() for i in self._visible()) + self._sp * max(0, len(self._visible()) - 1)
+        h = max((i.sizeHint().height() for i in self._visible()), default=0)
+        m = self.contentsMargins()
+        return QtCore.QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def minimumSize(self):  # noqa: N802
+        s = QtCore.QSize()
+        for i in self._visible():
+            s = s.expandedTo(i.minimumSize())
+        m = self.contentsMargins()
+        return s + QtCore.QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _visible(self):
+        return [i for i in self._items if not (i.widget() and i.widget().isHidden())]
+
+    def _do(self, rect, test):
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line_h = r.x(), r.y(), 0
+        row: list = []
+
+        def place_row():
+            for it, px in row:          # centre each item on its line
+                sz = it.sizeHint()
+                it.setGeometry(QtCore.QRect(QtCore.QPoint(px, y + (line_h - sz.height()) // 2), sz))
+
+        for it in self._visible():
+            sz = it.sizeHint()
+            if x > r.x() and x + sz.width() > r.right() + 1:
+                if not test:
+                    place_row()
+                row = []
+                x, y = r.x(), y + line_h + self._sp
+                line_h = 0
+            row.append((it, x))
+            x += sz.width() + self._sp
+            line_h = max(line_h, sz.height())
+        if not test:
+            place_row()
+        return y + line_h - rect.y() + m.bottom()
+
+
+class ClickCard(QtWidgets.QFrame):
+    """A card that works like a button but grows with its text (a button with a layout keeps one height,
+    and wrapped text in a narrow column was drawn over the next line)."""
+    clicked = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(QtCore.Qt.WA_Hover, True)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
+
+    def mouseReleaseEvent(self, e):  # noqa: N802
+        if e.button() == QtCore.Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)

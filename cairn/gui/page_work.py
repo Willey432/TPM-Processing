@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core import activity as A
 from ..core import stages as G
 from ..core.stages import last_line, survey_history  # noqa: F401  (used here and by Projects)
-from .common import STATUS, T, h1, muted, nav_icon, open_path, theme_bus
+from .common import ClickCard, STATUS, T, h1, muted, nav_icon, open_path, theme_bus
 
 
 def _tone(stage: str) -> str:
@@ -205,6 +205,7 @@ class StatusPage(_WorkBase):
             sc = QtWidgets.QScrollArea()
             sc.setWidgetResizable(True)
             sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             sc.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
             box = QtWidgets.QWidget()
             bl = QtWidgets.QVBoxLayout(box)
@@ -265,7 +266,7 @@ class StatusPage(_WorkBase):
                              f"report · {c['ready']} to send")
 
     def _card(self, st, s, j, page):
-        b = QtWidgets.QPushButton()
+        b = ClickCard()
         b.setObjectName("workcard")
         b.setCursor(QtCore.Qt.PointingHandCursor)
         b.setToolTip(s.path)
@@ -283,6 +284,7 @@ class StatusPage(_WorkBase):
         elif s.piles:
             sub += f" · {len(s.piles)} pile{'s' * (len(s.piles) != 1)}"
         m = muted(sub)
+        m.setWordWrap(True)
         m.setStyleSheet(m.styleSheet() + ";background:transparent")
         lay.addWidget(m)
         row = QtWidgets.QHBoxLayout()
@@ -313,10 +315,10 @@ class StatusPage(_WorkBase):
             who.setWordWrap(True)
             who.setStyleSheet(who.styleSheet() + ";background:transparent; font-size:12px")
             lay.addWidget(who)
-        b.setMinimumHeight(lay.sizeHint().height())
-        b.setStyleSheet(f"QPushButton#workcard {{ text-align:left; background:{T['surface2']}; "
-                        f"border:1px solid {T['border']}; border-radius:10px; padding:0; }}"
-                        f"QPushButton#workcard:hover {{ border-color:{T['accent']}; }}")
+        b.setStyleSheet(f"QFrame#workcard {{ background:{T['surface2']}; "
+                        f"border:1px solid {T['border']}; border-radius:10px; }}"
+                        f"QFrame#workcard:hover {{ border-color:{T['accent']}; }}"
+                        "QFrame#workcard QLabel { border: none; }")
         if st in (G.NEEDS_PROCESSING, G.QUEUED, G.PROCESSING):
             b.clicked.connect(lambda _=False, p=s.path: self.open(p, "process"))
         elif st == G.READY:

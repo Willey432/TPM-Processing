@@ -28,6 +28,50 @@ PAGES = [("status", "Status"), ("projects", "Projects"), ("process", "Photos & p
 SECTIONS = {"process": "SURVEY", "timeline": "OVER TIME", "batch": "WORK"}
 
 
+class _PageFrame(QtWidgets.QScrollArea):
+    """A page in a frame that scrolls only when the window is smaller than the page's minimum size, so on a
+    small or zoomed screen nothing is drawn over anything else (Qt squeezes widgets on top of each other when
+    a layout gets less room than its minimum). The page always fills the frame otherwise."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.setObjectName("pageframe")
+        self.setWidgetResizable(False)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setStyleSheet("QScrollArea#pageframe, QScrollArea#pageframe > QWidget { background: transparent; }")
+        self.setWidget(page)
+        page.installEventFilter(self)
+
+    def _fit(self):
+        page = self.widget()
+        m = page.minimumSizeHint().expandedTo(page.minimumSize())
+        vp = self.maximumViewportSize()
+        w = max(vp.width(), m.width())
+        h = max(vp.height(), m.height())
+        if w > vp.width():                    # a horizontal bar takes room from the height
+            h = max(vp.height() - self.horizontalScrollBar().sizeHint().height(), m.height())
+        if h > vp.height() and w == vp.width():
+            w = max(vp.width() - self.verticalScrollBar().sizeHint().width(), m.width())
+        if page.size() != QtCore.QSize(w, h):
+            page.resize(w, h)
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self._fit()
+
+    def eventFilter(self, obj, e):  # noqa: N802
+        if e.type() == QtCore.QEvent.LayoutRequest:
+            QtCore.QTimer.singleShot(0, self._fit)
+        return False
+
+    def sizeHint(self):  # noqa: N802
+        return self.widget().sizeHint()
+
+
+def _fit_page(page: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+    return _PageFrame(page)
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -120,7 +164,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._row_page = {}
         for key, _label in PAGES:
             self._row_page[self.nav.row(self._nav_items[key])] = self.stack.count()
-            self.stack.addWidget(self.pages[key])
+            self.stack.addWidget(_fit_page(self.pages[key]))
         self.nav.currentRowChanged.connect(
             lambda r: self.stack.setCurrentIndex(self._row_page[r]) if r in self._row_page else None)
 
@@ -435,7 +479,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_title()
 
     def show_page(self, key):
-        idx = self.stack.indexOf(self.pages[key])
+        idx = self.stack.indexOf(self.pages[key].parentWidget().parentWidget())     # (its scroll frame)
         for r, i in self._row_page.items():
             if i == idx:
                 self.nav.setCurrentRow(r)

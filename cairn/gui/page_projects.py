@@ -17,7 +17,7 @@ from ..core import library as L
 from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
-from .common import T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
+from .common import ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
 from .page_work import HistoryDialog, last_line, stage_pill
 
 ROLE = QtCore.Qt.UserRole
@@ -1590,7 +1590,7 @@ class ProjectsPage(QtWidgets.QWidget):
             for i, s_ in enumerate(lst):
                 what_ = (f"{len(s_.piles)} pile{'s' * (len(s_.piles) != 1)} · {u.fmt_volume(s_.total_m3)}"
                          if s_.piles else (f"{s_.n_images:,} photos" if s_.n_images else "no data yet"))
-                b = QtWidgets.QPushButton()
+                b = ClickCard()
                 b.setObjectName("datechip")
                 b.setCursor(QtCore.Qt.PointingHandCursor)
                 b.setToolTip(s_.path)
@@ -1622,11 +1622,11 @@ class ProjectsPage(QtWidgets.QWidget):
                     h_.setStyleSheet(h_.styleSheet() + ";font-size:12px")
                     h_.setToolTip("Right-click ▸ History… for every step")
                     bl_.addWidget(h_)
-                b.setMinimumHeight(bl_.sizeHint().height())
-                b.setStyleSheet(f"QPushButton#datechip {{ text-align:left; padding:0; border-radius:10px; "
+                b.setStyleSheet(f"QFrame#datechip {{ border-radius:10px; "
                                 f"background:{T['surface2']}; border:1px solid {T['border']}; }}"
-                                f"QPushButton#datechip:hover {{ border-color:{T['accent']}; }}")
-                b.clicked.connect(lambda _=False, p_=s_.path: self._select_path(p_))
+                                f"QFrame#datechip:hover {{ border-color:{T['accent']}; }}"
+                                "QFrame#datechip QLabel { border: none; background: transparent; }")
+                b.clicked.connect(lambda p_=s_.path: self._select_path(p_))
                 b.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
                 b.customContextMenuRequested.connect(
                     lambda pos, k=("survey", s_.path), w=b: self._key_menu(k, w.mapToGlobal(pos)))

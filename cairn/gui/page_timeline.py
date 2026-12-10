@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import library as L
 from ..core import timeline as TL
-from .common import EmptyState, Segmented, T, Worker, h1, hint, settings, theme_bus
+from .common import EmptyState, FlowLayout, Segmented, T, Worker, h1, hint, settings, theme_bus
 
 BUDGETS = [("Fast", 600_000), ("Normal", 1_200_000), ("Detailed", 2_500_000)]
 
@@ -418,11 +418,11 @@ class TimelinePage(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 12)
         lay.setSpacing(8)
-        top = QtWidgets.QHBoxLayout()
+        top = FlowLayout()               # wraps onto a second line in a narrow window
         top.addWidget(h1("Month to month"))
-        top.addSpacing(16)
+        top.addSpacing(8)
         self.site = QtWidgets.QComboBox()
-        self.site.setMinimumWidth(280)
+        self.site.setMinimumWidth(240)
         self.site.setToolTip("The site to look at. Every survey of it that has a point cloud or a surface is on "
                              "the month strip below.")
         self.site.currentIndexChanged.connect(self._site_changed)
