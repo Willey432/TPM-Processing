@@ -120,6 +120,7 @@ class LiveBoard(QtCore.QObject):
         self.notes: dict[str, dict] = {}
         self.local: dict[str, dict] = {}
         self.remote: dict[str, dict] = {}
+        self.dismissed: dict[str, str] = {}   # path key -> 'updated' of a note cleared here (hidden till it changes)
         self._busy = False
         self._rbusy = False
         self._rt = 0.0                   # when the servers were last asked (NodeODM directly: not so often)
@@ -178,6 +179,8 @@ class LiveBoard(QtCore.QObject):
 
     def _merge(self):
         notes = merge(self.local, self.remote)
+        notes = {k: v for k, v in notes.items()
+                 if self.dismissed.get(k) is None or self.dismissed[k] != str(v.get("updated"))}
         old = {k: (v.get("status"), v.get("progress"), v.get("updated")) for k, v in self.notes.items()}
         new = {k: (v.get("status"), v.get("progress"), v.get("updated")) for k, v in notes.items()}
         self.notes = notes
@@ -238,6 +241,24 @@ class LiveBoard(QtCore.QObject):
         if survey_path:
             LS.publisher().publish(survey_path, self.roots(), also=self._also(), **info)
             self._send(survey_path, info)
+
+    def dismiss(self, note: dict):
+        """Take a note off every device (a failed run's notice, once it has been dealt with)."""
+        path = note.get("path") or ""
+        if path and not path.startswith(TASK):
+            root = LS.root_of(path, self.roots())
+            if root:
+                LS._write(root, None, LS.rel_key(path, root))
+        hubs = _hubs()
+        if hubs and note.get("rel") and not str(note["rel"]).startswith(TASK):
+            H.poster().post([c for c, _n, _r in hubs], str(note["rel"]), None)
+        for k in [k for k, v in self.notes.items() if v is note or (path and v.get("path") == path)]:
+            self.dismissed[k] = str(self.notes[k].get("updated"))
+            self.notes.pop(k, None)
+            self.local.pop(k, None)
+            self.remote.pop(k, None)
+        self.changed.emit()
+        QtCore.QTimer.singleShot(1500, self.poll)
 
     def clear(self, survey_path: str):
         if survey_path:

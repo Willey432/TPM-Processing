@@ -478,10 +478,8 @@ class Project:
         d = self.to_dict()
         for m in d["images"]:
             m["path"] = self._rel(m["path"])
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=1)
-        os.replace(tmp, self.path)
+        from .fileio import write_json
+        write_json(self.path, d, indent=1)
 
     @classmethod
     def load(cls, path: str) -> "Project":

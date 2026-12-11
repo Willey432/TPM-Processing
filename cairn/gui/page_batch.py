@@ -283,6 +283,12 @@ class BatchPage(QtWidgets.QWidget):
             fr, lab = card(title)
             self.kpis[key] = lab
             cards.addWidget(fr)
+        self.btn_clear_failed = QtWidgets.QPushButton("Clear failed")
+        self.btn_clear_failed.setToolTip("Take every failed survey off the queue (this computer's, and the failed "
+                                         "notices from other devices). The surveys themselves are kept.")
+        self.btn_clear_failed.clicked.connect(self.clear_failed)
+        self.btn_clear_failed.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
+        cards.addWidget(self.btn_clear_failed, 0, QtCore.Qt.AlignVCenter)
         root.addLayout(cards)
 
         from .server_panel import ServerPanel, server_mode
@@ -529,7 +535,9 @@ class BatchPage(QtWidgets.QWidget):
         self.kpis["queued"].setText(str(c.get("queued", 0) + c.get("held", 0)))
         self.kpis["images"].setText(f"{sum(j.image_count or 0 for j in jobs if j.status in ('queued', 'held') + B.ACTIVE):,}")
         self.kpis["active"].setText(str(sum(c.get(s, 0) for s in B.ACTIVE)))
-        self.kpis["failed"].setText(str(c.get("failed", 0)))
+        n_failed = c.get("failed", 0) + len(self._failed_notes())
+        self.kpis["failed"].setText(str(n_failed))
+        self.btn_clear_failed.setEnabled(n_failed > 0)
         self.queue_lbl.setText(f"Queue file: {self.q.path}")
         self._render_servers(jobs, node_list, names, fc)
 
@@ -639,6 +647,10 @@ class BatchPage(QtWidgets.QWidget):
         for key, n in notes.items():
             if n.get("job") in mine or key in mine_paths:
                 continue
+            if n.get("device") == _host() and n.get("job") not in (None, "", "local") and n.get("path") \
+                    and not str(n.get("path")).startswith("task:"):
+                board().clear(n["path"])           # this computer's own job that is no longer in its queue
+                continue
             n = dict(n)
             t = n.get("task")
             if t and t in task_url:                   # placed on the server that is really running it
@@ -724,6 +736,10 @@ class BatchPage(QtWidgets.QWidget):
             e.setWordWrap(True)
             e.setStyleSheet(f"color:{STATUS['critical']}")
             v.addWidget(e)
+        if n.get("status") == "failed":
+            v.addLayout(self._fix_row(
+                (("Clear", "Take this failed notice off every device's queue (retry it on the device that sent it)",
+                  lambda _=False, note=n: self._dismiss(note)),)))
         own = n.get("job") == "local" and n.get("device") == _host()
         src = (f"Sent from {n.get('device')}" if n.get("job") != "local" else
                "Started on this computer's Photos & processing page" if own else f"Started on {n.get('device')}")
@@ -844,6 +860,10 @@ class BatchPage(QtWidgets.QWidget):
             e.setWordWrap(True)
             e.setStyleSheet(f"color:{STATUS['critical']}")
             txt.addWidget(e)
+        if j.status in ("failed", "cancelled"):
+            txt.addLayout(self._fix_row(
+                (("Retry", "Send it again (after fixing what went wrong)", lambda _=False, jid=j.id: self._retry_id(jid)),
+                 ("Clear", "Take it off the queue (the survey is kept)", lambda _=False, jid=j.id: self._remove_id(jid)))))
         if run and j.message:
             sg = QtWidgets.QLabel(j.message[:160])
             sg.setWordWrap(True)
@@ -889,6 +909,58 @@ class BatchPage(QtWidgets.QWidget):
         self._sel_id = jid
         self._srv_sig = None
         self._render()
+
+    @staticmethod
+    def _fix_row(buttons):
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        for text, tip, fn in buttons:
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        return row
+
+    def _retry_id(self, jid):
+        self.q.retry_job(jid)
+        self._dirty = True
+        self._srv_sig = None
+
+    def _remove_id(self, jid):
+        j = self.q.job(jid)
+        if j is None or j.status in B.ACTIVE:
+            return
+        path = j.project_path
+        self.q.remove_job(jid)
+        if path:
+            from .liveboard import board
+            board().clear(path)
+        self._dirty = True
+        self._srv_sig = None
+
+    def _failed_notes(self) -> list:
+        """Failed notices from other devices (or left by this one) shown on the queue."""
+        from .liveboard import board
+        mine = {j.id for j in self.q.jobs}
+        return [n for n in board().notes.values() if n.get("status") == "failed" and n.get("job") not in mine]
+
+    def _dismiss(self, note):
+        from .liveboard import board
+        board().dismiss(note)
+        self._dirty = True
+        self._srv_sig = None
+
+    def clear_failed(self):
+        """Every failed survey off the queue: this computer's jobs, and the failed notices."""
+        with self.q.lock:
+            ids = [j.id for j in self.q.jobs if j.status == "failed"]
+        for jid in ids:
+            self._remove_id(jid)
+        for n in self._failed_notes():
+            self._dismiss(n)
+        self._dirty = True
+        self._srv_sig = None
 
     def _job_menu(self, jid, gpos):
         self._sel_id = jid

@@ -365,10 +365,11 @@ def save_set(path: str, gs: GcpSet, extra: dict | None = None):
     from dataclasses import asdict
     d = {"crs": gs.crs, "points": [asdict(p) for p in gs.points], "marks": [asdict(k) for k in gs.marks]}
     d.update(extra or {})
-    tmp = path + ".tmp"
+    from .fileio import replace, tmp_name
+    tmp = tmp_name(path)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1, default=float)
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def load_set(path: str) -> tuple[GcpSet, dict]:

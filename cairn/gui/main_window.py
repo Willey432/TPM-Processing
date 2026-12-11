@@ -797,6 +797,38 @@ def cli(argv) -> int | None:
     return None
 
 
+def _only_copy(app) -> bool:
+    """One TPM Processing at a time on this computer (for this Windows user): two copies, for example
+    from two folders, save the same processing queue over each other and fail each other's surveys."""
+    from PySide6 import QtNetwork
+    import getpass
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001
+        user = "user"
+    name = f"tpm-processing-{user}"
+    probe = QtNetwork.QLocalSocket()
+    probe.connectToServer(name)
+    if probe.waitForConnected(300):
+        probe.disconnectFromServer()
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
+                                    f"{APP_NAME} is already open on this computer.")
+        box.setInformativeText("Two copies at once save the same processing queue over each other, and "
+                               "surveys fail (\"Access is denied … queue.json\"). Use the one that is open; "
+                               "if you have it installed in two folders, keep only one.")
+        box.addButton("Close this one", QtWidgets.QMessageBox.RejectRole)
+        anyway = box.addButton("Open anyway", QtWidgets.QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is not anyway:
+            return False
+    else:
+        QtNetwork.QLocalServer.removeServer(name)       # (left over from a copy that crashed)
+    srv = QtNetwork.QLocalServer(app)
+    srv.listen(name)
+    app._only_copy = srv
+    return True
+
+
 def main(argv=None):
     argv = argv if argv is not None else sys.argv
     code = cli(argv)
@@ -809,6 +841,8 @@ def main(argv=None):
     app = QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     apply_theme(app)
+    if not _only_copy(app):
+        return 0
     from .signin import sign_in
     if not sign_in():
         return 0

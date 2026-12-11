@@ -34,11 +34,8 @@ def _read(path: str) -> dict:
 
 
 def _write(path: str, d: dict):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(d, f, indent=1)
-    os.replace(tmp, path)
+    from .fileio import write_json
+    write_json(path, d, indent=1)
 
 
 def _hash(password: str, salt: str) -> str:

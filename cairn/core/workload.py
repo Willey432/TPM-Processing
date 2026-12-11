@@ -109,11 +109,8 @@ class History:
 
     def save(self):
         try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"runs": self.runs[-HISTORY_KEEP:]}, f)
-            os.replace(tmp, self.path)
+            from .fileio import write_json
+            write_json(self.path, {"runs": self.runs[-HISTORY_KEEP:]})
         except OSError:
             pass
 

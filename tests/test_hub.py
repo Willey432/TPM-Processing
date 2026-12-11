@@ -473,3 +473,19 @@ def test_a_computer_that_cant_join_says_why(monkeypatch):
     none.status.connect(said.append)
     none.find()
     assert said and "Processing queue" in said[0]
+
+
+def test_only_one_copy_of_the_program_at_a_time(monkeypatch):
+    from PySide6 import QtWidgets
+    from cairn.gui import main_window as MW
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr("getpass.getuser", lambda: f"test{os.getpid()}")
+    assert MW._only_copy(app)                                  # the first one
+    asked = []
+
+    def ask(box):
+        asked.append(box.text())
+        return 0
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", ask)
+    assert not MW._only_copy(app) and "already open" in asked[0]   # a second one: closes by default
+    app._only_copy.close()

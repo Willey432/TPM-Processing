@@ -62,11 +62,8 @@ def _write(root: str, data: dict | None, rel: str):
         except OSError:
             pass
         return
-    os.makedirs(os.path.dirname(f), exist_ok=True)
-    tmp = f + f".{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-    os.replace(tmp, f)
+    from .fileio import write_json
+    write_json(f, data, wait_s=1.0)
 
 
 def _places(root: str, also) -> list[str]:

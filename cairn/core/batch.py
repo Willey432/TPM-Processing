@@ -172,6 +172,7 @@ class BatchQueue:
         self.settings = BatchSettings()
         self.site_history: dict[str, dict] = {}   # site -> {"customer", "project"}
         self.lock = threading.RLock()
+        self.save_error = ""                       # why the last save didn't work ("" when it did)
 
     @classmethod
     def load(cls, path: str) -> "BatchQueue":
@@ -194,11 +195,14 @@ class BatchQueue:
             d = {"app": f"{APP_NAME} batch queue", "format": 1, "settings": asdict(self.settings),
                  "nodes": [asdict(n) for n in self.nodes], "jobs": [asdict(j) for j in self.jobs],
                  "site_history": self.site_history}
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(d, f, indent=1)
-            os.replace(tmp, self.path)
+            from .fileio import write_json
+            try:
+                write_json(self.path, d, indent=1)
+                self.save_error = ""
+            except OSError as exc:      # (kept in memory: saved with the next change; a run carries on)
+                self.save_error = str(exc)
+                return False
+            return True
 
     def job(self, job_id: str) -> BatchJob | None:
         return next((j for j in self.jobs if j.id == job_id), None)

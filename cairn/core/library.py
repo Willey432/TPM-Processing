@@ -484,10 +484,8 @@ class Library:
 
     def _save_index(self, idx: dict):
         try:
-            tmp = self.index_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(idx, f)
-            os.replace(tmp, self.index_path)
+            from .fileio import write_json
+            write_json(self.index_path, idx)
         except OSError:
             pass
 
