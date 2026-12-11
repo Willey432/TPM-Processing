@@ -334,8 +334,11 @@ class StatusPage(_WorkBase):
         row.addWidget(stage_pill(st))
         from .liveboard import board
         note = board().note(s.path)
-        if j is not None and st == G.PROCESSING and j.status in B_ACTIVE:
-            row.addWidget(muted(f"{j.progress:.0f}%"))
+        if j is not None and j.status in B_ACTIVE:
+            # this computer's own job: its figure now (the note is the same, a few seconds old), once
+            note = dict(note or {}, status=j.status, progress=round(j.progress or 0))
+            if not note.get("where"):
+                row.addWidget(muted(f"{j.progress:.0f}%"))
         row.addStretch(1)
         lay.addLayout(row)
         if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING):

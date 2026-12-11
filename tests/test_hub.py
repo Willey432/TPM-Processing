@@ -100,7 +100,7 @@ def test_server_tasks_become_live_notes():
     n = H.task_notes(jobs, "DESKTOP")
     assert [x["task"] for x in n] == ["u1", "u2"]
     assert n[0]["site"] == "North Pit" and n[0]["date"] == "2026-12-01" and n[0]["status"] == "processing"
-    assert n[0]["progress"] == 42 and n[0]["device"] == "FIELD-LAPTOP" and n[0]["where"] == "DESKTOP"
+    assert n[0]["progress"] == 43 and n[0]["device"] == "FIELD-LAPTOP" and n[0]["where"] == "DESKTOP"
     assert n[1]["status"] == "queued" and n[1]["device"] == "DESKTOP" and n[1]["site"] == "Quarry"
 
 

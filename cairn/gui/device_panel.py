@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core import batch as B
 from ..core import workload as W
 from .common import STATUS, T, Worker, muted, settings, theme_bus
 
@@ -80,7 +81,7 @@ class DeviceCard(QtWidgets.QFrame):
         for t in d.tasks[:4]:
             row = QtWidgets.QHBoxLayout()
             row.setContentsMargins(26, 2, 0, 0)
-            what = {"running": f"running · {t.progress:.0f}%", "waiting": "waiting",
+            what = {"running": f"running · {B.overall_progress(t.progress):.0f}%", "waiting": "waiting",
                     "uploading": "uploading", "queued here": "in your batch queue"}.get(t.status, t.status)
             a = QtWidgets.QLabel(f"{t.name}  <span style='color:{T['ink2']}'>{t.images:,} photos · {what}</span>")
             a.setTextFormat(QtCore.Qt.RichText)

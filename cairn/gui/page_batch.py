@@ -677,7 +677,7 @@ class BatchPage(QtWidgets.QWidget):
         t.setWordWrap(True)
         v.addWidget(t)
         bits = [f"{sj.images:,} photos" if sj.images else "",
-                f"Processing {sj.progress:.0f}%" if run else "Waiting on the server",
+                f"Processing {B.overall_progress(sj.progress):.0f}%" if run else "Waiting on the server",
                 f"running {SH.duration(sj.run_s)}" if run and sj.run_s else ""]
         m = muted(" · ".join(x for x in bits if x))
         m.setWordWrap(True)
@@ -687,7 +687,7 @@ class BatchPage(QtWidgets.QWidget):
         if run:
             bar = QtWidgets.QProgressBar()
             bar.setRange(0, 100)
-            bar.setValue(int(sj.progress))
+            bar.setValue(int(B.overall_progress(sj.progress)))
             bar.setTextVisible(False)
             bar.setFixedHeight(4)
             bar.setStyleSheet("QProgressBar{min-height:4px;max-height:4px;}")

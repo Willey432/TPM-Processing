@@ -92,6 +92,7 @@ class PhotosPanel(QtCore.QObject):
         self.plot.showGrid(x=True, y=True, alpha=0.15)
         self.plot.addLegend(offset=(10, 10))
         self.gcp_items = []
+        self._flight_dlg = None                    # the flight path window while it is open
         state.projectLoaded.connect(self.refresh)
         state.imagesChanged.connect(self.refresh)
 
@@ -139,8 +140,61 @@ class PhotosPanel(QtCore.QObject):
             pr.images = [m for m in pr.images if not m.error]
             self.state.mark_dirty()
             self.state.imagesChanged.emit()
+            added = [m.path for m in metas if not m.error]
+            if added:
+                QtCore.QTimer.singleShot(0, lambda: self.check_flight(added))
 
         run_task(self.parent_widget, job, done, "Reading image tags")
+
+    def check_flight(self, added=None):
+        """A window with the flight path, to check it looks right: "Looks right", or take the photos just
+        added out again (the wrong folder, another day's flight)."""
+        metas = self.state.project.images
+        if not metas:
+            QtWidgets.QMessageBox.information(self.parent_widget, "Flight path", "Add the flight's photos first.")
+            return
+        dlg = QtWidgets.QDialog(self.parent_widget)
+        dlg.setObjectName("flightcheck")
+        dlg.setWindowTitle("Check the flight path")
+        dlg.resize(820, 640)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        n = len(added) if added else len(metas)
+        days = sorted({m.timestamp[:10] for m in metas if m.timestamp})
+        head = muted(f"<b>{n:,} photo{'s' * (n != 1)}</b>{' added' if added else ''}"
+                     + (f" · flown {', '.join(days)}" if days else "")
+                     + ". Does the flight path cover the site as you flew it?")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        if not any(m.lat is not None for m in metas):
+            lay.addWidget(muted("These photos have no GPS position, so there is no flight path to show."))
+        lay.addWidget(self.plot, 1)
+        self.plot.show()
+        bb = QtWidgets.QHBoxLayout()
+        bb.addStretch(1)
+        drop = None
+        if added:
+            drop = QtWidgets.QPushButton("Remove these photos")
+            drop.clicked.connect(lambda: dlg.done(2))
+            bb.addWidget(drop)
+        ok = QtWidgets.QPushButton("Looks right")
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        ok.clicked.connect(dlg.accept)
+        bb.addWidget(ok)
+        lay.addLayout(bb)
+        self._flight_dlg = dlg
+        r = dlg.exec()
+        self.plot.setParent(None)                  # (kept for the next time)
+        self.plot.hide()
+        self._flight_dlg = None
+        if r == 2 and added:
+            gone = set(added)
+            pr = self.state.project
+            pr.images = [m for m in pr.images if m.path not in gone]
+            if not pr.images:
+                pr.images_dir = ""
+            self.state.mark_dirty()
+            self.state.imagesChanged.emit()
 
     def clear(self):
         if not self.state.project.images:

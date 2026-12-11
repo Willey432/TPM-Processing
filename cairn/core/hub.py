@@ -229,7 +229,9 @@ def check_token(given: str, expected: str) -> bool:
 
 
 def task_notes(jobs, server: str) -> list[dict]:
-    """Live notes for the tasks a NodeODM server is running or holding (core/serverhost.ServerJob)."""
+    """Live notes for the tasks a NodeODM server is running or holding (core/serverhost.ServerJob), with
+    the whole survey's progress (core/batch.overall_progress), as every page shows it."""
+    from .batch import overall_progress
     out = []
     for j in jobs:
         if j.status not in ("running", "waiting"):
@@ -241,7 +243,8 @@ def task_notes(jobs, server: str) -> list[dict]:
             site, day = bits[0], bits[1]
         out.append({"rel": f"task:{j.uuid}", "task": j.uuid, "site": site, "date": day,
                     "status": "processing" if j.status == "running" else "queued",
-                    "progress": round(j.progress), "device": j.sender or server, "where": server,
+                    "progress": round(overall_progress(j.progress)) if j.status == "running" else 0,
+                    "device": j.sender or server, "where": server,
                     "images": j.images, "from_server": True,
                     "updated": datetime.now().isoformat(timespec="seconds")})
     return out

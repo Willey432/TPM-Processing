@@ -221,51 +221,50 @@ class ProcessPage(QtWidgets.QWidget):
         self.btn_adv.setChecked(settings().value("process_advanced", "false") in ("true", True))
         self._show_advanced(self.btn_adv.isChecked())
 
-        # -------- right column: flight path / photo list above, progress and log below
-        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        row.addWidget(split, 1)
-        self.tabs = QtWidgets.QTabWidget()
-        self.tabs.addTab(self.photos.plot, "Flight path")
-        self.tabs.addTab(self.photos.table, "Photo list")
-        split.addWidget(self.tabs)
-        bottom = QtWidgets.QWidget()
-        right = QtWidgets.QVBoxLayout(bottom)
-        right.setContentsMargins(0, 6, 0, 0)
+        # -------- under the steps: the run's folder, report and log. The flight path is
+        # checked in its own window when the photos come in; how a run is going is on the Status page and
+        # the Processing queue (the progress widgets below are kept off the page).
+        # (the photo list isn't on the page either: the photos' summary is in step 1)
+        right = QtWidgets.QVBoxLayout()
+        right.setContentsMargins(4, 0, 0, 0)
+        left.insertLayout(left.count() - 1, right)       # under the steps (before the last stretch)
+        row.addStretch(1)
+        self.photos.table.setParent(self)
+        self.photos.table.hide()
         self.stage = QtWidgets.QLabel("Idle")
-        self.stage.setStyleSheet("font-weight:600")
         self.elapsed = muted("")
-        sh = QtWidgets.QHBoxLayout()
-        sh.addWidget(self.stage)
-        sh.addStretch(1)
-        sh.addWidget(self.elapsed)
-        right.addLayout(sh)
         self.bar = QtWidgets.QProgressBar()
-        self.bar.setRange(0, 1000)                 # tenths of a percent: moves in small steps
-        self.bar.setFormat("%p%")
+        self.bar.setRange(0, 1000)                 # tenths of a percent
         self._bar_anim = QtCore.QPropertyAnimation(self.bar, b"value", self)
         self._bar_anim.setDuration(900)
-        self._bar_anim.setEasingCurve(QtCore.QEasingCurve.OutCubic)
         self.prog = None                           # odm.ProgressModel of the run being followed
-        right.addWidget(self.bar)
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setObjectName("log")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(20000)
-        right.addWidget(self.log, 1)
+        for w in (self.stage, self.elapsed, self.bar, self.log):
+            w.setParent(self)
+            w.hide()
         self.outputs = muted("")
+        self.outputs.setWordWrap(True)
         right.addWidget(self.outputs)
         ob = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Flight path…")
+        b.setToolTip("Check the flight path of the photos in this survey")
+        b.clicked.connect(lambda: self.photos.check_flight())
+        ob.addWidget(b)
         self.btn_folder = QtWidgets.QPushButton("Processing folder")
         self.btn_folder.clicked.connect(lambda: open_path(self.work_dir()))
         self.btn_report = QtWidgets.QPushButton("Processing report (PDF)")
         self.btn_report.clicked.connect(self._open_report)
+        b2 = QtWidgets.QPushButton("Log…")
+        b2.setToolTip("What the photogrammetry engine wrote while processing (to look into a failed run)")
+        b2.clicked.connect(self.show_log)
         ob.addWidget(self.btn_folder)
         ob.addWidget(self.btn_report)
+        ob.addWidget(b2)
         ob.addStretch(1)
         right.addLayout(ob)
-        split.addWidget(bottom)
-        split.setSizes([480, 360])
-        self.tabs.setMinimumWidth(280)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -276,6 +275,23 @@ class ProcessPage(QtWidgets.QWidget):
         sig = getattr(state, "detailsChanged", None)
         if sig is not None:
             sig.connect(self._load_date)
+
+    def show_log(self):
+        """The processing log, in a window of its own."""
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("Processing log")
+        dlg.resize(900, 560)
+        lay = QtWidgets.QVBoxLayout(dlg)
+        t = QtWidgets.QPlainTextEdit()
+        t.setObjectName("log")
+        t.setReadOnly(True)
+        t.setPlainText(self.log.toPlainText() or "Nothing yet: the log fills in while a survey is processed here.")
+        t.moveCursor(QtGui.QTextCursor.End)
+        lay.addWidget(t, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        dlg.exec()
 
     # ------------------------------------------------------------ drag & drop
     def dragEnterEvent(self, e):

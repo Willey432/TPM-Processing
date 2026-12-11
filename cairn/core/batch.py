@@ -158,6 +158,12 @@ class BatchJob:
 
 
 # --------------------------------------------------------------------- queue
+def overall_progress(server_pct: float) -> float:
+    """A survey's progress, the same on every page and device: photos up 0–10 %, the server's processing
+    10–90 %, results down 90–95 %, project and report 95–100 %. ``server_pct`` is NodeODM's own 0–100."""
+    return 10.0 + 0.8 * max(0.0, min(100.0, float(server_pct or 0)))
+
+
 class BatchQueue:
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -809,7 +815,7 @@ class BatchRunner:
             msg = {10: "Queued on the server", 20: stage or job.message or "Processing"}.get(code, job.message)
             if code == 20 and msg.startswith(("Waiting", "Queued", "Uploading")) or " not reachable " in msg:
                 msg = "Processing"
-            self._update(job, log_line=job.log_line + len(lines), progress=10 + 0.8 * pct, message=msg)
+            self._update(job, log_line=job.log_line + len(lines), progress=overall_progress(pct), message=msg)
             if code == 40:
                 self._update(job, status="downloading", progress=90.0, message="Downloading results")
                 return
