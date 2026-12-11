@@ -57,14 +57,13 @@ class ProcessPage(QtWidgets.QWidget):
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setMinimumWidth(370)
-        scroll.setMaximumWidth(700)
         self._left_scroll = scroll
         scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOn)
         lw = QtWidgets.QWidget()
         left = QtWidgets.QVBoxLayout(lw)
         left.setContentsMargins(0, 0, 8, 0)
         scroll.setWidget(lw)
-        row.addWidget(scroll, 0)
+        row.addWidget(scroll, 1)                  # the steps fill the page
 
         g1 = QtWidgets.QGroupBox("1  Photos")
         QtWidgets.QVBoxLayout(g1).addWidget(self.photos.box)
@@ -228,7 +227,6 @@ class ProcessPage(QtWidgets.QWidget):
         right = QtWidgets.QVBoxLayout()
         right.setContentsMargins(4, 0, 0, 0)
         left.insertLayout(left.count() - 1, right)       # under the steps (before the last stretch)
-        row.addStretch(1)
         self.photos.table.setParent(self)
         self.photos.table.hide()
         self.stage = QtWidgets.QLabel("Idle")
