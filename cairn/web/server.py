@@ -60,6 +60,7 @@ class App:
         self.lib = Library([self.root], index_path=os.path.join(self.root, ".tpm-web-index.json"))
         self._scanned = 0.0
         self._scanning = threading.Lock()
+        self.extra_roots: list[str] = []        # the server's other library folders (shared to the computers too)
 
     # ---- people
     def login(self, name: str, password: str) -> str:
@@ -132,7 +133,7 @@ class App:
             hit = getattr(self, "_listing", None)
             if hit and time.time() - hit[0] < 3:
                 return hit[1]
-        lst = H.listing(self.root)
+        lst = H.listing(self.root, self.extra_roots)
         with self.lock:
             self._listing = (time.time(), lst)
         return lst
@@ -794,10 +795,10 @@ def _hub_auth(h: Handler):
         raise HttpError(403, "The token is not this server's.")
 
 
-def _hub_rel(h: Handler, rel: str) -> str:
+def _hub_rel(h: Handler, rel: str, folder: bool = False) -> str:
     from ..core import hub as H
     try:
-        return H.safe_join(h.app.root, rel)
+        return H.locate([h.app.root] + list(h.app.extra_roots), rel, folder=folder)
     except ValueError as exc:
         raise HttpError(400, str(exc)) from None
 
@@ -888,8 +889,11 @@ def _hub_put(h: Handler):
         raise HttpError(400, "Bad request.") from None
     if n < 0:
         raise HttpError(411, "No length.")
+    dst = _hub_rel(h, rel, folder=True)
+    root = next((r for r in [h.app.root] + list(h.app.extra_roots)
+                 if os.path.normcase(dst).startswith(os.path.normcase(os.path.abspath(r)) + os.sep)), h.app.root)
     try:
-        st = H.save_upload(h.app.root, rel, h.rfile, n, mt)
+        st = H.save_upload(root, rel, h.rfile, n, mt)
     except ValueError as exc:
         raise HttpError(400, str(exc)) from None
     h.app.hub_changed()
@@ -902,9 +906,11 @@ def _hub_delete(h: Handler):
     _hub_auth(h)
     from ..core import hub as H
     rel = str(h._body().get("rel") or "")
-    _hub_rel(h, rel)
+    src = _hub_rel(h, rel)
+    root = next((r for r in [h.app.root] + list(h.app.extra_roots)
+                 if os.path.normcase(src).startswith(os.path.normcase(os.path.abspath(r)) + os.sep)), h.app.root)
     try:
-        H.to_trash(h.app.root, rel)
+        H.to_trash(root, rel)
     except ValueError as exc:
         raise HttpError(400, str(exc)) from None
     h.app.hub_changed()
@@ -934,8 +940,10 @@ class _Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(root: str, port: int = 8765, host: str = "0.0.0.0") -> ThreadingHTTPServer:
+def make_server(root: str, port: int = 8765, host: str = "0.0.0.0", extra_roots=()) -> ThreadingHTTPServer:
     app = App(root)
+    app.extra_roots = [os.path.abspath(r) for r in extra_roots or ()
+                       if r and os.path.normcase(os.path.abspath(r)) != os.path.normcase(app.root)]
     handler = type("BoundHandler", (Handler,), {"app": app})
     srv = _Server((host, port), handler)
     srv.daemon_threads = True
@@ -953,13 +961,13 @@ def running(port: int = 8765) -> bool:
         return False
 
 
-def start_background(root: str, port: int = 8765, host: str = "0.0.0.0"):
+def start_background(root: str, port: int = 8765, host: str = "0.0.0.0", extra_roots=()):
     """Serve in a background thread (the desktop program on the processing server). None when the port
     is already taken (the server's own background copy is running) or the folder is missing."""
     if not root or not os.path.isdir(root) or running(port):
         return None
     try:
-        srv = make_server(root, port, host)
+        srv = make_server(root, port, host, extra_roots)
     except OSError:
         return None
     threading.Thread(target=srv.serve_forever, daemon=True, name="tpm-hub").start()
@@ -967,13 +975,13 @@ def start_background(root: str, port: int = 8765, host: str = "0.0.0.0"):
     return srv
 
 
-def serve(root: str, port: int = 8765, host: str = "0.0.0.0", quiet: bool = False):
+def serve(root: str, port: int = 8765, host: str = "0.0.0.0", quiet: bool = False, extra_roots=()):
     if not os.path.isdir(root):
         if quiet:
             return
         raise SystemExit(f"The projects folder was not found: {root}")
     try:
-        srv = make_server(root, port, host)
+        srv = make_server(root, port, host, extra_roots)
     except OSError:
         if quiet:
             return                          # already running (started at sign-in, or by the program)

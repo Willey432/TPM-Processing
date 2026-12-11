@@ -214,6 +214,31 @@ class SharedLibraryDialog(QtWidgets.QDialog):
     """Projects folder: one library on the server for every computer."""
 
     _tested = QtCore.Signal(str, str)      # (address, error or "")
+    _checked = QtCore.Signal(object)
+
+    def check_hub(self):
+        """Ask each processing server this computer knows for its library, and say what is wrong."""
+        from .hub_link import check, hub_link
+        self.btn_check.setEnabled(False)
+        self.hub_msg.setText("Checking…")
+        threading.Thread(target=lambda: self._checked.emit(check()), daemon=True).start()
+        hub_link().retry()
+
+    def _show_check(self, rows):
+        self.btn_check.setEnabled(True)
+        if not rows:
+            self.hub_msg.setText("No processing server is set up on this computer: add it on the Processing queue "
+                                 "page (＋ Server), with the address and token processing_server.bat shows.")
+            return
+        lines = []
+        for name, base, ok, text in rows:
+            mark = f"<span style='color:{STATUS['good']}'>✓</span>" if ok else \
+                f"<span style='color:{STATUS['critical']}'>✗</span>"
+            lines.append(f"{mark} <b>{name}</b> ({base}): {text}")
+        if any(ok for _n, _b, ok, _t in rows):
+            lines.append("This computer joins that library by itself within a minute; its surveys then show "
+                         "in Projects.")
+        self.hub_msg.setText("<br>".join(lines))
 
     def __init__(self, roots, server_mode: bool, parent=None):
         super().__init__(parent)
@@ -222,6 +247,7 @@ class SharedLibraryDialog(QtWidgets.QDialog):
         self.roots = list(roots)
         self.chosen = ""
         self._tested.connect(self._test_done)
+        self._checked.connect(self._show_check)
         lay = QtWidgets.QVBoxLayout(self)
         shared = shared_library()
         cur = self.roots[0] if self.roots else ""
@@ -238,10 +264,17 @@ class SharedLibraryDialog(QtWidgets.QDialog):
             head = muted(f"New surveys are saved in <b>{cur}</b>, {where}.")
         fit_wrapped(head)
         lay.addWidget(head)
-        if link.last and not server_mode:
-            st = muted(link.last)
-            fit_wrapped(st)
-            lay.addWidget(st)
+        if not server_mode:
+            self.hub_msg = muted(link.last)
+            fit_wrapped(self.hub_msg)
+            self.hub_msg.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            lay.addWidget(self.hub_msg)
+            row = QtWidgets.QHBoxLayout()
+            self.btn_check = QtWidgets.QPushButton("Check the connection to the server's library")
+            self.btn_check.clicked.connect(self.check_hub)
+            row.addWidget(self.btn_check)
+            row.addStretch(1)
+            lay.addLayout(row)
 
         if server_mode:
             g = QtWidgets.QGroupBox("This computer is the processing server: its library is every computer's")

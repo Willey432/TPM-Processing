@@ -137,21 +137,42 @@ def survey_files(folder: str, project_file: str = "") -> list[list]:
     return out
 
 
-def listing(root: str) -> dict:
-    """Every survey in the projects folder ``root`` with its files, and the customers / sites made
-    before they had a survey: {"surveys": [{"rel", "project", "files"}], "places": [[customer, site]]}."""
+def listing(root: str, extra=()) -> dict:
+    """Every survey in the projects folder ``root`` (and the server's other library folders ``extra``)
+    with its files, and the customers / sites made before they had a survey:
+    {"surveys": [{"rel", "project", "files"}], "places": [[customer, site]]}."""
     from .library import find_places, find_projects
-    root = os.path.abspath(root)
-    surveys = []
-    if os.path.isdir(root):
-        for proj in find_projects(root):
+    surveys, places, seen = [], [], set()
+    for r in [root] + [x for x in extra or () if x]:
+        r = os.path.abspath(r)
+        if not os.path.isdir(r):
+            continue
+        for proj in find_projects(r):
             folder = os.path.dirname(proj)
-            if os.path.normcase(folder) == os.path.normcase(root):
+            if os.path.normcase(folder) == os.path.normcase(r):
                 continue                        # a project file lying loose in the folder: not a survey
-            surveys.append({"rel": to_rel(folder, root), "project": os.path.basename(proj),
-                            "files": survey_files(folder, proj)})
-    places = [[pl[0], pl[1]] for pl in find_places(root)] if os.path.isdir(root) else []
+            rel = to_rel(folder, r)
+            if rel.lower() in seen or any(p.startswith(".") for p in rel.split("/")):
+                continue                        # (the same survey in two folders: the first one's)
+            seen.add(rel.lower())
+            surveys.append({"rel": rel, "project": os.path.basename(proj), "files": survey_files(folder, proj)})
+        for pl in find_places(r):
+            if [pl[0], pl[1]] not in places:
+                places.append([pl[0], pl[1]])
     return {"surveys": surveys, "places": places, "server": socket.gethostname()}
+
+
+def locate(roots, rel: str, folder: bool = False) -> str:
+    """Where ``rel`` is in the first of the server's library folders that has it (for a new file: the
+    folder that has its survey, else the first). ``folder``: find the survey's folder, not the file."""
+    roots = [r for r in roots if r]
+    first = safe_join(roots[0], rel)
+    for r in roots:
+        p = safe_join(r, rel)
+        probe = os.path.dirname(p) if folder else p
+        if os.path.exists(probe):
+            return p
+    return first
 
 
 def save_upload(root: str, rel: str, stream, length: int, mtime: float | None = None) -> list:

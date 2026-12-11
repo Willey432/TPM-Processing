@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import sys
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -201,17 +202,23 @@ class MainWindow(QtWidgets.QMainWindow):
         QtCore.QTimer.singleShot(3000, self._start_hub)
 
     def _start_hub(self):
-        """On the processing server: share its library and live feed with every other computer and phone
-        (port 8765), unless processing_server.bat already does."""
-        try:
-            from .server_panel import server_mode
-            if not server_mode():
-                return
-            from ..web import server as WS
-            from .page_projects import save_root
-            self._hub = WS.start_background(save_root())
-        except Exception:  # noqa: BLE001
-            self._hub = None
+        """On the processing server (server mode, or NodeODM running on this PC): share its library and live
+        feed with every other computer and phone (port 8765), unless processing_server.bat already does."""
+        from .page_projects import library_roots, save_root
+        from .server_panel import server_mode
+        root, roots, mode = save_root(), [r for r in library_roots() if os.path.isdir(r)], server_mode()
+
+        def run():                           # (asking Docker can take a few seconds: not on the screen's time)
+            try:
+                from ..core import serverhost as SH
+                if not mode:
+                    from ..engine import odm
+                    odm.NodeOdmClient(SH.LOCAL_URL, SH.local_token(), retries=0).info()
+                from ..web import server as WS
+                self._hub = WS.start_background(root, extra_roots=roots)
+            except Exception:  # noqa: BLE001  (not a processing server)
+                self._hub = None
+        threading.Thread(target=run, daemon=True).start()
 
     def _sync_skip(self):
         """Surveys not to copy up yet: the one open here, and any being processed."""
@@ -776,10 +783,12 @@ def cli(argv) -> int | None:
         def opt(name, default):
             return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
         root = opt("--root", "")
+        extra = []
         if not root:
-            from .page_projects import save_root
+            from .page_projects import library_roots, save_root
             root = save_root()
-        serve(root, int(opt("--port", "8765")), quiet="--background" in args)
+            extra = [r for r in library_roots() if os.path.isdir(r)]     # every library folder of this PC
+        serve(root, int(opt("--port", "8765")), quiet="--background" in args, extra_roots=extra)
         return 0
     if len(argv) >= 3 and argv[1] == "--demo":
         from ..demo import make_demo

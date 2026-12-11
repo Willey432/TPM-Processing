@@ -123,6 +123,8 @@ echo.
 echo   Every computer also gets this PC's projects library and the live feed of every
 echo   run from it by itself (port 8765, with the same token) - nothing to set up there.
 echo.
+call :hubcheck
+echo.
 echo   Keep this PC on and awake (Settings ^> System ^> Power: never sleep when
 echo   plugged in) and Docker Desktop set to start when you sign in.
 echo   If the laptop cannot connect: right-click processing_server.bat ^>
@@ -192,11 +194,29 @@ if not exist "%PYW%" (
 )
 powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\TPM Processing library.lnk'); $s.TargetPath='%PYW%'; $s.Arguments='-m cairn --web --background'; $s.WorkingDirectory='%~dp0'; $s.WindowStyle=7; $s.Description='TPM Processing: the projects library and live feed for your other computers'; $s.Save()" >nul 2>nul
 REM (an earlier copy, e.g. from before an update, is stopped first so the new version answers)
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | Where-Object { $_.CommandLine -like '*cairn --web --background*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>nul
+REM (also an old "processing_server.bat web" window, which would keep port 8765 with the old version)
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'pythonw.exe' -or $_.Name -eq 'python.exe') -and $_.CommandLine -like '*cairn --web*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>nul
 pushd "%~dp0"
 start "" "%PYW%" -m cairn --web --background
 popd
-echo Library: your other computers and phones can use this PC's projects on port 8765.
+call :hubcheck
+exit /b 0
+
+:hubcheck
+REM Does the library answer, and is it this version? (what the other computers will see)
+set "HUBOK="
+for /l %%n in (1,1,10) do if not defined HUBOK (
+  powershell -NoProfile -Command "try { $r = Invoke-RestMethod -TimeoutSec 3 'http://localhost:8765/api/hello'; Write-Output ('TPM Processing ' + $r.version); exit 0 } catch { exit 1 }" > "%TEMP%\tpm-hub.txt" 2>nul
+  if not errorlevel 1 (set "HUBOK=1") else (timeout /t 2 /nobreak >nul)
+)
+if defined HUBOK (
+  set /p HUBV=<"%TEMP%\tpm-hub.txt"
+  call echo Library: %%HUBV%% is sharing this PC's projects on port 8765 with your other computers and phones.
+) else (
+  echo.
+  echo  The projects library did not start on port 8765. Close TPM Processing on this PC, run
+  echo  setup_windows.bat in this folder, then run this file again. Folder: %~dp0
+)
 exit /b 0
 
 :fullonly

@@ -21,19 +21,87 @@ FIND_MS = 60_000          # until a server answers, it is looked for this often
 
 
 def _servers() -> list[tuple[str, str, str]]:
-    """[(name, NodeODM address, token)] of the enabled processing servers in the queue, not this computer."""
-    out = []
+    """[(name, NodeODM address, token)] of the processing servers this computer knows, not this computer:
+    the Processing queue's (switched off for processing too: the library is there all the same) and the one
+    set on the Photos & processing page."""
+    out, seen = [], set()
+
+    def add(name, url, token):
+        try:
+            from ..core import serverhost as SH
+            if not url or SH.is_this_computer(url):
+                return
+        except Exception:  # noqa: BLE001
+            return
+        base = H.hub_base(url)
+        if base in seen:
+            return
+        seen.add(base)
+        out.append((name or url.split("://", 1)[-1].split(":")[0], url, token or ""))
+    try:
+        from .common import settings
+    except Exception:  # noqa: BLE001
+        return out
     try:
         from ..core import batch as B
-        from ..core import serverhost as SH
-        from .common import settings
         from .page_batch import default_queue_path
         q = B.BatchQueue.load(settings().value("batch_queue", default_queue_path()))
-        for n in q.nodes:
-            if n.enabled and n.url and not SH.is_this_computer(n.url):
-                out.append((n.label or n.url.split("://", 1)[-1], n.url, n.token))
+        for n in sorted(q.nodes, key=lambda n: not n.enabled):
+            add(n.label, n.url, n.token)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        url = str(settings().value("nodeodm_url", "") or "").strip()
+        if url:
+            add("", url if "://" in url else "http://" + url, str(settings().value("nodeodm_token", "") or ""))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def why(name: str, url: str, exc: Exception, node_ok: bool | None) -> str:
+    """What to do when a server's library doesn't answer, in plain words."""
+    msg = str(exc)
+    low = msg.lower()
+    host = H.host_of(H.hub_base(url))
+    if isinstance(exc, H.HubError) and "token" in low:
+        return (f"{name} refused this computer's token. On {name}, run processing_server.bat status and put "
+                "the token it shows in this computer's Processing queue (✎ on the server).")
+    if isinstance(exc, H.HubError) and "older" in low:
+        return (f"{name} answers on port {H.PORT} with an older TPM Processing. On {name}: close any "
+                "\"processing_server.bat web\" window and TPM Processing, update it there too, then run "
+                "processing_server.bat again.")
+    if isinstance(exc, H.HubError):
+        return f"{name}'s library answered: {msg[:160]}"
+    if node_ok:
+        return (f"{name} is on (its processing server answers) but its library on port {H.PORT} doesn't. "
+                f"On {name}: update TPM Processing there too, then right-click processing_server.bat › Run as "
+                f"administrator (it starts the library and lets your computers through the firewall).")
+    if node_ok is False:
+        return (f"{name} ({host}) can't be reached at all from this computer: is it on, and on the same "
+                "network or Tailscale?")
+    return f"{name}'s library can't be reached ({msg.splitlines()[0][:120] if msg else type(exc).__name__})."
+
+
+def _node_answers(url: str, token: str) -> bool:
+    try:
+        from ..engine import odm
+        odm.NodeOdmClient(url, token, retries=0).info()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def check(servers=None, node_answers=_node_answers) -> list[tuple[str, str, bool, str]]:
+    """[(name, library address, answers, what it said or what to do)] for each server (in a thread)."""
+    out = []
+    for name, url, token in (servers if servers is not None else _servers()):
+        base = H.hub_base(url)
+        try:
+            info = H.HubClient(base, token, timeout=6).hello()
+            out.append((name, base, True, f"TPM Processing {info.get('version', '')} on {info.get('server', name)}"))
+        except Exception as exc:  # noqa: BLE001
+            out.append((name, base, False, why(name, url, exc, node_answers(url, token))))
     return out
 
 
@@ -77,36 +145,47 @@ class HubLink(QtCore.QObject):
     def start(self):
         QtCore.QTimer.singleShot(1500, self.find)
 
+    def retry(self):
+        """Look for the server's library now (the Projects folder dialog's Check button)."""
+        self.last = ""
+        self.find()
+
     def find(self):
         if self._looking or self.server_mode_fn():
             return
         cands = self.servers_fn()
         if not cands:
+            self._say("No processing server is set up on this computer, so it can't use the server's library: "
+                      "add the server on the Processing queue page (＋ Server).")
             return
         self._looking = True
 
         def look():
-            hit, err = None, ""
+            hit, errs = None, []
             for name, url, token in cands:
                 c = H.HubClient(H.hub_base(url), token, timeout=6)
                 try:
                     info = c.hello()
                 except Exception as exc:  # noqa: BLE001
-                    err = err or f"{name}: {str(exc).splitlines()[0][:120] if str(exc) else type(exc).__name__}"
+                    errs.append(why(name, url, exc, _node_answers(url, token)))
                     continue
                 hit = (name, c, info)
                 break
-            self._found.emit(hit or err)
+            self._found.emit(hit or " ".join(errs))
         threading.Thread(target=look, daemon=True).start()
+
+    def _say(self, text: str):
+        """A problem, in the status bar once (and in the Projects folder dialog)."""
+        if text and text != self.last:
+            self.last = text
+            self.status.emit(text)
 
     def _take(self, hit):
         self._looking = False
         if not isinstance(hit, tuple):
             self.error = str(hit or "")
             if self.client is None and self.error:
-                self.last = (f"The server's library can't be reached ({self.error}). On the server, run "
-                             "processing_server.bat (right-click › Run as administrator once, so your computers "
-                             "get through its firewall).")
+                self._say("The server's projects library can't be used yet. " + self.error)
             return
         name, c, info = hit
         first = self.client is None or self.client.base != c.base
@@ -125,16 +204,17 @@ class HubLink(QtCore.QObject):
         from .library_sync import reachable, set_shared_library, shared_library
         from .page_projects import library_roots, set_library_roots
         shared = shared_library()
-        if shared and not H.is_mirror(shared) and reachable(shared):
-            self.mirror = None
+        if shared and shared.startswith(("\\\\", "//")) and not H.is_mirror(shared) and reachable(shared):
+            self.mirror = None             # the server's Windows share, and it works here
             return
         root = H.mirror_root(self.host)
         self.mirror = H.Mirror(root)
         self.mirror.save()
-        if shared and os.path.normcase(os.path.abspath(shared)) == os.path.normcase(root):
-            return
-        roots = [r for r in library_roots() if not H.is_mirror(r) and not (
-            shared and os.path.normcase(os.path.abspath(r)) == os.path.normcase(os.path.abspath(shared)))]
+        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))  # noqa: E731
+        lib = library_roots()
+        if shared and same(shared, root) and lib and same(lib[0], root):
+            return                         # (joined before)
+        roots = [r for r in lib if not H.is_mirror(r) and not same(r, root) and not (shared and same(r, shared))]
         set_shared_library(root)
         set_library_roots([root] + roots)
         self.last = (f"This computer now uses the library on {self.name}: every survey on it shows here, "

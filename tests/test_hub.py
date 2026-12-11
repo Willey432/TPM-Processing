@@ -381,3 +381,95 @@ def test_a_computer_joins_the_servers_library_and_sees_every_run(hub, tmp_path, 
     H.poster().flush()
     assert mine_rel not in {n["rel"] for n in c.live()["notes"]}
     pp.close()
+
+
+# ------------------------------------------------------------------ update 46: finding it, and saying why not
+def test_the_servers_other_library_folders_are_shared_too(tmp_path, monkeypatch):
+    main, other = str(tmp_path / "main"), str(tmp_path / "other")
+    os.makedirs(main)
+    f1, _p1 = _survey(other, site="Old Pit", day="2025-06-01")         # only in the second folder
+    _survey(main)
+    lst = H.listing(main, [other])
+    rels = {s["rel"] for s in lst["surveys"]}
+    assert rels == {"Acme/North Pit/Stockpiles/2026-12-01", "Acme/Old Pit/Stockpiles/2025-06-01"}
+    old = "Acme/Old Pit/Stockpiles/2025-06-01/piles.geojson"
+    assert H.locate([main, other], old) == os.path.join(other, *old.split("/"))
+    new = "Acme/New Pit/Stockpiles/2026-12-11/x.tpm"
+    assert H.locate([main, other], new, folder=True) == os.path.join(main, *new.split("/"))
+
+    monkeypatch.setattr(WS.App, "hub_token", staticmethod(lambda: TOKEN))
+    monkeypatch.setattr(WS.App, "server_tasks", lambda self: [])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    srv = WS.make_server(main, port=0, host="127.0.0.1", extra_roots=[main, other])
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = H.HubClient(f"http://127.0.0.1:{srv.server_address[1]}", TOKEN)
+        m = H.Mirror(str(tmp_path / "laptop"))
+        m.sync(c)
+        assert os.path.exists(m.local(old))
+        time.sleep(0.05)
+        with open(m.local(old), "w") as fh:
+            fh.write('{"edited": 1}')
+        assert old in m.sync(c).up
+        with open(os.path.join(other, *old.split("/"))) as fh:       # written back where it was
+            assert "edited" in fh.read()
+        assert not os.path.exists(os.path.join(main, *old.split("/")))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_every_server_this_computer_knows_is_tried(monkeypatch):
+    from cairn.core import batch as B
+    from cairn.core import serverhost as SH
+    from cairn.gui import common
+    from cairn.gui import hub_link as HL
+    st = _Settings()
+    q = B.BatchQueue("")
+    q.nodes = [B.Node("http://localhost:3000", "a", label="This computer"),
+               B.Node("http://10.0.0.5:3000", "t1", enabled=False, label="Desktop"),       # off for processing
+               B.Node("http://10.0.0.5:3001", "t1", label="Desktop again")]                # (same computer: once)
+    monkeypatch.setattr(B.BatchQueue, "load", classmethod(lambda cls, p: q))
+    st.store["nodeodm_url"] = "100.70.1.2:3000"                                           # Photos & processing page
+    st.store["nodeodm_token"] = "t2"
+    monkeypatch.setattr(common, "settings", lambda: st)
+    monkeypatch.setattr(SH, "is_this_computer", lambda u: "localhost" in u)
+    got = HL._servers()
+    assert [(n, u, t) for n, u, t in got] == [("Desktop again", "http://10.0.0.5:3001", "t1"),   # in use first
+                                              ("100.70.1.2", "http://100.70.1.2:3000", "t2")]
+
+
+def test_what_is_wrong_is_said_plainly(hub, monkeypatch):
+    from cairn.gui import hub_link as HL
+    monkeypatch.setattr(H, "PORT", hub["port"])
+    rows = HL.check([("Desktop", "http://127.0.0.1:3000", TOKEN), ("Desktop2", "http://127.0.0.1:3000", "bad")],
+                    node_answers=lambda u, t: True)
+    assert rows[0][2] and "0.34" in rows[0][3]
+    assert not rows[1][2] and "token" in rows[1][3]
+    monkeypatch.setattr(H, "PORT", _free_port())                   # nothing on the library's port
+    rows = HL.check([("Desktop", "http://127.0.0.1:3000", TOKEN)], node_answers=lambda u, t: True)
+    assert not rows[0][2] and "Run as administrator" in rows[0][3] and "update TPM Processing" in rows[0][3]
+    rows = HL.check([("Desktop", "http://127.0.0.1:3000", TOKEN)], node_answers=lambda u, t: False)
+    assert "can't be reached at all" in rows[0][3]
+    assert "older" in HL.why("Desktop", "http://x:3000", H.HubError("This server's TPM Processing is older: …"), True)
+
+
+def test_a_computer_that_cant_join_says_why(monkeypatch):
+    from PySide6 import QtWidgets
+    from cairn.gui import hub_link as HL
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    monkeypatch.setattr(H, "PORT", _free_port())
+    monkeypatch.setattr(HL, "_node_answers", lambda u, t: True)
+    said = []
+    link = HL.HubLink(servers_fn=lambda: [("Desktop", "http://127.0.0.1:3000", TOKEN)], server_mode_fn=lambda: False)
+    link.find_timer.stop()
+    link.status.connect(said.append)
+    link.find()
+    assert _wait(app, lambda: bool(said), 20)
+    assert "Desktop" in said[0] and "Run as administrator" in said[0]
+    none = HL.HubLink(servers_fn=lambda: [], server_mode_fn=lambda: False)
+    none.find_timer.stop()
+    said.clear()
+    none.status.connect(said.append)
+    none.find()
+    assert said and "Processing queue" in said[0]

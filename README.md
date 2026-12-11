@@ -392,8 +392,12 @@ Then:
 * If a survey is already open on another computer, you're told who has it open before opening it, so two
   people don't overwrite each other's changes. **Closing TPM Processing saves your changes by itself.**
 
-If a computer says the server's library can't be reached, run `processing_server.bat` as administrator on
-the server once (for the firewall), and check the server is in that computer's **Processing queue**.
+If a computer doesn't show the server's projects, the **Projects** page says why under its title, and
+**Projects ▸ 📁 Projects folder… ▸ Check the connection to the server's library** checks each server it
+knows (Processing queue, and the one on Photos & processing) and says what to do: update and run
+`processing_server.bat` as administrator on the server (it shows *Library: TPM Processing 0.34.x is sharing
+this PC's projects* when it works), fix the token, or connect Tailscale. Every library folder on the server is
+shared, not only the first.
 Sharing the server's folder in Windows (**Projects ▸ 📁 Projects folder…**) still works too, but isn't needed.
 
 ## Processing on another computer (laptop → desktop)

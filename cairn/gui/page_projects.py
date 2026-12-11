@@ -17,7 +17,7 @@ from ..core import library as L
 from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
-from .common import ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
+from .common import STATUS, ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
 from .page_work import HistoryDialog, last_line, stage_pill
 
 ROLE = QtCore.Qt.UserRole
@@ -628,6 +628,19 @@ class ProjectsPage(QtWidgets.QWidget):
         b.clicked.connect(lambda: self.scan(force=True))
         top.addWidget(b)
         lay.addLayout(top)
+        # the server's library, when this computer can't use it yet: why, and what to do
+        self.hub_note = muted("")
+        self.hub_note.setWordWrap(True)
+        self.hub_note.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.hub_note.setStyleSheet(self.hub_note.styleSheet() + f";color:{STATUS['warning']}")
+        self.hub_note.hide()
+        lay.addWidget(self.hub_note)
+        try:
+            from .hub_link import hub_link
+            hub_link().status.connect(self._hub_status)
+            hub_link().joined.connect(lambda _r: self._hub_status(""))
+        except Exception:  # noqa: BLE001
+            pass
         lay.addSpacing(6)
         QtGui.QShortcut(QtGui.QKeySequence("Alt+Left"), self, activated=self.go_back)
         sc = QtGui.QShortcut(QtGui.QKeySequence("F5"), self)
@@ -748,6 +761,13 @@ class ProjectsPage(QtWidgets.QWidget):
             pg = pages.get(k)
             if pg is not None and pg.isVisible():
                 pg.refresh()
+
+    def _hub_status(self, text: str):
+        """Show the library link's problems (not its routine news) under the title."""
+        from .hub_link import hub_link
+        bad = bool(text) and hub_link().mirror is None and hub_link().client is None
+        self.hub_note.setText(text + "  (Projects folder… › Check the connection)" if bad else "")
+        self.hub_note.setVisible(bad)
 
     def note_saved(self, path: str):
         """A project was saved: update its entry (and show it if it is new)."""
