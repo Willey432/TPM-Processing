@@ -94,6 +94,23 @@ def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path, 
                 break
             time.sleep(0.1)
         assert got == [key]
+        # "doesn't look right": processed again from the phone, careful alignment; the old results stay
+        # until the new ones are in, then the survey takes them
+        n0 = len(node.tasks)
+        uuid = u.reprocess(path, key, "standard", careful=True, who="Garrett")
+        assert len(node.tasks) == n0 + 1
+        assert {"name": "sfm-algorithm", "value": "incremental"} in node.tasks[uuid]["options"]
+        st = C.read_state(path)
+        assert st["task"] == uuid and st["pending"] and st["surface"]
+        got = []
+        for _ in range(50):
+            got = col.run_once()
+            if got:
+                break
+            time.sleep(0.1)
+        assert got == [key]
+        st = C.read_state(path)
+        assert st["task"] == uuid and not st["pending"] and st["surface"]
         assert C.read_state(path)["surface"]
     finally:
         node.close()

@@ -438,6 +438,13 @@ def _survey_json(app: App, p, who: str) -> dict:
         out["map"] = {"bounds": r["bounds"], "side": r["side"], "zmax": r["zmax"], "kind": r["kind"]}
     except HttpError:
         pass
+    pr = p.processing or {}
+    if pr.get("pending"):
+        from ..core.collect import survey_key
+        st = app.collector().status(survey_key(p.path, [app.root] + list(app.extra_roots)))
+        out["reprocessing"] = {"since": pr.get("sent"), "careful": "incremental" in str(pr.get("extra_args", "")),
+                               "message": st.get("message") or "Processing again on the server. The new point "
+                               "cloud replaces this one by itself when it is done."}
     h = app.lock_holder(p.path, who)
     if h:
         from ..core import editlock
@@ -860,6 +867,24 @@ def _file(h: Handler):
 
 
 # ---------------------------------------------------------------------- send photos from a phone
+@route("POST", "/api/reprocess")
+def _reprocess(h: Handler):
+    """Process a survey again on the server (the point cloud doesn't look right)."""
+    who = h._who()
+    b = h._body()
+    path = h.app.path_of(b.get("id", ""))
+    from ..core.collect import survey_key
+    key = survey_key(path, [h.app.root] + list(h.app.extra_roots))
+    try:
+        h.app.uploads().reprocess(path, key, str(b.get("preset") or "volumetric"), bool(b.get("careful", True)),
+                                  who=who)
+    except (RuntimeError, ValueError) as exc:
+        raise HttpError(400, str(exc)) from None
+    h.app.hub_changed()
+    with h.app.survey_lock(path):
+        h._json(_survey_json(h.app, h.app.project(path), who))
+
+
 @route("POST", "/api/send/new")
 def _send_new(h: Handler):
     who = h._who()

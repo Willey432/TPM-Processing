@@ -89,7 +89,7 @@ def read_state(project_path: str, exists=os.path.exists) -> dict:
     except (TypeError, ValueError):
         applied = 0.0
     return {"task": str(proc.get("task") or ""), "applied": applied, "has_dsm": bool(dsm),
-            "surface": bool(dsm) and exists(dsm)}
+            "surface": bool(dsm) and exists(dsm), "pending": bool(proc.get("pending"))}
 
 
 def already_applied(project_path: str, uuid: str) -> bool:
@@ -98,7 +98,7 @@ def already_applied(project_path: str, uuid: str) -> bool:
     if not project_path or not uuid:
         return False
     st = read_state(project_path)
-    return st.get("task") == uuid and st.get("has_dsm", False)
+    return st.get("task") == uuid and st.get("has_dsm", False) and not st.get("pending", False)
 
 
 def wants(state: dict, job) -> bool:
@@ -106,7 +106,7 @@ def wants(state: dict, job) -> bool:
     if not state:
         return False
     if state.get("task") == job.uuid:
-        return not state.get("surface")          # its results, but their files never arrived here
+        return not state.get("surface") or state.get("pending", False)   # (pending: processed again)          # its results, but their files never arrived here
     if not state.get("surface"):
         return True
     return job.created > state.get("applied", 0.0)     # a newer run (processed again)

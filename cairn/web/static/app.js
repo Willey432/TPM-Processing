@@ -845,6 +845,7 @@ function renderPanel() {
     ${sv.locked_by && !MAP.force ? `<div class="banner small">${esc(sv.locked_by)} is editing this survey. You can look but not change it.</div>` : ""}
     <div class="row"><div><div class="muted small">${sv.piles.length} piles</div><div class="kpi">${esc(sv.total)}</div></div><span class="spacer"></span>
       <button class="btn ${done ? "" : "primary"}" id="pdone">${done ? "✓ Stockpiles done" : "Stockpiles done"}</button></div>
+    ${sv.reprocessing ? `<div class="banner small" style="margin-bottom:10px">⟳ ${esc(sv.reprocessing.message)}</div>` : ""}
     <div class="row" style="margin-top:10px"><button class="btn primary big" id="prep" style="flex:1" ${sv.piles.length ? "" : "disabled"}>${sv.reports.length ? "Make the report again" : "Make the report"}</button></div>
     ${q ? `<h2>Pile ${esc(q.id)}</h2><div class="card">
       <label class="f" style="margin-top:0">Name</label><input type="text" id="qn" value="${esc(q.name)}">
@@ -857,12 +858,26 @@ function renderPanel() {
       <span class="sw" style="background:${esc(p.color)}"></span><div style="min-width:0"><div><b>${esc(p.name)}</b></div><div class="muted small">${esc(p.material)}</div></div>
       <div class="v"><div>${esc(p.volume || "—")}</div><div class="muted small">${esc(p.mass)}</div></div></div>`).join("")}</div>`
       : `<div class="empty">No piles yet. Use <b>Find piles</b> and drag a box over them, or <b>Draw</b> one.</div>`}
+    <div class="row" style="margin-top:14px"><button class="btn" id="preproc" style="flex:1" ${sv.reprocessing ? "disabled" : ""}>Point cloud doesn't look right? Process again…</button></div>
     ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a href="#" data-file="${esc(sv.id)}" data-name="${esc(f)}">${esc(f)}</a>`).join("")}
       <div class="row" style="margin-top:8px">${sv.sent.sent_on ? `<span class="muted small">Sent by ${esc(sv.sent.by || "?")}, ${esc(new Date(sv.sent.sent_on).toLocaleDateString())}</span>` : '<button class="btn" id="psent">Mark sent</button>'}</div></div>` : ""}
     <h2>History</h2>
     ${sv.history.length ? `<table class="t hist small"><tbody>${sv.history.slice(0, 15).map((e) => `<tr><td>${esc(whenText(e.when))}</td><td><b>${esc(e.who)}</b> · ${esc(LABELS[e.what] || e.what)}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Nothing yet.</div>'}`;
   void st;
   $("#pdone").onclick = () => change("/api/done", { on: !done }, done ? "Reopening…" : "Saving…");
+  $("#preproc").onclick = async () => {
+    const r = await sheet("Process again", `<p>The server makes the point cloud, surface and map again from this survey's photos.
+      The ones you see now stay until the new ones are ready (a while: like the first time, or longer).</p>
+      <label class="f">Point cloud quality</label><select id="rq">${PRESET_LABELS.map(([k, l]) => `<option value="${k}" ${k === "volumetric" ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <label class="f" style="margin-top:10px">Alignment</label>
+      <select id="ra"><option value="1" selected>Careful (slower; fixes a doubled or upside-down site)</option><option value="0">Fast (as before)</option></select>
+      <p class="small muted">Stockpiles you drew stay; they are measured again on the new surface.</p>`,
+      [["Cancel", null], ["Process again", (v) => ({ preset: $("#rq", v).value, careful: $("#ra", v).value === "1" }), "primary"]]);
+    if (!r) return;
+    const done = busy("Sending it to processing…");
+    try { MAP.sv = await api("/api/reprocess", Object.assign({ id: MAP.sv.id }, r)); S.surveys = []; renderPanel(); toast("Processing again on the server"); }
+    catch (e) { toast(e.message, 6000); } finally { done(); }
+  };
   $("#prep").onclick = async () => {
     if (!done && !(await confirmSheet("Make the report", "This also marks the stockpiles done. Make the report now?", "Make the report"))) return;
     if (await change("/api/report", {}, "Making the report (PDF, Excel, CSV, map)…")) toast("Report saved in the survey's Report folder.");

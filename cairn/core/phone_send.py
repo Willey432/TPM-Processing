@@ -179,7 +179,65 @@ class Uploads:
         client.commit(uuid)
         client.check_settings(uuid)
         p.processing = {"engine": "nodeodm", "node": self.node_url, "task": uuid, "preset": preset,
-                        "sent_from": f"{who} (phone)", "sent": time.time(), "extra_args": extra}
+                        "sent_from": f"{who} (phone)", "sent": time.time(), "extra_args": extra,
+                        "pending": True}         # (its results not in yet: the old ones, if any, stay till then)
+        return uuid
+
+    @staticmethod
+    def _photos_here(p, project_path: str) -> list:
+        """The survey's photos on this computer (its project may have been made on another one), or []."""
+        folder = os.path.dirname(os.path.abspath(project_path))
+        out = []
+        for m in p.images or []:
+            name = os.path.basename(str(m.path).replace("\\", "/"))
+            for c in (m.path, os.path.join(folder, "Images", name),
+                      os.path.join(p.images_dir or "", name) if p.images_dir else ""):
+                if c and os.path.isfile(c):
+                    m.path = c
+                    out.append(m)
+                    break
+            else:
+                return []
+        return out
+
+    def reprocess(self, project_path: str, key: str, preset: str = "volumetric", careful: bool = True,
+                  who: str = "") -> str:
+        """Process a survey again on this server from its photos (asked from a phone: "doesn't look right")."""
+        from ..engine import odm
+        from . import serverhost as SH
+        from .project import Project
+        client = self.client_fn()
+        if client is None:
+            raise RuntimeError("The server's processing (NodeODM) is not running. Start it on the server "
+                               "(processing_server.bat), then try again.")
+        p = Project.load(project_path)
+        try:
+            pr = p.processing or {}
+            if pr.get("task"):
+                try:
+                    live = {j.uuid: j.status for j in SH.list_jobs(client)}
+                except Exception:  # noqa: BLE001
+                    live = {}
+                if live.get(pr["task"]) in ("waiting", "running"):
+                    raise RuntimeError("This survey is already processing on the server.")
+            if not p.images:
+                raise RuntimeError("This survey has no photos listed.")
+            if not self._photos_here(p, project_path):
+                where = str(pr.get("sent_from") or "the computer that sent it")
+                raise RuntimeError(f"The server doesn't have this survey's photos (they are on {where}). "
+                                   "Process it again from that computer (Projects > Process again).")
+            extra = odm.FLIP_RETRY_ARGS if careful else ""
+            name = os.path.splitext(os.path.basename(project_path))[0]
+            uuid = self._start_run(p, client, key, name, preset if preset in PRESETS else "volumetric",
+                                   who or "phone", extra)
+            from . import activity
+            activity.log(p, activity.PROCESSING, "again on the processing server" +
+                         (" (careful alignment)" if careful else ""), who=who)
+            p.save()
+        finally:
+            p.close()
+        if self.collector is not None:
+            self.collector.expect(key)
         return uuid
 
     def resend(self, project_path: str, key: str, extra: str):
@@ -195,7 +253,7 @@ class Uploads:
                 raise RuntimeError("its photos were sent from a computer: process it again from there")
             if extra in str(pr.get("extra_args", "")):
                 raise RuntimeError("the careful alignment was already tried")
-            if not p.images or not all(os.path.isfile(m.path) for m in p.images):
+            if not self._photos_here(p, project_path):
                 raise RuntimeError("its photos are not on the server")
             name = os.path.splitext(os.path.basename(project_path))[0]
             self._start_run(p, client, key, name, pr.get("preset") or "volumetric",
