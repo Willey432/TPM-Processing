@@ -167,3 +167,26 @@ def test_the_laptop_sends_an_update_through_the_hub(tmp_path, monkeypatch):
             H.HubClient(f"http://127.0.0.1:{srv.server_address[1]}", "wrong").update_state()
     finally:
         srv.shutdown()
+
+
+def test_an_older_server_says_why_it_cannot_take_updates(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from cairn.core import hub as H
+
+    class Old(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error": "Not found."}')
+
+        def log_message(self, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Old)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(H.HubError, match="older than 0.39"):
+            H.HubClient(f"http://127.0.0.1:{srv.server_address[1]}", "t").update_state()
+    finally:
+        srv.shutdown()

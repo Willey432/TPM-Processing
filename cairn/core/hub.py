@@ -353,8 +353,16 @@ class HubClient:
     def collect_state(self, rel: str) -> dict:
         return self._get("/api/hub/collect", rel=rel)
 
+    OLD_FOR_UPDATES = ("The server's TPM Processing is older than 0.39, so it can't take updates from here "
+                       "yet: install this one update on the server itself (unzip it into the program's "
+                       "folder there and run processing_server.bat), or over Chrome Remote Desktop. After "
+                       "that, updates can be sent from here.")
+
     def update_state(self) -> dict:
-        return self._get("/api/hub/update")
+        r = self.s.get(self.base + "/api/hub/update", timeout=self.timeout)
+        if r.status_code == 404:
+            raise HubError(self.OLD_FOR_UPDATES)
+        return self._check(r).json()
 
     def send_update(self, zip_path: str, who: str = "", progress=None) -> dict:
         """Send an update zip to the server, which installs it and restarts (core/selfupdate)."""
@@ -379,9 +387,7 @@ class HubClient:
                             headers={"Content-Length": str(size), "Content-Type": "application/zip"},
                             timeout=self._wait(300))
         if r.status_code == 404:
-            raise HubError("The server's TPM Processing is older than 0.39, so it can't take updates from "
-                           "here yet: install this one update on the server itself (or over Chrome Remote "
-                           "Desktop). After that, updates can be sent from here.")
+            raise HubError(self.OLD_FOR_UPDATES)
         return self._check(r).json()
 
     def download(self, rel: str, dest: str, progress=None, cancelled=lambda: False) -> tuple:
