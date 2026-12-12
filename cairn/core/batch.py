@@ -461,7 +461,15 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     dsm = Surface(p.dsm_path, "DSM")
     try:
         same_crs = template is not None and template.dsm() is not None and template.dsm().crs == dsm.crs
-        if template is not None and template.stockpiles:
+        if existing and p.stockpiles:
+            # the survey already has its piles (processed again, e.g. at a higher quality): keep its own
+            # outlines, names and materials; only their volumes are worked out again on the new surface
+            log(f"Keeping the survey's {len(p.stockpiles)} piles; measuring them on the new surface")
+            for q in p.stockpiles:
+                q.stale = True
+            notes.append("Processed again: the survey's own pile outlines were kept and measured on the new "
+                         "point cloud. Check the toes, then the volumes.")
+        elif template is not None and template.stockpiles:
             # Find this survey's piles from the previous survey's: detect the mounds, match them to
             # last survey's piles by position, keep names / materials / colours, note what changed.
             from .changes import carry_forward, carry_notes, previous_outlines

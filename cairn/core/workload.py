@@ -368,14 +368,18 @@ class Forecast:
 
 def queue_forecast(jobs, nodes, default_preset: str, history: History, now: datetime | None = None,
                    server_tasks: dict | None = None) -> dict:
-    """When each batch job should start and be finished, adding up everything ahead of it.
+    """When each batch job should start and be finished, adding up everything ahead of it, in the order
+    each server takes them.
 
-    Each enabled server runs ``slots`` jobs at once. First come the tasks a server already holds that
-    this queue doesn't know (``server_tasks``: {url: [ServerJob]}, sent from other computers): running
-    ones for their time left, waiting ones in the server's order; they are in the result as
-    "task:<uuid>". Then this queue's running jobs, then its waiting jobs in queue order (a job asked for
-    one server waits for that one, others take the server that frees up first). Jobs on hold are left
-    out. Returns {job_id: Forecast}."""
+    ``server_tasks`` ({url: [ServerJob]}) are the tasks a server holds now, from any computer. Each server
+    runs ``slots`` at once and takes, in this order:
+    1. what it is running (its tasks and this queue's jobs it is running), for their time left;
+    2. what waits on it, oldest first (sent from other computers, or this queue's jobs already sent);
+    3. this queue's jobs still being uploaded, then its waiting jobs in queue order (a job asked for one
+       server waits for that one, others take the server that frees up first).
+    Jobs fetching their results or writing reports no longer need the server: they are timed alone. Jobs
+    on hold are left out. Tasks from other computers are in the result as "task:<uuid>".
+    Returns {id: Forecast}."""
     from datetime import timedelta
     now = now or datetime.now()
     usable = [n for n in nodes if getattr(n, "enabled", True)]
@@ -385,46 +389,57 @@ def queue_forecast(jobs, nodes, default_preset: str, history: History, now: date
     free = {n.url: [0.0] * max(1, int(getattr(n, "slots", 1) or 1)) for n in usable}
     count = dict.fromkeys(urls, 0)
     out = {}
-    active = ("uploading", "processing", "downloading", "reporting")
-    for url, tasks in (server_tasks or {}).items():
-        if url not in free:
+    by_uuid = {t.uuid: (url, t) for url, ts in (server_tasks or {}).items() for t in ts if url in free}
+    own_uuids = {j.task_uuid for j in jobs if getattr(j, "task_uuid", "")}
+
+    def place(key, url, dur):
+        slots = free[url]
+        i = slots.index(min(slots))
+        start = slots[i]
+        slots[i] = start + max(0.0, dur)
+        out[key] = Forecast(key, url, now + timedelta(seconds=start), now + timedelta(seconds=slots[i]),
+                            count[url])
+        count[url] += 1
+
+    running, waiting, uploading = [], [], []       # (order, key, url, seconds)
+    for uuid, (url, t) in by_uuid.items():
+        if uuid in own_uuids:
             continue
         rate, _n = history.s_per_image(url)
-        order = sorted(tasks, key=lambda t: (t.status != "running", getattr(t, "created", 0) or 0))
-        for t in order:
-            slots = free[url]
-            i = slots.index(min(slots))
-            start = slots[i]
-            slots[i] += server_task_left(t, rate)
-            out["task:" + t.uuid] = Forecast("task:" + t.uuid, url, now + timedelta(seconds=start),
-                                             now + timedelta(seconds=slots[i]), count[url])
-            count[url] += 1
+        item = (getattr(t, "created", 0) or 0, "task:" + uuid, url, server_task_left(t, rate))
+        (running if t.status == "running" else waiting).append(item)
     for j in jobs:
-        if j.status in active and j.node in free:
-            _k, left = job_estimate(j, default_preset, history, now)
-            left = left or 0.0
-            slots = free[j.node]
-            i = slots.index(min(slots))
-            slots[i] += left
-            count[j.node] += 1
-            out[j.id] = Forecast(j.id, j.node, now, now + timedelta(seconds=slots[i]), 0)
+        if j.status not in ("uploading", "processing", "downloading", "reporting") or j.node not in free:
+            continue
+        _k, left = job_estimate(j, default_preset, history, now)
+        left = left or 0.0
+        if j.status in ("downloading", "reporting"):
+            out[j.id] = Forecast(j.id, j.node, now, now + timedelta(seconds=left), 0)
+            continue
+        task = by_uuid.get(j.task_uuid, (None, None))[1] if j.task_uuid else None
+        if j.status == "uploading":
+            uploading.append((j.started or "", j.id, j.node, left))
+        elif task is not None and task.status == "waiting":
+            waiting.append((getattr(task, "created", 0) or 0, j.id, j.node, left))
+        else:
+            running.append((getattr(task, "created", 0) or 0, j.id, j.node, left))
+    for group in (running, waiting, uploading):
+        for _o, key, url, dur in sorted(group, key=lambda x: x[0]):
+            place(key, url, dur)
+
     for j in jobs:
         if j.status != "queued":
             continue
         want = [j.node_pref] if j.node_pref in free else urls
-        best_url, best_i, best_t = None, 0, None
+        best_url, best_t = None, None
         for u in want:
             rate, _n = history.s_per_image(u)
             t0 = min(free[u])
             n_img = job_images(j)
             dur = estimate_s(n_img, j.preset or default_preset, rate) if n_img else OVERHEAD_S
             if best_t is None or t0 + dur < best_t[0] + best_t[1]:
-                best_url, best_i, best_t = u, free[u].index(t0), (t0, dur)
-        t0, dur = best_t
-        free[best_url][best_i] = t0 + dur
-        out[j.id] = Forecast(j.id, best_url, now + timedelta(seconds=t0), now + timedelta(seconds=t0 + dur),
-                             count[best_url])
-        count[best_url] += 1
+                best_url, best_t = u, (t0, dur)
+        place(j.id, best_url, best_t[1])
     return out
 
 

@@ -178,3 +178,16 @@ def test_projects_page_shows_the_grade(tmp_path, monkeypatch):
     assert quality_pill({}) is None
     time.sleep(0)
     assert app
+
+
+def test_a_survey_can_be_processed_again_at_a_better_quality():
+    from types import SimpleNamespace
+    from cairn.gui.page_projects import ProjectsPage
+    pick = lambda preset, n=200: [k for k, _l in ProjectsPage._reprocess_choices(  # noqa: E731
+        object(), SimpleNamespace(quality={"preset": preset} if preset else {}, n_images=n))]
+    assert pick("draft") == ["volumetric", "max"]
+    assert pick("standard") == ["volumetric", "max"]
+    assert pick("volumetric") == ["max"]
+    assert pick("max") == []
+    assert pick("") == ["volumetric", "max"]                       # not known: both offered
+    assert pick("standard", n=0) == []                             # no photos with the survey

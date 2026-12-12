@@ -514,6 +514,27 @@ def test_survey_processed_on_the_chosen_server(tmp_path):
         finally:
             p.close()
         assert jj.report_files == []                    # the report is made on the Report page
+
+        # processed again at a higher quality (Projects › Process again at): the survey's own piles stay
+        p = Project.load(nov.path)
+        p.stockpiles[0].name = "Checked by hand"
+        dropped = p.stockpiles.pop().name
+        kept = [s.name for s in p.stockpiles]
+        p.save()
+        p.close()
+        again = q.add_survey(nov.path, node_url=desktop.url, preset="max")
+        assert again.id != j.id and again.preset == "max"
+        BatchRunner(q, client_factory=quick_client, poll_s=0.05).run_until_idle(report=lambda s: None)
+        assert q.job(again.id).status == "review", q.job(again.id).message
+        t2 = desktop.tasks["task2"]
+        assert {"name": "pc-quality", "value": "ultra"} in t2["options"]     # Maximum detail
+        p = Project.load(nov.path)
+        try:
+            assert [s.name for s in p.stockpiles] == kept and dropped not in kept
+            assert all(s.result is not None for s in p.stockpiles)          # measured on the new surface
+            assert p.processing["preset"] == "max"
+        finally:
+            p.close()
     finally:
         office.close()
         desktop.close()

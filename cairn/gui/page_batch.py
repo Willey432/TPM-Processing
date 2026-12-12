@@ -550,9 +550,8 @@ class BatchPage(QtWidgets.QWidget):
             jobs = list(self.q.jobs)
             node_list = list(self.q.nodes)
             names = {n.url: n.label or n.url.split("://", 1)[-1] for n in node_list}
-        matched = self._matched_tasks(jobs)
-        others = {n.url: [t for t in self.watch.active(n.url) if t.uuid not in matched] for n in node_list}
-        fc = W.queue_forecast(jobs, node_list, self.q.settings.preset, self.history, server_tasks=others)
+        on_server = {n.url: self.watch.active(n.url) for n in node_list}
+        fc = W.queue_forecast(jobs, node_list, self.q.settings.preset, self.history, server_tasks=on_server)
         self._forecast = fc
         c = self.q.counts()
         self.kpis["queued"].setText(str(c.get("queued", 0) + c.get("held", 0)))
@@ -759,6 +758,12 @@ class BatchPage(QtWidgets.QWidget):
             sg.setWordWrap(True)
             sg.setStyleSheet(f"color:{T['accent_text']}")
             v.addWidget(sg)
+        f = getattr(self, "_forecast", {}).get("task:" + str(n.get("task"))) if n.get("task") else None
+        if f and f.done and f.start and n.get("status") != "failed":
+            left = (f.done - max(f.start, datetime.now())).total_seconds()
+            started = f.start <= datetime.now()
+            v.addWidget(self._when_label(f"{W.short_duration(left)} left" if started else
+                                         f"takes {W.short_duration(left)}", f))
         if n.get("status") == "failed" and n.get("error"):
             e = QtWidgets.QLabel(n["error"])
             e.setWordWrap(True)
@@ -819,24 +824,63 @@ class BatchPage(QtWidgets.QWidget):
             sub = muted(url.split("://", 1)[-1] + (f" · {st}" if st else ""))
             fl.addWidget(sub)
         waiting = [j for j in items if j.status in ("queued", "held")]
-        for n in extra:
-            if n.get("status") in B.ACTIVE:
-                fl.addWidget(self._remote_row(n))
-        for t in srv:
-            if t.status == "running":
-                fl.addWidget(self._server_row(t))
-        for j in items:
-            fl.addWidget(self._job_row(j, fc.get(j.id), url, waiting))
-        for t in srv:
-            if t.status != "running":
-                fl.addWidget(self._server_row(t))
-        for n in extra:
-            if n.get("status") not in B.ACTIVE:
-                fl.addWidget(self._remote_row(n))
+        n_pos = 0
+        for kind, obj in self._in_order(items, srv, extra, fc):
+            if kind == "job":
+                w = self._job_row(obj, fc.get(obj.id), url, waiting)
+                counts = obj.status not in ("failed", "held", "cancelled")
+            elif kind == "task":
+                w = self._server_row(obj)
+                counts = True
+            else:
+                w = self._remote_row(obj)
+                counts = obj.get("status") != "failed"
+            if counts:
+                n_pos += 1
+            fl.addWidget(self._numbered(w, n_pos if counts else 0))
         if not items and not extra and not srv:
             fl.addWidget(muted("Nothing queued on this device."))
         fl.addStretch(1)
         return fr
+
+    def _in_order(self, items, srv, extra, fc):
+        """Everything on one device in the order it will be done: what runs now, then what is next, …;
+        then surveys on hold, then failed ones. [(kind, object)] with kind "job", "task" or "note"."""
+        far = datetime.max
+
+        def key(f, active, status):
+            if status == "failed":
+                return (3, far)
+            if status == "held":
+                return (2, far)
+            if f is not None and f.start is not None:
+                return (0, f.start)
+            return (0, datetime.min) if active else (1, far)
+        rows = [(key(fc.get(j.id), j.status in B.ACTIVE, j.status), i, "job", j) for i, j in enumerate(items)]
+        rows += [(key(fc.get("task:" + t.uuid), t.status == "running", ""), i, "task", t) for i, t in enumerate(srv)]
+        rows += [(key(fc.get("task:" + str(n.get("task"))) if n.get("task") else None,
+                      n.get("status") in B.ACTIVE, n.get("status")), i, "note", n) for i, n in enumerate(extra)]
+        order = {"job": 0, "task": 1, "note": 2}
+        rows.sort(key=lambda r: (r[0], order[r[2]], r[1]))
+        return [(r[2], r[3]) for r in rows]
+
+    @staticmethod
+    def _numbered(row, pos: int) -> QtWidgets.QWidget:
+        """A card with its place in the line on its left (1 = being done now or first)."""
+        w = QtWidgets.QWidget()
+        h = QtWidgets.QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        n = QtWidgets.QLabel(str(pos) if pos else "")
+        n.setFixedWidth(22)
+        n.setAlignment(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop)
+        n.setStyleSheet(f"color:{T['accent_text'] if pos == 1 else T['ink2']}; font-weight:700; "
+                        "font-size:15px; padding-top:7px; background:transparent")
+        if pos:
+            n.setToolTip("Place in this device's line" + (": being done now or first" if pos == 1 else ""))
+        h.addWidget(n)
+        h.addWidget(row, 1)
+        return w
 
     def _job_row(self, j, f, url, waiting):
         run = j.status in B.ACTIVE
@@ -880,7 +924,7 @@ class BatchPage(QtWidgets.QWidget):
             base = os.path.basename(os.path.dirname(j.project_path))
             day = base if len(base) == 10 and base[4] == "-" else ""
         what = (f"{j.status_label} {j.progress:.0f}%" if run else
-                f"#{k + 1} waiting" if j.status == "queued" else j.status_label)
+                "waiting" if j.status == "queued" else j.status_label)
         parts = [x for x in (day, f"{j.image_count:,} photos" if j.image_count else "", what) if x]
         m = muted(" · ".join(parts))
         m.setWordWrap(True)

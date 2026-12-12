@@ -1043,6 +1043,12 @@ class ProjectsPage(QtWidgets.QWidget):
             m.addAction("Open survey", lambda: self.open_survey(key[1]))
             m.addAction("Open in 3D", lambda: self.open_survey(key[1], "piles", view3d=True))
             m.addAction("Open folder", lambda: open_path(os.path.dirname(key[1])))
+            info_ = self._info(key[1])
+            choices = self._reprocess_choices(info_) if info_ is not None and self._servers() else []
+            if choices:
+                sub = m.addMenu("Process again at")
+                for preset, label in choices:
+                    sub.addAction(label, lambda pr=preset, p_=key[1]: self.reprocess(p_, pr))
             if info is not None:
                 m.addAction("History…", lambda: HistoryDialog(info, self).exec())
             reps = G.report_files(key[1])
@@ -1921,6 +1927,16 @@ class ProjectsPage(QtWidgets.QWidget):
             n = muted("To check: " + "; ".join(q["notes"]) + ".")
             n.setWordWrap(True)
             lay.addWidget(n)
+        choices = self._reprocess_choices(info) if self._servers() else []
+        if choices:
+            b = QtWidgets.QPushButton("Process again at a higher quality…")
+            b.setToolTip("Send the flight's photos to the server again for a better point cloud; the survey's "
+                         "piles are kept and measured on it")
+            m = QtWidgets.QMenu(b)
+            for preset, label in choices:
+                m.addAction(label, lambda pr=preset: self.reprocess(info.path, pr))
+            b.setMenu(m)
+            row.addWidget(b)
         self.dl.addWidget(box)
 
     def _server_status(self, info):
@@ -2054,7 +2070,49 @@ class ProjectsPage(QtWidgets.QWidget):
         bp = self.batch()
         return bp.servers() if bp is not None else []
 
-    def send_to_server(self, path: str, url: str = "") -> bool:
+    def reprocess(self, path: str, preset: str):
+        """Send a survey's photos to the server again at a higher quality (its piles are kept and measured
+        on the new point cloud)."""
+        from ..core import batch as B
+        from ..engine import odm
+        try:
+            info = B.survey_job_info(path)
+        except Exception as exc:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "Process again", f"Could not read the survey: {exc}")
+            return
+        if not info["images_dir"] or not info["n_images"]:
+            QtWidgets.QMessageBox.information(
+                self, "Process again",
+                "This survey's flight photos are not on this computer, so it can't be sent again from here.\n\n"
+                "Do it from the computer that has the photos, or add them to the survey on Photos & processing.")
+            return
+        label = odm.PRESETS[preset]["label"].split(" (")[0]
+        r = QtWidgets.QMessageBox.question(
+            self, "Process again",
+            f"Send the survey's {info['n_images']:,} photos to the server again at {label}?\n\n"
+            "The new point cloud, surface and orthomosaic replace the current ones. The survey's pile outlines are "
+            "kept and measured again on the new surface; the volumes may change.")
+        if r != QtWidgets.QMessageBox.Yes:
+            return
+        p = self.state.project
+        if _same(p.path, path) and self.state.dirty:
+            save = getattr(self.window(), "save_project", None)
+            if save is None or not save():
+                return
+        if self.send_to_server(path, preset=preset):
+            self._shown = None
+
+    def _reprocess_choices(self, info) -> list:
+        """[(preset, label)] better than what the survey was processed at."""
+        from ..engine import odm
+        rank = ["draft", "standard", "volumetric", "max"]
+        now = (info.quality or {}).get("preset") or ""
+        if not info.n_images or now == "max":
+            return []
+        better = rank[rank.index(now) + 1:] if now in rank else ["volumetric", "max"]
+        return [(k, odm.PRESETS[k]["label"]) for k in better if k in ("volumetric", "max")]
+
+    def send_to_server(self, path: str, url: str = "", preset: str = "") -> bool:
         """Process a survey's photos on a server through the batch queue."""
         bp = self.batch()
         servers = self._servers()
@@ -2071,7 +2129,7 @@ class ProjectsPage(QtWidgets.QWidget):
                     return False
                 url = servers[names.index(pick)][1]
         try:
-            job = bp.add_survey(path, url)
+            job = bp.add_survey(path, url, **({"preset": preset} if preset else {}))
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "Process on a server", str(exc))
             return False

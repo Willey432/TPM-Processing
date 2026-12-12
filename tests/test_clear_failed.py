@@ -40,6 +40,11 @@ def test_failed_surveys_can_be_retried_or_cleared(tmp_path, monkeypatch, appdata
             "error": "No images found", "device": "DESKTOP-OTHER", "job": "zz", "updated": "2026-12-11T09:00:00"}
     b = board()
     monkeypatch.setattr(b, "poll", lambda *a: None)             # only the notes set here
+    b._done.disconnect(b._take)                                 # (and none from a refresh still under way)
+    b._rdone.disconnect(b._rtake)
+    for _ in range(10):                                         # nor one already waiting in the event queue
+        app.processEvents()
+        time.sleep(0.01)
     b.remote = {os.path.normcase(note["path"]): note}
     b.local = {}
     b._merge()
@@ -59,7 +64,9 @@ def test_failed_surveys_can_be_retried_or_cleared(tmp_path, monkeypatch, appdata
     assert page.q.job(conroe.id).status == "queued"
 
     # everything that failed, cleared at once; the waiting surveys stay
+    assert [n["site"] for n in page._failed_notes()] == ["West SA"]
     page.clear_failed()
+    assert b.dismissed
     page._tick()
     app.processEvents()
     assert sorted(j.site for j in page.q.jobs) == ["Baytown", "Conroe"]
@@ -74,5 +81,8 @@ def test_failed_surveys_can_be_retried_or_cleared(tmp_path, monkeypatch, appdata
     b._merge()
     assert b.notes                                              # a new failure shows again
     b.notes, b.remote, b.dismissed = {}, {}, {}
+    b._done.connect(b._take)
+    b._rdone.connect(b._rtake)
+    b._busy = b._rbusy = False          # a read that finished while unplugged would leave it "busy" for good
     page.shutdown()
     page.close()

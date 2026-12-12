@@ -95,3 +95,46 @@ def test_finished_server_runs_teach_the_real_speed(tmp_path):
     assert not W.learn_from_server(h, url, done)                            # each run once
     rate, n = h.s_per_image(url)
     assert n == 3 and abs(rate - 40.0) < 0.01                             # 40 s a photo, not the 14 s default
+
+
+def test_everything_is_timed_in_the_order_the_server_takes_it(tmp_path):
+    from cairn.core.serverhost import ServerJob
+    q = _q(tmp_path, 2, nodes=1)
+    url = q.nodes[0].url
+    sent, later = q.jobs
+    sent.status, sent.node, sent.task_uuid = "processing", url, "mine"      # sent, but waiting on the server
+    h = W.History(str(tmp_path / "h.json"))
+    now = datetime(2026, 12, 9, 8, 0)
+    theirs = ServerJob("u1", "Conroe", "LAPTOP", "running", 40.0, 200, 1.0, 900.0)
+    queued_first = ServerJob("u2", "Ardmore", "LAPTOP", "waiting", 0.0, 100, 2.0, 0.0)
+    mine = ServerJob("mine", "Site 0", "", "waiting", 0.0, 100, 3.0, 0.0)
+    fc = W.queue_forecast(q.jobs, q.nodes, "volumetric", h, now,
+                          server_tasks={url: [mine, queued_first, theirs]})
+    order = sorted(fc, key=lambda k: fc[k].start)
+    assert order == ["task:u1", "task:u2", sent.id, later.id]               # running, then oldest first
+    assert "task:mine" not in fc                                            # this queue's own task: once
+    assert [fc[k].ahead for k in order] == [0, 1, 2, 3]
+
+
+def test_the_queue_page_lists_a_device_in_order(tmp_path, monkeypatch):
+    import os
+    import pytest
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from datetime import timedelta
+    from cairn.core.serverhost import ServerJob
+    from cairn.gui.page_batch import BatchPage
+    q = _q(tmp_path, 3, nodes=1)
+    a, b, c = q.jobs
+    c.status = "failed"
+    now = datetime.now()
+    fc = {a.id: W.Forecast(a.id, "u", now + timedelta(hours=2), now + timedelta(hours=3)),
+          b.id: W.Forecast(b.id, "u", now + timedelta(hours=1), now + timedelta(hours=2)),
+          "task:t": W.Forecast("task:t", "u", now, now + timedelta(hours=1))}
+    t = ServerJob("t", "Theirs", "LAPTOP", "running", 10.0, 50, 0.0, 60.0)
+    note = {"site": "Elsewhere", "status": "processing", "task": "zz"}           # no forecast: running there
+    rows = BatchPage._in_order(object(), [a, b, c], [t], [note], fc)
+    assert [o.site if k == "job" else o.name if k == "task" else o["site"] for k, o in rows] == \
+        ["Elsewhere", "Theirs", "Site 1", "Site 0", "Site 2"]
+    assert app
