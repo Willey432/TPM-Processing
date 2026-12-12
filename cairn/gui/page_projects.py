@@ -2151,7 +2151,7 @@ class ProjectsPage(QtWidgets.QWidget):
 __all__ = ["ProjectsPage", "NewSurveyDialog", "LibraryFoldersDialog", "library_roots", "save_root", "fill_change_table"]
 
 
-QUALITY_TONE = {"Good": "good", "Fair": "warning", "Poor": "critical"}
+QUALITY_TONE = {"Volumetric": "good", "Standard": "warning", "Quick Look": "critical"}
 
 
 def quality_pill(q: dict, prefix: str = "Point cloud: ") -> QtWidgets.QLabel | None:
@@ -2164,7 +2164,7 @@ def quality_pill(q: dict, prefix: str = "Point cloud: ") -> QtWidgets.QLabel | N
     ink = QtGui.QColor(tone)
     if QtGui.QColor(T["surface"]).lightness() > 128:
         ink = ink.darker(150)
-    mark = {"Good": "✔", "Fair": "!", "Poor": "✖"}.get(g, "")
+    mark = {"Volumetric": "✔", "Standard": "!", "Quick Look": "✖"}.get(g, "")
     lab = QtWidgets.QLabel(f"{mark} {prefix}{g}")
     lab.setStyleSheet(f"background:{_rgba(tone, 0.16)}; color:{ink.name()}; border-radius:9px; "
                       "padding:1px 9px; font-weight:600;")

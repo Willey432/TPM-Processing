@@ -5,10 +5,15 @@ points and area), the photos' RTK status, ground control points, and the quality
 with. The result is kept in the survey file (``project.processing["quality"]``), so it travels with the
 survey to every computer.
 
-Grades:
-* **Good**: nearly every photo aligned (95 %+), a point at least every 5 cm, RTK fixed (90 %+) or GCPs.
-* **Fair**: most photos aligned (85 %+) and a point at least every 10 cm, but something to check.
-* **Poor**: photos missing from the model or a thin point cloud: volumes may be off.
+Grades, named like the quality settings on Photos & processing (what the point cloud is good for):
+* **Volumetric**: nearly every photo aligned (95 %+), a point at least every 5 cm, RTK fixed (90 %+) or
+  GCPs, processed at Volumetric (or Maximum detail).
+* **Standard**: most photos aligned (85 %+) and a point at least every 10 cm, but something to check, or
+  processed at Standard.
+* **Quick Look**: photos missing from the model or a thin point cloud (volumes may be off), or processed
+  as a Draft quick look.
+
+A point cloud is never graded above the setting it was processed with.
 
 Qt-free."""
 from __future__ import annotations
@@ -17,7 +22,9 @@ import json
 import math
 import os
 
-GOOD, FAIR, POOR = "Good", "Fair", "Poor"
+GOOD, FAIR, POOR = VOLUMETRIC, STANDARD, QUICK_LOOK = "Volumetric", "Standard", "Quick Look"
+GRADES = (QUICK_LOOK, STANDARD, VOLUMETRIC)     # lowest first
+PRESET_LEVEL = {"draft": 0, "standard": 1, "volumetric": 2, "max": 2}   # the best grade each setting can reach
 
 GOOD_ALIGNED, FAIR_ALIGNED = 95.0, 85.0         # % of photos in the model
 GOOD_SPACING_CM, FAIR_SPACING_CM = 5.0, 10.0    # average distance between points
@@ -132,24 +139,25 @@ def grade(q: dict) -> dict:
         cap(1, "no RTK or GCPs: positions from the drone's ordinary GPS")
     if q.get("reproj_px") and q["reproj_px"] > HIGH_REPROJ_PX:
         cap(1, f"photos fit the model loosely ({q['reproj_px']:.1f} px)")
-    if q.get("preset") == "draft":
-        cap(1, "processed at Draft quality")
+    top = PRESET_LEVEL.get(q.get("preset"), 2)
+    if top < 2:
+        cap(top, "processed as a Draft quick look" if top == 0 else "processed at Standard quality")
     if not any(k in q for k in ("aligned", "spacing_cm", "points")):
         q["grade"] = ""                         # nothing to judge it by (results imported without ODM's stats)
         q["notes"] = []
         return q
-    q["grade"] = (POOR, FAIR, GOOD)[level]
+    q["grade"] = GRADES[level]
     q["notes"] = notes
     return q
 
 
 def summary(q: dict) -> str:
-    """One line: 'Volumetric · 1.6 cm GSD · a point every 3 cm · 412/412 photos · RTK fixed 99%'."""
+    """One line: 'processed at Volumetric · 1.6 cm GSD · a point every 3 cm · 412/412 photos · RTK fixed 99%'."""
     if not q:
         return ""
     bits = []
     if q.get("preset_label"):
-        bits.append(q["preset_label"])
+        bits.append(f"processed at {q['preset_label']}")
     if q.get("gsd_cm"):
         bits.append(f"{q['gsd_cm']:.1f} cm GSD")
     if q.get("spacing_cm"):

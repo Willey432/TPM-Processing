@@ -118,7 +118,8 @@ def test_a_dense_fully_aligned_rtk_survey_is_good(tmp_path):
     assert q["grade"] == Q.GOOD and not q["notes"]
     assert q["spacing_cm"] == pytest.approx(100 / (900 ** 0.5), rel=1e-3)          # 900 points a m²
     line = Q.summary(q)
-    assert "Volumetric" in line and "1.6 cm GSD" in line and "200/200 photos aligned" in line
+    assert q["grade"] == "Volumetric"
+    assert "processed at Volumetric" in line and "1.6 cm GSD" in line and "200/200 photos aligned" in line
     assert "RTK fixed 100%" in line
 
 
@@ -132,7 +133,21 @@ def test_what_holds_a_point_cloud_back_is_said(tmp_path):
     q = Q.assess(_project(tmp_path, rtk=16, gcp="gcp_list.txt"))                      # GCPs make up for it
     assert q["grade"] == Q.GOOD
     q = Q.assess(_project(tmp_path, aligned=150, total=200))
-    assert q["grade"] == Q.POOR
+    assert q["grade"] == Q.POOR == "Quick Look"
+
+
+def test_a_point_cloud_is_never_graded_above_the_setting_it_was_processed_with(tmp_path):
+    p = _project(tmp_path)
+    p.processing["preset"] = "standard"
+    q = Q.assess(p)
+    assert q["grade"] == "Standard" and q["notes"] == ["processed at Standard quality"]
+    p.processing["preset"] = "draft"
+    assert Q.assess(p)["grade"] == "Quick Look"
+    p.processing["preset"] = "max"
+    assert Q.assess(p)["grade"] == "Volumetric"
+    # a grade saved in a survey under the old names is graded again from its figures
+    old = dict(Q.assess(_project(tmp_path, aligned=185, total=200)), grade="Fair")
+    assert Q.grade(old)["grade"] == "Standard"
 
 
 def test_a_survey_without_results_has_no_grade(tmp_path):
@@ -159,7 +174,7 @@ def test_projects_page_shows_the_grade(tmp_path, monkeypatch):
     from cairn.gui.page_projects import quality_pill
     q = Q.assess(_project(tmp_path, points=150_000))
     lab = quality_pill(q)
-    assert lab.text() == "✖ Point cloud: Poor" and "thin point cloud" in lab.toolTip()
+    assert lab.text() == "✖ Point cloud: Quick Look" and "thin point cloud" in lab.toolTip()
     assert quality_pill({}) is None
     time.sleep(0)
     assert app
