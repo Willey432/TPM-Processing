@@ -1182,6 +1182,10 @@ class BatchPage(QtWidgets.QWidget):
     def add_survey(self, project_path: str, node_url: str = "", **kw) -> B.BatchJob:
         """Send a survey's photos to a server; its results come back into the survey.
         kw: preset, gcp_file, extra_args (BatchJob fields)."""
+        if "survey_key" not in kw:
+            from ..core.collect import survey_key
+            from .page_projects import library_roots
+            kw["survey_key"] = survey_key(project_path, library_roots())
         job = self.q.add_survey(project_path, node_url, **kw)
         self._dirty = True
         self.start_runner()

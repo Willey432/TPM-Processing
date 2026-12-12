@@ -346,6 +346,13 @@ class HubClient:
     def delete(self, rel: str):
         return self._post("/api/hub/delete", {"rel": rel})
 
+    def collect(self, rel: str) -> dict:
+        """Ask the server to bring a survey's finished run into the library now (core/collect)."""
+        return self._post("/api/hub/collect", {"rel": rel})
+
+    def collect_state(self, rel: str) -> dict:
+        return self._get("/api/hub/collect", rel=rel)
+
     def download(self, rel: str, dest: str, progress=None, cancelled=lambda: False) -> tuple:
         """Fetch ``rel`` into ``dest`` (through a .part file), with the server's time on it."""
         r = self._check(self.s.get(self.base + "/api/hub/get", params={"rel": rel}, stream=True,

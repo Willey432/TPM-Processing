@@ -17,7 +17,7 @@ from ..core import library as L
 from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
-from .common import STATUS, ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
+from .common import STATUS, ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, run_task, settings, titem
 from .page_work import HistoryDialog, _rgba, last_line, stage_pill
 
 ROLE = QtCore.Qt.UserRole
@@ -1049,6 +1049,8 @@ class ProjectsPage(QtWidgets.QWidget):
                 sub = m.addMenu("Process again at")
                 for preset, label in choices:
                     sub.addAction(label, lambda pr=preset, p_=key[1]: self.reprocess(p_, pr))
+            if info_ is not None and self._can_get_results(info_):
+                m.addAction("Get results from server", lambda p_=key[1]: self.get_results(p_))
             if info is not None:
                 m.addAction("History…", lambda: HistoryDialog(info, self).exec())
             reps = G.report_files(key[1])
@@ -1970,10 +1972,67 @@ class ProjectsPage(QtWidgets.QWidget):
             b.setToolTip("Upload the photos to your processing server (batch queue); the point cloud, surface and "
                          "piles come back into this survey when it is done.")
             b.clicked.connect(lambda: self._send_survey(info.path))
+            g = QtWidgets.QPushButton("Get results from server")
+            g.setToolTip("Already processed (from this computer or another)? Bring the finished run's point cloud, "
+                         "surface and photo map from the server into this survey.")
+            g.clicked.connect(lambda: self.get_results(info.path))
+            row.addWidget(g)
             row.addWidget(b)
+        elif self._can_get_results(info):
+            lab = muted("Not processed on this computer yet.")
+            row.addWidget(lab, 1)
+            g = QtWidgets.QPushButton("Get results from server")
+            g.setToolTip("Bring the finished run's point cloud, surface and photo map from the server into this "
+                         "survey.")
+            g.clicked.connect(lambda: self.get_results(info.path))
+            row.addWidget(g)
         else:
             return
         self.dl.addLayout(row)
+
+    def _can_get_results(self, info) -> bool:
+        """No surface here, and a server to ask."""
+        if info is None or (info.dsm_path and _hub_exists(info.dsm_path)):
+            return False
+        return bool(self._servers()) or bool(hub_link().folder_of(info.path))
+
+    def get_results(self, path: str):
+        """Get results from server: the survey's finished run (sent from any computer) comes into it."""
+        from ..core import collect as C
+        link = hub_link()
+        folder = link.folder_of(path)
+        hub = link.client if folder else None
+        bp = self.batch()
+        nodes = [(n.url, n.token) for n in bp.q.nodes if n.enabled] if bp is not None else []
+        if hub is None and not nodes:
+            QtWidgets.QMessageBox.information(self, "Get results from server", "Add your processing server on the "
+                                              "Processing queue page first.")
+            return
+        p = self.state.project
+        is_open = bool(p.path) and _same(p.path, path)
+        if is_open and self.state.dirty:
+            save = getattr(self.window(), "save_project", None)
+            if save is None or not save():
+                return
+        key = C.survey_key(path, library_roots())
+        title = "Get results from server"
+
+        def job(prog):
+            return C.get_results(path, hub=hub, folder=folder,
+                                 fetch=(lambda: link.fetch(path)) if hub is not None else None,
+                                 nodes=nodes, key=key, progress=lambda pc, msg: prog(pc, msg))
+
+        def done(msg):
+            self._shown = None
+            self.scan(force=True)
+            got = C.read_state(path).get("surface")
+            if got and is_open:
+                self.open_survey(path)          # the open copy is the one without results: read it again
+            elif got:
+                self._show_survey(path)
+            (QtWidgets.QMessageBox.information if got else QtWidgets.QMessageBox.warning)(self, title, msg)
+
+        run_task(self, job, done, title=title, text="Looking for the survey's results…")
 
     def _send_survey(self, path):
         p = self.state.project

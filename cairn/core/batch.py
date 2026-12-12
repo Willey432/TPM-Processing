@@ -143,6 +143,7 @@ class BatchJob:
     review_notes: list = field(default_factory=list)
     delivered_to: str = ""
     added_by: str = ""             # who sent it (the person signed in)
+    survey_key: str = ""           # the survey's folder in the projects library (the server collects it too)
 
     @property
     def status_label(self) -> str:
@@ -416,13 +417,13 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     p.dsm_path, p.dtm_path = outs.get("dsm", ""), outs.get("dtm", "")
     p.ortho_path, p.cloud_path = outs.get("ortho", ""), outs.get("cloud", "")
     p.odm_dir = job.processing_dir
-    p.images_dir = job.images_dir
+    p.images_dir = job.images_dir or p.images_dir      # (none on the server when it collects the results)
     p.processing = {"engine": "nodeodm", "node": job.node, "task": job.task_uuid, "batch_job": job.id,
-                    "preset": job.preset or st.preset, "gcp_file": job.gcp_file}
+                    "preset": job.preset or st.preset, "gcp_file": job.gcp_file, "applied": time.time()}
 
     # images (RTK quality check) -----------------------------------------------
-    paths = scan_images(job.images_dir)
-    if not (existing and len(p.images) == len(paths)):
+    paths = scan_images(job.images_dir) if job.images_dir and os.path.isdir(job.images_dir) else []
+    if paths and not (existing and len(p.images) == len(paths)):
         log("Reading image tags")
         from .exif import read_many
         p.images = read_many(paths)
@@ -771,7 +772,8 @@ class BatchRunner:
             try:
                 if not job.task_uuid:
                     from .serverhost import task_name
-                    uuid = client.init_task(task_name(job.site, f"{datetime.now():%Y-%m-%d}"), opt)
+                    uuid = client.init_task(task_name(job.site, f"{datetime.now():%Y-%m-%d}", job.survey_key),
+                                              opt)
                     self._log(job, f"[{_now()}] Task {uuid} created; uploading")
                     self._update(job, task_uuid=uuid, uploaded=0, message=f"Uploading 0/{len(images):,} photos")
                 elif job.uploaded:
@@ -845,6 +847,13 @@ class BatchRunner:
 
     def _download(self, job, client):
         dest = job.processing_dir
+        from .collect import already_applied
+        if job.project_path and already_applied(job.project_path, job.task_uuid):
+            # the processing server brought them into the library while this computer was away
+            self._log(job, f"[{_now()}] The server already brought the results into the library")
+            self._update(job, status="review", progress=100.0, message="Results brought in by the server",
+                         summary="Results brought in by the server", finished=_now())
+            return
         tries = 0
         while True:
             self._check(job)
@@ -873,8 +882,8 @@ class BatchRunner:
         if "dsm" not in odm.collect_outputs(dest):
             raise RuntimeError("The server finished but produced no surface (DSM). "
                                + odm.why_no_surface(dest, job.log_path) + " Full details: processing_log.txt.")
-        if self.q.settings.remove_from_node:
-            client.remove(job.task_uuid)
+        if self.q.settings.remove_from_node and not job.survey_key:
+            client.remove(job.task_uuid)    # (a library survey's run: the server removes it once it has it)
         self._log(job, f"[{_now()}] Downloaded to {dest}")
         self._update(job, status="reporting", progress=95.0, message="Building project and report")
 

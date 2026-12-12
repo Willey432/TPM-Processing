@@ -392,6 +392,23 @@ Then:
 * If a survey is already open on another computer, you're told who has it open before opening it, so two
   people don't overwrite each other's changes. **Closing TPM Processing saves your changes by itself.**
 
+### Every computer can measure every survey (results for everyone)
+
+Whichever computer sends a survey to the processing server, its results end up in the library, so every
+computer can measure its piles:
+
+* The run on the server says which survey it is for (its place in the library).
+* The computer that sent it brings the results in first, as before, and they go up to the server with the
+  rest of the survey. If it hasn't within **30 minutes** of the run finishing (laptop closed, or its copy
+  didn't come up), **the server brings them into its library itself**: the surface, photo map and point
+  cloud, the quality, and the piles measured on them. Every computer gets them from there. Once the library
+  has a run's results the server deletes the run from its NodeODM to free its disk.
+* **Get results from server** (on a survey's page in **Projects**, and in its right-click menu) asks for a
+  survey's results now, on any computer: the server brings them in at once and they come down. A computer
+  that doesn't use the server's library downloads them from the server's NodeODM itself.
+* The server keeps finished runs for 14 days. A survey whose results weren't brought in by then, or one sent
+  before version 0.36 whose run is gone, has to be processed again.
+
 If a computer doesn't show the server's projects, the **Projects** page says why under its title, and
 **Projects ▸ 📁 Projects folder… ▸ Check the connection to the server's library** checks each server it
 knows (Processing queue, and the one on Photos & processing) and says what to do: update and run

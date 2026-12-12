@@ -84,7 +84,8 @@ class FakeNode:
                         node.tasks[uid] = {"images": 0, "files": set(), "polls": 0, "committed": False,
                                            "options": json.loads(form.get("options", ["[]"])[0]),
                                            "outputs": json.loads(form.get("outputs", ["null"])[0]),
-                                           "skip_post": form.get("skipPostProcessing", [""])[0]}
+                                           "skip_post": form.get("skipPostProcessing", [""])[0],
+                                           "name": form.get("name", [""])[0], "created": time.time() * 1000}
                         return self._json({"uuid": uid})
                     if parts[:3] == ["task", "new", "upload"]:
                         node.uploads += 1
@@ -124,6 +125,10 @@ class FakeNode:
                     return self._drop()
                 if u.path == "/info":
                     return self._json({"version": "fake", "engineVersion": "x"})
+                if u.path == "/task/list":
+                    with node.lock:
+                        return self._json([{"uuid": k} for k, t in node.tasks.items()
+                                           if t["committed"] and k not in node.removed])
                 with node.lock:
                     t = node.tasks.get(parts[1]) if len(parts) > 1 else None
                     if t is None or not t["committed"]:
@@ -134,7 +139,9 @@ class FakeNode:
                         code = (30 if node.fail else 40) if done else 20
                         return self._json({"status": {"code": code, "errorMessage": "out of memory" if node.fail else ""},
                                            "progress": 100 if done else 100 * t["polls"] / node.steps,
-                                           "imagesCount": t["images"], "options": t["options"]})
+                                           "imagesCount": t["images"], "options": t["options"],
+                                           "uuid": parts[1], "name": t.get("name", ""),
+                                           "dateCreated": t.get("created", 0), "processingTime": 1000})
                     if parts[2] == "output":
                         line = int(parse_qs(u.query).get("line", ["0"])[0])
                         allv = ["Running opensfm stage", "Running openmvs stage", "Running odm_dem stage"]

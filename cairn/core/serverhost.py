@@ -136,9 +136,11 @@ def addresses() -> list[tuple[str, str]]:
     return out
 
 
-def task_name(site: str, day: str) -> str:
-    """What a laptop names the task it sends, so the server can show who sent it."""
-    return f"{site} {day}{SENDER_MARK}{socket.gethostname()}"
+def task_name(site: str, day: str, key: str = "") -> str:
+    """What a laptop names the task it sends, so the server can show who sent it (and, with ``key``, which
+    survey of the library it is for: core/collect)."""
+    from .collect import tag
+    return f"{tag(f'{site} {day}', key)}{SENDER_MARK}{socket.gethostname()}"
 
 
 def split_name(name: str) -> tuple[str, str]:
@@ -162,6 +164,7 @@ class ServerJob:
     run_s: float              # processing time so far
     error: str = ""
     preset: str = ""          # the quality setting it runs at (from its pc-quality), "" if not told
+    key: str = ""             # the survey it is for (its folder in the projects library), "" if not told
 
     @property
     def active(self) -> bool:
@@ -171,7 +174,9 @@ class ServerJob:
 def job_from_info(info: dict) -> ServerJob:
     st = info.get("status") or {}
     code = st.get("code") if isinstance(st, dict) else st
+    from .collect import split_key
     name, sender = split_name(str(info.get("name") or ""))
+    name, key = split_key(name)
     created = info.get("dateCreated") or 0
     created = float(created) / (1000.0 if created and float(created) > 1e11 else 1.0)
     run = info.get("processingTime") or 0
@@ -180,7 +185,7 @@ def job_from_info(info: dict) -> ServerJob:
                      status=STATUS.get(code, "unknown"), progress=float(info.get("progress") or 0),
                      images=int(info.get("imagesCount") or 0), created=created, run_s=run_s,
                      error=str(st.get("errorMessage") or "") if isinstance(st, dict) else "",
-                     preset=_preset_of(info))
+                     preset=_preset_of(info), key=key)
 
 
 def _preset_of(info: dict) -> str:

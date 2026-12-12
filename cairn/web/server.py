@@ -146,6 +146,31 @@ class App:
                 self._scanned = 0.0
             self._live_t = 0
 
+    # ---- results of every run, whoever sent it (core/collect)
+    def collector(self):
+        with self.lock:
+            c = getattr(self, "_collector", None)
+            if c is None:
+                from ..core import collect as C
+                c = self._collector = C.Collector(roots_fn=lambda: [self.root] + list(self.extra_roots),
+                                                  client_fn=self._local_node, on_change=self.hub_changed,
+                                                  busy_fn=self._sender_busy)
+            return c
+
+    def _local_node(self):
+        from ..core import serverhost as SH
+        from ..engine.odm import NodeOdmClient
+        tok = self.hub_token()
+        return NodeOdmClient(SH.LOCAL_URL, tok, retries=0) if tok else None
+
+    def _sender_busy(self, uuid: str) -> bool:
+        """A computer says it is downloading this run's results right now."""
+        from ..core import livestatus as LS
+        for n in LS.read_all([self.root]).values():
+            if n.get("task") == uuid and n.get("status") in ("downloading", "reporting") and LS.age_s(n) < 600:
+                return True
+        return False
+
     def server_tasks(self) -> list:
         """Live notes for what this computer's NodeODM is running or holding (every computer's tasks)."""
         from ..core import hub as H
@@ -900,6 +925,23 @@ def _hub_put(h: Handler):
     h._json({"ok": True, "file": st})
 
 
+@route("POST", "/api/hub/collect")
+def _hub_collect(h: Handler):
+    """Get results from server: bring a survey's finished run into the library now."""
+    _hub_auth(h)
+    rel = str(h._body().get("rel") or "").replace("\\", "/").strip("/")
+    _hub_rel(h, rel, folder=True)
+    h._json(h.app.collector().request(rel))
+
+
+@route("GET", "/api/hub/collect")
+def _hub_collect_state(h: Handler):
+    _hub_auth(h)
+    rel = h._query().get("rel", "").replace("\\", "/").strip("/")
+    _hub_rel(h, rel, folder=True)
+    h._json(h.app.collector().status(rel))
+
+
 @route("POST", "/api/hub/delete")
 def _hub_delete(h: Handler):
     """A survey (or one of its files) deleted on another computer: into this library's .tpm-trash."""
@@ -972,6 +1014,7 @@ def start_background(root: str, port: int = 8765, host: str = "0.0.0.0", extra_r
         return None
     threading.Thread(target=srv.serve_forever, daemon=True, name="tpm-hub").start()
     threading.Thread(target=srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
+    srv.app.collector().start()
     return srv
 
 
@@ -992,6 +1035,7 @@ def serve(root: str, port: int = 8765, host: str = "0.0.0.0", quiet: bool = Fals
                 print(f"   http://{ip}:{port}")
             return
         raise
+    srv.app.collector().start()
     if quiet:
         threading.Thread(target=srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
         try:
