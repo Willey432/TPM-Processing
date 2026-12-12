@@ -728,6 +728,18 @@ class BatchRunner:
             self._update(job, status="cancelled", message="Cancelled", finished=_now())
         except Exception as exc:  # noqa: BLE001
             self._log(job, traceback.format_exc())
+            if isinstance(exc, odm.FlippedRun):
+                if client and job.task_uuid:
+                    try:
+                        client.remove(job.task_uuid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._log(job, f"[{_now()}] {exc}: sending it again with the careful alignment "
+                               f"({odm.FLIP_RETRY_ARGS})")
+                self._update(job, status="queued", task_uuid="", uploaded=0, log_line=0, node="", progress=0.0,
+                             extra_args=f"{job.extra_args or ''} {odm.FLIP_RETRY_ARGS}".strip(),
+                             message="Came out upside down; processing it again with the careful alignment")
+                return
             if "memory" in str(exc).lower() and LIGHTER_ARGS.split()[0] not in (job.extra_args or ""):
                 # ran out of memory: once more, with fewer steps at a time and a lighter mesh to texture
                 if client and job.task_uuid:
@@ -879,6 +891,7 @@ class BatchRunner:
             self._update(job, status="review", progress=100.0, message="Results brought in by the server",
                          summary="Results brought in by the server", finished=_now())
             return
+        odm.check_not_flipped(client, job.task_uuid, job.extra_args)
         tries = 0
         while True:
             self._check(job)

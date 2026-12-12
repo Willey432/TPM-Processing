@@ -146,6 +146,7 @@ def collect(project_path: str, client, job, node_url: str = "", progress=None, c
     folder = os.path.dirname(os.path.abspath(project_path))
     dest = os.path.join(folder, "processing")
     say = progress or (lambda pc, msg: None)
+    odm.check_not_flipped(client, job.uuid, getattr(job, "extra_args", ""))
     say(0, "Downloading the results")
     client.download(job.uuid, dest,
                     lambda pc, done, total: say(int(0.9 * pc), f"Downloading the results {pc}%"),
@@ -252,10 +253,12 @@ class Collector:
     node_url: str = ""
     grace_s: float = GRACE_S
     busy_fn: object = None                   # (uuid) -> True while the sender is still bringing it in
+    resend_fn: object = None                 # (project path, key, extra args) -> run it again on this server
     seen: dict = field(default_factory=dict)     # uuid -> when first seen finished
     state: dict = field(default_factory=dict)    # survey key -> {"state", "message", "progress"}
     asked: set = field(default_factory=set)      # survey keys someone asked for (no waiting)
     expected: set = field(default_factory=set)   # surveys the server sent itself (from a phone): no sender to wait for
+    flipped: set = field(default_factory=set)    # runs that came out upside down (not collected)
 
     def __post_init__(self):
         self.lock = threading.Lock()
@@ -310,6 +313,30 @@ class Collector:
             self.wake.wait(POLL_S)
             self.wake.clear()
 
+    def _resend(self, key, proj, j, client, exc) -> bool:
+        """A run that came out upside down: process the survey's photos again with the careful alignment
+        when this server has them (photos sent from a phone); otherwise say how to."""
+        from ..engine import odm
+        if self.resend_fn is None or j.uuid in self.flipped:
+            if j.uuid not in self.flipped:
+                self.flipped.add(j.uuid)
+            self._set(key, "failed", f"{exc}. Process it again: its results were not used.")
+            return False
+        self.flipped.add(j.uuid)
+        try:
+            self.resend_fn(proj, key, odm.FLIP_RETRY_ARGS)
+        except Exception as e:  # noqa: BLE001
+            self._set(key, "failed", f"{exc}, and it could not be sent again: {e}")
+            return False
+        try:
+            client.remove(j.uuid)
+        except Exception:  # noqa: BLE001
+            pass
+        self._set(key, "working", f"{exc}: processing it again with the careful alignment", 0)
+        with self.lock:
+            self.expected.add(key)
+        return True
+
     def _survey(self, key: str) -> str:
         from .hub import locate
         try:
@@ -320,6 +347,7 @@ class Collector:
 
     def run_once(self, now: float | None = None) -> list[str]:
         """One look at the finished runs. Returns the survey keys brought in."""
+        from ..engine import odm
         from . import serverhost as SH
         now = time.time() if now is None else now
         with self.lock:
@@ -345,6 +373,8 @@ class Collector:
             if not key or key in handled:
                 continue
             handled.add(key)
+            if j.uuid in self.flipped and key not in asked:
+                continue                              # upside down: not brought in (said so already)
             proj = self._survey(key)
             if not proj:
                 if key in asked:
@@ -371,6 +401,10 @@ class Collector:
             try:
                 collect(proj, client, j, self.node_url,
                         progress=lambda pc, msg, k=key: self._set(k, "working", msg, pc), log=lambda m: None)
+            except odm.FlippedRun as exc:
+                if not self._resend(key, proj, j, client, exc):
+                    continue
+                continue
             except Exception as exc:  # noqa: BLE001
                 self._set(key, "failed", str(exc) or exc.__class__.__name__)
                 continue

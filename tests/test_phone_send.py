@@ -36,10 +36,13 @@ def _up(u, uid, names, gps=True):
         u.put(uid, n, io.BytesIO(data), len(data))
 
 
-def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path):
+@pytest.mark.parametrize("flip", [False, True])
+def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path, flip):
     root = str(tmp_path / "lib")
     os.makedirs(root)
     node = FakeNode(_zip(tmp_path), steps=1)
+    if flip:
+        node.flip_tasks = {"task1"}             # the first run comes out upside down
     expected = []
 
     class Col:
@@ -77,9 +80,20 @@ def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path):
         assert f"[{key}]" in t["name"] and expected == [key]
         assert not os.path.exists(os.path.join(root, PS.DIR, uid))   # the upload's folder is cleared
         # the server brings the results in as soon as the run is done (no sender to wait for)
-        col = C.Collector(roots_fn=lambda: [root], client_fn=lambda: client, node_url=node.url)
+        col = C.Collector(roots_fn=lambda: [root], client_fn=lambda: client, node_url=node.url,
+                          resend_fn=u.resend)
         col.expect(key)
-        assert col.run_once() == [key]
+        if flip:
+            assert col.run_once() == []                      # not brought in: sent again, carefully
+            assert "task1" in node.removed and "upside down" in col.status(key)["message"]
+            assert {"name": "sfm-algorithm", "value": "incremental"} in node.tasks["task2"]["options"]
+        got = []
+        for _ in range(50):
+            got = col.run_once()
+            if got:
+                break
+            time.sleep(0.1)
+        assert got == [key]
         assert C.read_state(path)["surface"]
     finally:
         node.close()

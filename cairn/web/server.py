@@ -154,7 +154,9 @@ class App:
                 from ..core import collect as C
                 c = self._collector = C.Collector(roots_fn=lambda: [self.root] + list(self.extra_roots),
                                                   client_fn=self._local_node, on_change=self.hub_changed,
-                                                  busy_fn=self._sender_busy)
+                                                  busy_fn=self._sender_busy,
+                                                  resend_fn=lambda proj, key, extra: self.uploads().resend(
+                                                      proj, key, extra))
             return c
 
     def uploads(self):

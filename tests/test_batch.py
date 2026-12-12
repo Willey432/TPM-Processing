@@ -38,6 +38,7 @@ class FakeNode:
         self.drop_upload_at = None
         self.forget_at_upload = None
         self.drop_commit_answer = False
+        self.flip_tasks = set()             # tasks whose run comes out upside down (ODM's flipped Z-axis)
         self.ignore_options = False         # an old/odd server that drops the init settings
         self.uploads = 0                    # upload requests received
         self.upload_starts = []             # (task, first photo name) of each upload request
@@ -145,6 +146,8 @@ class FakeNode:
                     if parts[2] == "output":
                         line = int(parse_qs(u.query).get("line", ["0"])[0])
                         allv = ["Running opensfm stage", "Running openmvs stage", "Running odm_dem stage"]
+                        if parts[1] in node.flip_tasks:
+                            allv[0] = "[WARNING] Negative GSD estimated, this might indicate a flipped Z-axis."
                         return self._json(allv[line:min(t["polls"], 3)])
                     if parts[2] == "download":
                         self.send_response(200)
@@ -562,5 +565,21 @@ def test_server_that_ignores_settings_is_stopped_at_once(tmp_path):
         with pytest.raises(odm.NodeOdmError, match="ignored"):
             c.create("Site", sorted(str(p) for p in imgs.iterdir()), odm.OdmOptions())
         assert node.cancelled == ["task1"] and node.removed == ["task1"]
+    finally:
+        node.close()
+
+
+def test_a_run_that_comes_out_upside_down_is_sent_again(tmp_path, demo):
+    node = FakeNode(demo["zip"], steps=3)
+    node.flip_tasks = {"task1"}
+    try:
+        q = make_queue(tmp_path, node)
+        a = q.add_job("Tulsa", demo["images"], customer="Lone Star")
+        BatchRunner(q, poll_s=0.05).run_until_idle(report=lambda s: None)
+        a = BatchQueue.load(q.path).job(a.id)
+        assert a.status == "review", a.message
+        assert "task1" in node.removed
+        assert {"name": "sfm-algorithm", "value": "incremental"} in node.tasks["task2"]["options"]
+        assert "--sfm-algorithm incremental" in a.extra_args
     finally:
         node.close()

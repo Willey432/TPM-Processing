@@ -45,6 +45,34 @@ PRESETS = {
 # Extra arguments (Advanced) win over these, e.g. "--sfm-algorithm incremental".
 SPEED_OPTIONS = {"sfm-algorithm": "triangulation", "feature-type": "sift"}
 
+# The fast alignment (triangulation) now and then builds a site upside down: the ground mirrored far above
+# the drone ("Negative GSD estimated, this might indicate a flipped Z-axis" in ODM's log), so the surface
+# shows two planes hundreds of feet apart and a blotchy orthomosaic. Such a run is sent again once with
+# the slower one-photo-at-a-time alignment, which doesn't do that.
+FLIP_RETRY_ARGS = "--sfm-algorithm incremental"
+FLIPPED_MESSAGE = "The run came out upside down (the fast alignment flipped the site)"
+
+
+class FlippedRun(RuntimeError):
+    """ODM built the site upside down: run it again with FLIP_RETRY_ARGS."""
+
+
+def flipped(lines) -> bool:
+    return any("flipped z-axis" in str(ln).lower() for ln in (lines or []))
+
+
+def check_not_flipped(client, uuid: str, extra_args: str = ""):
+    """Raise FlippedRun if the finished task ``uuid`` came out upside down (and wasn't already the retry)."""
+    if FLIP_RETRY_ARGS.split()[-1] in (extra_args or ""):
+        return
+    try:
+        lines = client.output(uuid, 0)
+    except Exception:  # noqa: BLE001  (no log: nothing to tell)
+        return
+    if flipped(lines):
+        raise FlippedRun(FLIPPED_MESSAGE)
+
+
 # progress (%) at which each ODM stage starts
 STAGES = [
     ("dataset", 2, "Loading images"), ("split", 4, "Planning"), ("merge", 4, "Planning"),

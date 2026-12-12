@@ -186,6 +186,14 @@ If the upload stops, choose the same photos again and it carries on where it
 left off. The server then processes them on its own NodeODM and puts the
 results in Projects by itself, so every device sees them.
 
+### A run that comes out upside down
+
+Now and then OpenDroneMap's fast alignment builds a site upside down: the 3D view shows two ground
+planes far apart (about twice the flight height) and the orthomosaic is blotchy. The program spots this
+in the run's log ("flipped Z-axis") before using the results, and processes the photos once more with
+the slower, careful alignment (`--sfm-algorithm incremental`) by itself: from the Processing queue, and
+on the server for photos sent from a phone.
+
 ### Updating the server from far away
 
 You don't need to be at the server to update it. Download the new

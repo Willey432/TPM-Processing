@@ -168,16 +168,53 @@ class Uploads:
         except Exception as exc:  # noqa: BLE001
             self._set(uid, state="failed", message=str(exc) or exc.__class__.__name__)
 
+    def _start_run(self, p, client, key, name, preset, who, extra, on_upload=None) -> str:
+        from ..engine import odm
+        from .collect import tag
+        from .serverhost import SENDER_MARK
+        opt = odm.OdmOptions(preset=preset, extra_args=extra)
+        uuid = client.init_task(f"{tag(name, key)}{SENDER_MARK}{who} (phone)", opt)
+        files = [m.path for m in p.images]
+        client.upload(uuid, files, 0, on_upload=lambda done, *_a: on_upload and on_upload(done))
+        client.commit(uuid)
+        client.check_settings(uuid)
+        p.processing = {"engine": "nodeodm", "node": self.node_url, "task": uuid, "preset": preset,
+                        "sent_from": f"{who} (phone)", "sent": time.time(), "extra_args": extra}
+        return uuid
+
+    def resend(self, project_path: str, key: str, extra: str):
+        """Process a phone-sent survey's photos again on this server (its run came out upside down)."""
+        from .project import Project
+        client = self.client_fn()
+        if client is None:
+            raise RuntimeError("the server's processing (NodeODM) is not running")
+        p = Project.load(project_path)
+        try:
+            pr = p.processing or {}
+            if "(phone)" not in str(pr.get("sent_from", "")):
+                raise RuntimeError("its photos were sent from a computer: process it again from there")
+            if extra in str(pr.get("extra_args", "")):
+                raise RuntimeError("the careful alignment was already tried")
+            if not p.images or not all(os.path.isfile(m.path) for m in p.images):
+                raise RuntimeError("its photos are not on the server")
+            name = os.path.splitext(os.path.basename(project_path))[0]
+            self._start_run(p, client, key, name, pr.get("preset") or "volumetric",
+                            str(pr.get("sent_from", "phone")).replace(" (phone)", ""), extra)
+            from . import activity
+            activity.log(p, activity.PROCESSING, "again on the processing server: the first run came out "
+                                                 "upside down")
+            p.save()
+        finally:
+            p.close()
+
     def send_now(self, uid: str, meta: dict, progress=None) -> str:
         """Make the survey from the photos and start it on the server's NodeODM. Returns the survey's
         path inside the projects folder (its id on the web page)."""
-        from ..engine import odm
         from . import library as L
         from .batch import earlier_survey_with_piles
-        from .collect import survey_key, tag
+        from .collect import survey_key
         from .exif import read_many, summarize
         from .project import Project
-        from .serverhost import SENDER_MARK
         say = progress or (lambda pc, msg: None)
         d = self._dir(uid)
         names = sorted(self.photos(uid))
@@ -219,16 +256,10 @@ class Uploads:
             p.images = metas
             key = survey_key(p.path, [self.root])
             who = meta.get("who") or "phone"
-            opt = odm.OdmOptions(preset=meta["preset"])
             say(8, "Starting the run on the server")
-            uuid = client.init_task(f"{tag(meta['site'] + ' ' + day, key)}{SENDER_MARK}{who} (phone)", opt)
             files = [m.path for m in metas]
-            client.upload(uuid, files, 0, on_upload=lambda done, *_a: say(
+            self._start_run(p, client, key, meta["site"] + " " + day, meta["preset"], who, "", lambda done: say(
                 10 + int(85 * done / max(len(files), 1)), f"Handing the photos to processing: {done} of {len(files)}"))
-            client.commit(uuid)
-            client.check_settings(uuid)
-            p.processing = {"engine": "nodeodm", "node": self.node_url, "task": uuid, "preset": meta["preset"],
-                            "sent_from": f"{who} (phone)", "sent": time.time()}
             from . import activity
             activity.log(p, activity.PROCESSING, "on the processing server, sent from a phone",
                          who=meta.get("who") or "")
