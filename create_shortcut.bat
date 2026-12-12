@@ -6,7 +6,8 @@ REM (It replaces the "Cairn" shortcut from before the program was renamed.)
 cd /d "%~dp0"
 if not exist .venv\Scripts\pythonw.exe (
     echo Run setup_windows.bat first.
-    if /i not "%~1"=="quiet" pause
+    .venv\Scripts\python.exe -m cairn --fix-shortcuts >nul 2>nul
+if /i not "%~1"=="quiet" pause
     exit /b 1
 )
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
@@ -22,4 +23,5 @@ if %errorlevel% neq 0 (
     echo To keep it on the taskbar: right-click the shortcut ^> Pin to taskbar
     echo ^(on Windows 11: right-click ^> Show more options ^> Pin to taskbar^).
 )
+.venv\Scripts\python.exe -m cairn --fix-shortcuts >nul 2>nul
 if /i not "%~1"=="quiet" pause

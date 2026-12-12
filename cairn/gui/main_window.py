@@ -762,6 +762,10 @@ def cli(argv) -> int | None:
         p.save()
         p.close()
         return 0
+    if len(argv) >= 2 and argv[1] == "--fix-shortcuts":
+        from ..core import winshell
+        winshell.fix_shortcuts()
+        return 0
     if len(argv) >= 2 and argv[1] == "--full-power":
         from ..core import fullpower
         return fullpower.apply(restart="--restart-docker" in argv[2:])
@@ -851,6 +855,8 @@ def main(argv=None):
         QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
             QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)   # one GL context for all 3D views
+    from ..core import winshell
+    winshell.set_process_app_id()            # the taskbar shows TPM Processing (its icon), not Python
     app = QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
     ico = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -860,6 +866,8 @@ def main(argv=None):
     apply_theme(app)
     if not _only_copy(app):
         return 0
+    import threading
+    threading.Thread(target=winshell.fix_shortcuts, daemon=True).start()
     from .signin import sign_in
     if not sign_in():
         return 0
