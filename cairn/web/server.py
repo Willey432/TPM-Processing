@@ -258,14 +258,26 @@ class App:
         """A survey id (its path relative to the projects folder) -> its file, never outside the folder."""
         if not sid:
             raise HttpError(400, "No survey given.")
-        p = os.path.abspath(os.path.join(self.root, sid.replace("/", os.sep)))
-        if os.path.commonpath([p, self.root]) != self.root or not p.lower().endswith((".tpm", ".cairn")) \
-                or not os.path.isfile(p):
-            raise HttpError(404, "That survey was not found.")
-        return p
+        for root in [self.root] + list(self.extra_roots):      # (older surveys may be on the archive drive)
+            p = os.path.abspath(os.path.join(root, sid.replace("/", os.sep)))
+            if os.path.commonpath([p, root]) == root and p.lower().endswith((".tpm", ".cairn")) \
+                    and os.path.isfile(p):
+                return p
+        raise HttpError(404, "That survey was not found.")
 
     def sid(self, path: str) -> str:
-        return os.path.relpath(path, self.root).replace(os.sep, "/")
+        ap = os.path.abspath(path)
+        for root in [self.root] + list(self.extra_roots):
+            if os.path.normcase(ap).startswith(os.path.normcase(root) + os.sep):
+                return os.path.relpath(ap, root).replace(os.sep, "/")
+        return os.path.relpath(ap, self.root).replace(os.sep, "/")
+
+    def add_root(self, root: str):
+        """Another library folder (the archive drive's surveys) while serving."""
+        root = os.path.abspath(root)
+        if root not in self.extra_roots and os.path.normcase(root) != os.path.normcase(self.root):
+            self.extra_roots.append(root)
+            self.lib.roots = [self.root] + list(self.extra_roots)
 
     def survey_lock(self, path: str) -> threading.RLock:
         with self.lock:
@@ -1165,6 +1177,7 @@ def make_server(root: str, port: int = 8765, host: str = "0.0.0.0", extra_roots=
     app = App(root)
     app.extra_roots = [os.path.abspath(r) for r in extra_roots or ()
                        if r and os.path.normcase(os.path.abspath(r)) != os.path.normcase(app.root)]
+    app.lib.roots = [app.root] + list(app.extra_roots)
     handler = type("BoundHandler", (Handler,), {"app": app})
     srv = _Server((host, port), handler)
     srv.daemon_threads = True

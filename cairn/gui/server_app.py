@@ -13,6 +13,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import webbrowser
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -67,12 +68,20 @@ class ServerApp(QtCore.QObject):
         self._build_menu()
         self.tray.show()
         self.timer = QtCore.QTimer(self, interval=120_000, timeout=self._watch)
+        self.archive_status = ""
+        self.archive_timer = QtCore.QTimer(self, interval=3 * 3600_000, timeout=self.archive_now)
 
     # ---- starting
     def start(self):
         threading.Thread(target=self._start_web, daemon=True).start()
         threading.Thread(target=self._check_odm, daemon=True).start()
         self.timer.start()
+        self.archive_timer.start()
+        QtCore.QTimer.singleShot(10 * 60_000, self.archive_now)
+        from ..core import archive as AR
+        a = AR.load()
+        self.archive_status = (f"Archive: {a.last_result}" if a.last_result else
+                               "Archive: on" if a.folder else "Archive: off (no archive drive chosen)")
         if getattr(sys, "frozen", False):
             self.updater.start(first_delay=120)
         else:
@@ -88,6 +97,10 @@ class ServerApp(QtCore.QObject):
             return
         root = save_root()
         extra = [r for r in library_roots() if os.path.isdir(r)]
+        from ..core import archive as AR
+        a = AR.load()
+        if AR.connected(a):
+            extra.append(a.surveys_dir)                # older surveys on the archive drive: still in the library
         try:
             os.makedirs(root, exist_ok=True)
             self.srv = make_server(root, PORT, "0.0.0.0", extra)
@@ -150,7 +163,7 @@ class ServerApp(QtCore.QObject):
         m.clear()
         t = m.addAction(f"{NAME} {__version__}")
         t.setEnabled(False)
-        for text in (self.odm_status, self.web_status, self.update_status):
+        for text in (self.odm_status, self.web_status, self.archive_status, self.update_status):
             if text:
                 a = m.addAction(text if len(text) < 90 else text[:87] + "…")
                 a.setEnabled(False)
@@ -161,6 +174,8 @@ class ServerApp(QtCore.QObject):
         m.addAction("Restart processing (NodeODM)", self.restart_odm)
         m.addAction("Use all of this PC for processing…", self.full_power)
         m.addAction("Projects folder…", self.pick_folder)
+        m.addAction("Archive drive (older surveys and photos)…", self.archive_settings)
+        m.addAction("Move to the archive now", self.archive_now)
         m.addSeparator()
         m.addAction("Check for updates now", self.updater.check_now)
         m.addAction("GitHub access token…", self.set_token)
@@ -219,6 +234,88 @@ class ServerApp(QtCore.QObject):
             return
         settings().setValue("library_roots", [d] + [r for r in library_roots() if r != d])
         QtWidgets.QMessageBox.information(None, NAME, "Saved. Quit and start the server again to share it.")
+
+    # ---- the archive drive (core/archive)
+    def archive_now(self):
+        from ..core import archive as AR
+        if self.srv is None or getattr(self, "_archiving", False):
+            return
+        a = AR.load()
+        if not a.folder:
+            return
+        self._archiving = True
+        self.archive_status = "Archive: moving older surveys and photos…"
+        self.status_changed.emit()
+
+        def go():
+            try:
+                app = self.srv.app
+                if AR.connected(a):
+                    app.add_root(a.surveys_dir)
+                msg = AR.run_once(app.root, a, extra_roots=[r for r in app.extra_roots
+                                                             if os.path.normcase(r) != os.path.normcase(a.surveys_dir)])
+                app.hub_changed()
+                threading.Thread(target=app.surveys, kwargs={"fresh": True}, daemon=True).start()
+            except Exception as exc:  # noqa: BLE001
+                msg = f"The archive round stopped: {exc}"
+            self.archive_status = f"Archive: {msg}"
+            self._archiving = False
+            self.status_changed.emit()
+        threading.Thread(target=go, daemon=True, name="tpm-archive").start()
+
+    def archive_settings(self):
+        from ..core import archive as AR
+        a = AR.load()
+        d = QtWidgets.QDialog()
+        d.setWindowTitle(f"{NAME}: archive drive")
+        lay = QtWidgets.QFormLayout(d)
+        info = QtWidgets.QLabel(
+            "Older surveys and used photos move to this folder (an external drive) to keep the main drive free "
+            "for processing. They stay in the library: laptops and phones still open them while the drive is "
+            "connected.")
+        info.setWordWrap(True)
+        lay.addRow(info)
+        row = QtWidgets.QHBoxLayout()
+        path = QtWidgets.QLineEdit(a.folder)
+        path.setReadOnly(True)
+        path.setPlaceholderText("Not set: nothing is moved")
+        pick = QtWidgets.QPushButton("Choose…")
+        pick.clicked.connect(lambda: path.setText(QtWidgets.QFileDialog.getExistingDirectory(
+            d, "Archive folder (on the external drive)", a.folder or "") or path.text()))
+        off = QtWidgets.QPushButton("Turn off")
+        off.clicked.connect(lambda: path.setText(""))
+        row.addWidget(path, 1)
+        row.addWidget(pick)
+        row.addWidget(off)
+        lay.addRow("Archive folder", row)
+        keep = QtWidgets.QComboBox()
+        for n in (1, 2, 3, 4, 6, 12):
+            keep.addItem(f"The newest {n} survey{'s' if n > 1 else ''} of each site", n)
+        keep.setCurrentIndex(max(0, keep.findData(a.keep)))
+        lay.addRow("Keep on the main drive", keep)
+        photos = QtWidgets.QPushButton()
+        photos.setCheckable(True)
+        photos.setChecked(a.photos)
+        photos.toggled.connect(lambda on: photos.setText("On: once the point cloud is made" if on else "Off"))
+        photos.toggled.emit(photos.isChecked())
+        lay.addRow("Move photos", photos)
+        if a.moved:
+            last = "<br>".join(f"{time.strftime('%d %b %H:%M', time.localtime(t))}: {w}" for t, w in a.moved[:6])
+            lay.addRow("Moved lately", QtWidgets.QLabel(last))
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addRow(bb)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return
+        a.folder, a.keep, a.photos = path.text().strip(), int(keep.currentData()), photos.isChecked()
+        AR.save(a)
+        if a.folder and not AR.connected(a):
+            QtWidgets.QMessageBox.warning(None, NAME, "That folder can't be reached. Is the drive plugged in?")
+        self.archive_status = "Archive: on" if a.folder else "Archive: off (no archive drive chosen)"
+        self.status_changed.emit()
+        if a.folder:
+            self.archive_now()
 
     def set_token(self):
         from ..core import releases

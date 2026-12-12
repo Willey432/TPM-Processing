@@ -234,6 +234,20 @@ first. *Update server…* (laptop) and *Update the server* (phone) then just mak
 (it asks for administrator rights once, for the firewall). It takes over port 8765 from the old background
 copy and stops it starting at sign-in; NodeODM keeps its token and tasks.
 
+### The archive drive (older surveys and photos)
+
+Server app tray icon > **Archive drive (older surveys and photos)…**: pick a folder on an external drive.
+Then, every few hours:
+* each site keeps its **newest 3 surveys** (choose 1–12) on the main drive; older ones move to
+  `<archive>\Surveys`, in the same customer / site / section / date folders. That folder is one of the
+  server's library folders, so laptops and phones still list and open them (while the drive is connected);
+* once a survey's point cloud is in, its **photos** move to `<archive>\Photos` and the survey points at
+  them there, so *Process again* still works.
+
+Nothing moves while a survey is open somewhere, processing, or changed in the last 3 days, or when the
+drive isn't plugged in. Each move copies first and removes the original only once the copy is complete.
+*Move to the archive now* runs a round at once.
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows
