@@ -54,6 +54,7 @@ class ServerApp(QtCore.QObject):
         self.web_status = "Starting…"
         self.odm_status = "Checking processing…"
         self.update_status = ""
+        self.archive_status = ""
         self.pending = None                  # (info, setup) waiting for a quiet moment
         self.tray = QtWidgets.QSystemTrayIcon(_icon(), app)
         self.tray.setToolTip(NAME)
@@ -68,7 +69,6 @@ class ServerApp(QtCore.QObject):
         self._build_menu()
         self.tray.show()
         self.timer = QtCore.QTimer(self, interval=120_000, timeout=self._watch)
-        self.archive_status = ""
         self.archive_timer = QtCore.QTimer(self, interval=3 * 3600_000, timeout=self.archive_now)
 
     # ---- starting
