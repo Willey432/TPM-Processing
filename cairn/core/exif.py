@@ -259,3 +259,31 @@ def summarize(metas: list[ImageMeta]) -> FlightSummary:
         first_time=times[0] if times else "", last_time=times[-1] if times else "",
         nadir_pct=100.0 * nadir / len(pitched) if pitched else 0.0,
     )
+
+
+def is_damaged(path: str) -> bool:
+    """True if the photo can't be read whole (cut off while copying, a bad SD card…). OpenDroneMap
+    stops the whole run on one such photo ("Unable to load image")."""
+    try:
+        from PIL import Image, ImageFile
+        ImageFile.LOAD_TRUNCATED_IMAGES = False
+        with Image.open(path) as im:
+            im.draft("RGB", (im.width // 8, im.height // 8))     # JPEG: decode at 1/8 size, still reads it all
+            im.load()
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def damaged_photos(paths, workers: int = 8, progress=None) -> list[str]:
+    """The photos among ``paths`` that are damaged (checked in parallel)."""
+    from concurrent.futures import ThreadPoolExecutor
+    paths = list(paths)
+    bad = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, (p, b) in enumerate(zip(paths, ex.map(is_damaged, paths)), 1):
+            if b:
+                bad.append(p)
+            if progress and i % 20 == 0:
+                progress(i, len(paths))
+    return bad

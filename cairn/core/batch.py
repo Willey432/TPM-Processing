@@ -779,10 +779,28 @@ class BatchRunner:
             self._log(job, f"[{_now()}] Server reachable again")
             self._update(job, offline_since="")
 
+    def _skip_damaged(self, job, images: list) -> list:
+        """Leave out photos that can't be read whole: one would stop OpenDroneMap's whole run."""
+        from .exif import damaged_photos
+        if not job.task_uuid:
+            self._update(job, message=f"Checking {len(images):,} photos")
+        bad = set(damaged_photos(images, progress=lambda i, n: None if job.task_uuid else self._update(
+            job, message=f"Checking photos {i:,}/{n:,}")))
+        if not bad:
+            return images
+        names = ", ".join(sorted(os.path.basename(b) for b in bad))
+        if len(bad) > max(3, 0.1 * len(images)):
+            raise RuntimeError(f"{len(bad)} of {len(images)} photos are damaged and can't be read ({names}). "
+                               "Copy them from the drone's SD card again.")
+        if not job.task_uuid:
+            self._log(job, f"[{_now()}] Left out {len(bad)} damaged photo(s) that can't be read: {names}")
+        return [p for p in images if p not in bad]
+
     def _upload(self, job, client):
         images = scan_images(job.images_dir)
         if not images:
             raise RuntimeError(f"No images found in {job.images_dir}")
+        images = self._skip_damaged(job, images)
         opt = self.options(job, len(images))
         if job.task_uuid and (job.image_count != len(images) or job.uploaded > len(images)):
             client.remove(job.task_uuid)          # the photos changed since: start again

@@ -218,6 +218,12 @@ class Uploads:
         say = progress or (lambda pc, msg: None)
         d = self._dir(uid)
         names = sorted(self.photos(uid))
+        from .exif import damaged_photos
+        say(1, "Checking the photos")
+        bad = {os.path.basename(b) for b in damaged_photos([os.path.join(d, n) for n in names])}
+        if len(bad) > max(3, 0.1 * len(names)):
+            raise RuntimeError(f"{len(bad)} of {len(names)} photos came in damaged. Send them again.")
+        names = [n for n in names if n not in bad]
         metas = read_many([os.path.join(d, n) for n in names])
         with_gps = sum(1 for m in metas if getattr(m, "lat", None) not in (None, 0, 0.0))
         if with_gps < 0.8 * len(metas):

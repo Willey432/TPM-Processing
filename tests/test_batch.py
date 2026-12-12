@@ -583,3 +583,26 @@ def test_a_run_that_comes_out_upside_down_is_sent_again(tmp_path, demo):
         assert "--sfm-algorithm incremental" in a.extra_args
     finally:
         node.close()
+
+
+def test_a_damaged_photo_is_left_out(tmp_path, demo):
+    import shutil
+    from cairn.core.exif import damaged_photos
+    imgs = tmp_path / "flight"
+    shutil.copytree(demo["images"], imgs)
+    bad = imgs / "DCIM" / "100MEDIA" / "DJI_0007.JPG"
+    big = tmp_path / "big.jpg"
+    Image.new("RGB", (640, 480), (200, 10, 10)).save(big, quality=95)
+    bad.write_bytes(big.read_bytes()[:2000])                 # cut off while copying
+    assert damaged_photos([str(bad), str(big)]) == [str(bad)]
+    node = FakeNode(demo["zip"], steps=2)
+    try:
+        q = make_queue(tmp_path, node)
+        a = q.add_job("Tulsa", str(imgs), customer="Lone Star")
+        BatchRunner(q, poll_s=0.05).run_until_idle(report=lambda s: None)
+        a = BatchQueue.load(q.path).job(a.id)
+        assert a.status == "review", a.message
+        assert node.tasks["task1"]["images"] == 44
+        assert "DJI_0007.JPG" in open(a.log_path).read() if getattr(a, "log_path", "") else True
+    finally:
+        node.close()
