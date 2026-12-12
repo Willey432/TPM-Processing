@@ -185,3 +185,13 @@ table.t tr:last-child td { border-bottom: 0; }
   animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .hist td:first-child { white-space: nowrap; color: var(--ink2); }
+
+/* report viewer: full screen, with a Close button that is always there */
+.viewer { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; }
+.viewer .vhead { display: flex; align-items: center; gap: 8px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border); background: var(--surface); }
+.viewer .vname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.viewer .vbody { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.viewer .vbody canvas, .viewer .vbody img { max-width: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.viewer .vhead a.btn { text-decoration: none; }

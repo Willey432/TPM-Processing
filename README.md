@@ -611,7 +611,7 @@ The product name is set in one place: `cairn/__init__.py` (`APP_NAME`).
 
 TPM Processing's own code is yours. It uses: Qt for Python / PySide6 (LGPL-3.0), NumPy/SciPy/matplotlib (BSD),
 rasterio/GDAL (BSD/MIT), PROJ/pyproj (MIT), shapely (BSD), pyqtgraph (MIT), laspy/lazrs (BSD/Apache-2.0),
-ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), and the Inter typeface (SIL Open Font License 1.1, see
+ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), pdf.js for the phone's report viewer (Apache-2.0, see `cairn/web/static/pdfjs-LICENSE.txt`), and the Inter typeface (SIL Open Font License 1.1, see
 `cairn/gui/fonts/OFL.txt`). **OpenDroneMap is AGPL-3.0.** TPM Processing calls it as a
 separate program (also over the network, as NodeODM) and doesn't include or link its code. If you sell or
 distribute TPM Processing, keep it that way, and include these license notices.

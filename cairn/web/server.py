@@ -25,6 +25,8 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+mimetypes.add_type("text/javascript", ".mjs")   # pdf.js (Windows may not know .mjs)
+
 from .. import APP_NAME, __version__
 from ..core import activity as A
 from ..core import stages as G

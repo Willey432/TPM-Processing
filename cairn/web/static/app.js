@@ -219,6 +219,7 @@ async function updateServer() {
 async function route() {
   const hash = decodeURIComponent(location.hash.slice(1)) || "status";
   const [view, ...rest] = hash.split("/");
+  if (view !== "survey") S.lastList = hash;
   if (MAP.on && view !== "survey") closeSurvey();
   document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("on", b.dataset.k === view ||
     (view === "survey" && b.dataset.k === "projects")));
@@ -469,7 +470,7 @@ function viewReports() {
     const tr = h(`<table><tbody><tr>
       <td data-k="Customer"><b>${esc(s.customer)}</b></td><td data-k="Site"><a href="#survey/${esc(s.id)}">${esc(s.site)}</a> <span class="muted small">${esc(s.section)}</span></td>
       <td data-k="Work">${esc(s.work_label)}</td><td data-k="Survey">${esc(s.date)}</td><td data-k="Report made">${esc(made)}</td>
-      <td data-k="Files" class="files">${s.reports.map((f) => `<a target="_blank" href="/api/file?id=${encodeURIComponent(s.id)}&name=${encodeURIComponent(f)}">${esc(f)}</a>`).join("")}</td>
+      <td data-k="Files" class="files">${s.reports.map((f) => `<a href="#" data-file="${esc(s.id)}" data-name="${esc(f)}">${esc(f)}</a>`).join("")}</td>
       <td data-k="Sent">${sent ? `<div class="small">${sent}</div><button class="btn" data-a="unsend">Not sent</button>` : '<button class="btn primary" data-a="send">Mark sent</button>'}</td>
       </tr></tbody></table>`).querySelector("tr");
     tr.querySelectorAll("button[data-a]").forEach((b) => b.onclick = async () => {
@@ -625,7 +626,7 @@ async function openSurvey(id) {
           <div class="seg"><button id="fitb" title="Whole site">⤢</button></div></div>
         <div class="hint hidden" id="hint"></div></div>
       <div class="panel" id="panel"></div></div></div>`;
-  $("#back").onclick = () => history.length > 1 ? history.back() : go("status");
+  $("#back").onclick = () => go(S.lastList || "projects");
   MAP.canvas = $("canvas", main); MAP.ctx = MAP.canvas.getContext("2d");
   MAP.resize();
   if (sv.map) MAP.fit(sv.map.bounds); else if (sv.piles.length) MAP.fit(bboxOf(sv.piles.flatMap((p) => p.polygon)));
@@ -856,7 +857,7 @@ function renderPanel() {
       <span class="sw" style="background:${esc(p.color)}"></span><div style="min-width:0"><div><b>${esc(p.name)}</b></div><div class="muted small">${esc(p.material)}</div></div>
       <div class="v"><div>${esc(p.volume || "—")}</div><div class="muted small">${esc(p.mass)}</div></div></div>`).join("")}</div>`
       : `<div class="empty">No piles yet. Use <b>Find piles</b> and drag a box over them, or <b>Draw</b> one.</div>`}
-    ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a target="_blank" href="/api/file?id=${encodeURIComponent(sv.id)}&name=${encodeURIComponent(f)}">${esc(f)}</a>`).join("")}
+    ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a href="#" data-file="${esc(sv.id)}" data-name="${esc(f)}">${esc(f)}</a>`).join("")}
       <div class="row" style="margin-top:8px">${sv.sent.sent_on ? `<span class="muted small">Sent by ${esc(sv.sent.by || "?")}, ${esc(new Date(sv.sent.sent_on).toLocaleDateString())}</span>` : '<button class="btn" id="psent">Mark sent</button>'}</div></div>` : ""}
     <h2>History</h2>
     ${sv.history.length ? `<table class="t hist small"><tbody>${sv.history.slice(0, 15).map((e) => `<tr><td>${esc(whenText(e.when))}</td><td><b>${esc(e.who)}</b> · ${esc(LABELS[e.what] || e.what)}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Nothing yet.</div>'}`;
@@ -893,3 +894,75 @@ function whenText(iso) {
 
 window.addEventListener("pagehide", () => { if (MAP.sv) navigator.sendBeacon && fetch("/api/close", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-TPM": "1" }, body: JSON.stringify({ id: MAP.sv.id }) }); });
 boot();
+
+
+// ------------------------------------------------------------------ report viewer (with a way out)
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest("a[data-file]");
+  if (!a) return;
+  e.preventDefault();
+  openFile(a.dataset.file, a.dataset.name);
+});
+window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); });
+const VIEWER = { el: null };
+
+function closeFile(fromBack) {
+  if (!VIEWER.el) return;
+  VIEWER.el.remove(); VIEWER.el = null;
+  if (VIEWER.doc) { try { VIEWER.doc.destroy(); } catch (e) { /* */ } VIEWER.doc = null; }
+  if (!fromBack && history.state && history.state.tpmViewer) history.back();
+}
+
+async function openFile(id, name) {
+  closeFile();
+  const url = `/api/file?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`;
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const v = h(`<div class="viewer"><div class="vhead">
+      <button class="btn" id="vclose">‹ Close</button><div class="vname">${esc(name)}</div>
+      <a class="btn" id="vsave" href="${url}" download="${esc(name)}">Share / save</a></div>
+    <div class="vbody"><div class="muted" style="padding:24px">Opening…</div></div></div>`);
+  document.body.appendChild(v);
+  VIEWER.el = v;
+  history.pushState({ tpmViewer: 1 }, "");                 // the phone's back gesture closes it too
+  $("#vclose", v).onclick = () => closeFile();
+  $("#vsave", v).onclick = async (e) => {
+    if (!navigator.canShare) return;                       // plain download
+    e.preventDefault();
+    try {
+      const blob = await (await fetch(url)).blob();
+      const file = new File([blob], name, { type: blob.type });
+      if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: name });
+      else location.href = url;
+    } catch (err) { if (err.name !== "AbortError") location.href = url; }
+  };
+  const body = $(".vbody", v);
+  try {
+    if (ext === "pdf") {
+      const pdfjs = await import("/pdf.min.mjs");
+      pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+      const doc = VIEWER.doc = await pdfjs.getDocument({ url, withCredentials: true }).promise;
+      body.innerHTML = "";
+      const w = body.clientWidth - 16, ratio = Math.min(window.devicePixelRatio || 1, 2.5);
+      for (let i = 1; i <= doc.numPages; i++) {
+        if (VIEWER.el !== v) return;
+        const page = await doc.getPage(i);
+        const vp1 = page.getViewport({ scale: 1 });
+        const vp = page.getViewport({ scale: (w / vp1.width) * ratio });
+        const c = document.createElement("canvas");
+        c.width = vp.width; c.height = vp.height; c.style.width = `${w}px`;
+        body.appendChild(c);
+        await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+      }
+    } else if (["png", "jpg", "jpeg"].includes(ext)) {
+      body.innerHTML = `<img src="${url}" alt="">`;
+    } else if (ext === "csv") {
+      const text = await (await fetch(url)).text();
+      const rows = text.trim().split(/\r?\n/).map((r) => r.split(","));
+      body.innerHTML = `<table class="t small" style="background:var(--surface)">${rows.map((r, i) => `<tr>${r.map((c) => i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`).join("")}</tr>`).join("")}</table>`;
+    } else {
+      body.innerHTML = `<div style="padding:24px"><p>${esc(name)} can't be shown here.</p><p class="muted">Use <b>Share / save</b> to open it in another app (Excel, Files…).</p></div>`;
+    }
+  } catch (err) {
+    body.innerHTML = `<div class="err" style="padding:24px">${esc(err.message || String(err))}</div>`;
+  }
+}
