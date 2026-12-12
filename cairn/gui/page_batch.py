@@ -412,6 +412,11 @@ class BatchPage(QtWidgets.QWidget):
         self._dirty = True               # called from worker threads; the timer repaints
 
     def _live_changed(self):
+        for url, tasks in list(self.watch.jobs.items()):
+            try:
+                W.learn_from_server(self.history, url, tasks)
+            except Exception:  # noqa: BLE001
+                pass
         self._srv_sig = None
         self._dirty = True
 
@@ -498,7 +503,23 @@ class BatchPage(QtWidgets.QWidget):
         if sec is None:
             return ""
         t = W.short_duration(sec)
-        return {"takes": t, "left": f"{t} left", "took": f"took {t.lstrip('~')}"}.get(kind, "")
+        return {"takes": f"takes {t}", "left": f"{t} left", "took": f"took {t.lstrip('~')}"}.get(kind, "")
+
+    def _when_label(self, how_long: str, f) -> QtWidgets.QLabel:
+        """'Takes ~1 h 20 min · done ~16:40' (or '~35 min left · …'), with when it starts if others are
+        ahead of it."""
+        bits = []
+        if how_long:
+            bits.append(how_long[:1].upper() + how_long[1:])
+        now = datetime.now()
+        if f.start and (f.start - now).total_seconds() > 90:
+            bits.append(f"starts ~{W.when_text(f.start, now)}")
+        bits.append(f"done ~<b>{W.when_text(f.done, now)}</b>")
+        d = QtWidgets.QLabel(" · ".join(bits))
+        d.setWordWrap(True)
+        d.setStyleSheet(f"color:{T['accent_text']}")
+        d.setToolTip("From this device's speed on earlier surveys and the photos of every survey ahead of it")
+        return d
 
     def _learn(self, j):
         """A site back from a server teaches the time estimates that server's speed."""
@@ -529,11 +550,13 @@ class BatchPage(QtWidgets.QWidget):
             jobs = list(self.q.jobs)
             node_list = list(self.q.nodes)
             names = {n.url: n.label or n.url.split("://", 1)[-1] for n in node_list}
-        fc = W.queue_forecast(jobs, node_list, self.q.settings.preset, self.history)
+        matched = self._matched_tasks(jobs)
+        others = {n.url: [t for t in self.watch.active(n.url) if t.uuid not in matched] for n in node_list}
+        fc = W.queue_forecast(jobs, node_list, self.q.settings.preset, self.history, server_tasks=others)
         self._forecast = fc
         c = self.q.counts()
         self.kpis["queued"].setText(str(c.get("queued", 0) + c.get("held", 0)))
-        self.kpis["images"].setText(f"{sum(j.image_count or 0 for j in jobs if j.status in ('queued', 'held') + B.ACTIVE):,}")
+        self.kpis["images"].setText(f"{sum(W.job_images(j) for j in jobs if j.status in ('queued', 'held') + B.ACTIVE):,}")
         self.kpis["active"].setText(str(sum(c.get(s, 0) for s in B.ACTIVE)))
         n_failed = c.get("failed", 0) + len(self._failed_notes())
         self.kpis["failed"].setText(str(n_failed))
@@ -696,6 +719,11 @@ class BatchPage(QtWidgets.QWidget):
         v.addWidget(m)
         v.addWidget(muted((f"Sent from {sj.sender}" if sj.sender else "Sent from another computer") +
                           " · on the server"))
+        f = getattr(self, "_forecast", {}).get("task:" + sj.uuid)
+        if f and f.done and f.start:
+            left = (f.done - max(f.start, datetime.now())).total_seconds()
+            v.addWidget(self._when_label(f"{W.short_duration(left)} left" if run else
+                                         f"takes {W.short_duration(left)}", f))
         if run:
             bar = QtWidgets.QProgressBar()
             bar.setRange(0, 100)
@@ -772,8 +800,10 @@ class BatchPage(QtWidgets.QWidget):
         nm.setStyleSheet("font-weight:600; font-size:15px")
         top.addWidget(nm)
         top.addStretch(1)
-        last = max((fc[j.id].done for j in items if j.id in fc and fc[j.id].done), default=None)
         srv = [t for t in self.watch.active(url) if t.uuid not in getattr(self, "_matched", set())] if url else []
+        ends = [fc[j.id].done for j in items if j.id in fc and fc[j.id].done]
+        ends += [fc["task:" + t.uuid].done for t in srv if "task:" + t.uuid in fc and fc["task:" + t.uuid].done]
+        last = max(ends, default=None)
         busy = len(items) + len(extra) + len(srv)
         top.addWidget(muted(f"{busy} in queue" + (f" · clear {W.when_text(last)}" if last else "") if busy else "Free"))
         fl.addLayout(top)
@@ -870,11 +900,7 @@ class BatchPage(QtWidgets.QWidget):
             sg.setStyleSheet(f"color:{T['accent_text']}")
             txt.addWidget(sg)
         if j.status != "failed" and f and f.done:
-            d = QtWidgets.QLabel(f"done ~<b>{W.when_text(f.done)}</b>" +
-                                 (f"  <span style='color:{T['ink2']}'>({self._estimate(j)})</span>"
-                                  if self._estimate(j) else ""))
-            d.setStyleSheet(f"color:{T['accent_text']}")
-            txt.addWidget(d)
+            txt.addWidget(self._when_label(self._estimate(j), f))
         if run:
             bar = QtWidgets.QProgressBar()
             bar.setRange(0, 100)

@@ -161,6 +161,7 @@ class ServerJob:
     created: float            # epoch seconds
     run_s: float              # processing time so far
     error: str = ""
+    preset: str = ""          # the quality setting it runs at (from its pc-quality), "" if not told
 
     @property
     def active(self) -> bool:
@@ -178,7 +179,16 @@ def job_from_info(info: dict) -> ServerJob:
     return ServerJob(uuid=str(info.get("uuid") or ""), name=name or "(no name)", sender=sender,
                      status=STATUS.get(code, "unknown"), progress=float(info.get("progress") or 0),
                      images=int(info.get("imagesCount") or 0), created=created, run_s=run_s,
-                     error=str(st.get("errorMessage") or "") if isinstance(st, dict) else "")
+                     error=str(st.get("errorMessage") or "") if isinstance(st, dict) else "",
+                     preset=_preset_of(info))
+
+
+def _preset_of(info: dict) -> str:
+    from .workload import PC_QUALITY_PRESET
+    for o in info.get("options") or []:
+        if isinstance(o, dict) and o.get("name") == "pc-quality":
+            return PC_QUALITY_PRESET.get(str(o.get("value")), "")
+    return ""
 
 
 def list_jobs(client) -> list[ServerJob]:

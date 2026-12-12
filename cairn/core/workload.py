@@ -11,6 +11,7 @@ import heapq
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -279,12 +280,60 @@ def server_load(name: str, url: str, token: str = "", history: History | None = 
     return d
 
 
+_counts: dict[str, tuple[float, int]] = {}
+COUNT_TTL_S = 600.0
+
+
+def photo_count(images_dir: str) -> int:
+    """Photos in a flight's folder (counted once every 10 minutes at most: the folder may be on a network)."""
+    if not images_dir:
+        return 0
+    key = os.path.normcase(os.path.abspath(images_dir))
+    now = time.time()
+    hit = _counts.get(key)
+    if hit and now - hit[0] < COUNT_TTL_S:
+        return hit[1]
+    try:
+        from .exif import list_images
+        n = len(list_images(images_dir)) if os.path.isdir(images_dir) else 0
+    except OSError:
+        n = 0
+    _counts[key] = (now, n)
+    return n
+
+
+def job_images(job) -> int:
+    """A batch job's photos: counted at its upload, else from its folder (a job still waiting)."""
+    return int(getattr(job, "image_count", 0) or 0) or photo_count(getattr(job, "images_dir", ""))
+
+
+def server_task_left(task, rate: float) -> float:
+    """Time left on a task a server holds (core/serverhost.ServerJob), from any computer."""
+    preset = getattr(task, "preset", "") or "volumetric"
+    tot = estimate_s(task.images or 0, preset, rate) if task.images else OVERHEAD_S
+    if task.status == "running":
+        return remaining_s(tot, float(task.run_s or 0.0), float(task.progress or 0.0))
+    return tot
+
+
+def learn_from_server(history: History, url: str, tasks) -> bool:
+    """Every survey a server has finished (from any computer) teaches the estimates its real speed.
+    Returns True if anything was new."""
+    new = False
+    for t in tasks or ():
+        if t.status == "finished" and t.images >= 5 and t.run_s > 0:
+            new |= history.add(url, getattr(t, "preset", "") or "volumetric", t.images, t.run_s,
+                               key=f"node:{t.uuid}")
+    return new
+
+
 def job_estimate(job, default_preset: str, history: History, now: datetime | None = None) -> tuple[str, float | None]:
     """(kind, seconds) for a batch job: ("takes", s) waiting, ("left", s) running,
     ("took", s) finished, or ("", None) when unknown."""
     preset = job.preset or default_preset
     rate, _n = history.s_per_image(job.node or job.node_pref or "")
-    tot = estimate_s(job.image_count, preset, rate) if job.image_count else None
+    n_img = job_images(job)
+    tot = estimate_s(n_img, preset, rate) if n_img else None
     now = now or datetime.now()
 
     def secs(a, b):
@@ -317,12 +366,16 @@ class Forecast:
     ahead: int = 0         # jobs ahead of it on that server
 
 
-def queue_forecast(jobs, nodes, default_preset: str, history: History, now: datetime | None = None) -> dict:
+def queue_forecast(jobs, nodes, default_preset: str, history: History, now: datetime | None = None,
+                   server_tasks: dict | None = None) -> dict:
     """When each batch job should start and be finished, adding up everything ahead of it.
 
-    Each enabled server runs ``slots`` jobs at once. Running jobs take their time left; waiting jobs
-    are dealt out in queue order (a job asked for one server waits for that one, others take the
-    server that frees up first). Jobs on hold are left out. Returns {job_id: Forecast}."""
+    Each enabled server runs ``slots`` jobs at once. First come the tasks a server already holds that
+    this queue doesn't know (``server_tasks``: {url: [ServerJob]}, sent from other computers): running
+    ones for their time left, waiting ones in the server's order; they are in the result as
+    "task:<uuid>". Then this queue's running jobs, then its waiting jobs in queue order (a job asked for
+    one server waits for that one, others take the server that frees up first). Jobs on hold are left
+    out. Returns {job_id: Forecast}."""
     from datetime import timedelta
     now = now or datetime.now()
     usable = [n for n in nodes if getattr(n, "enabled", True)]
@@ -333,6 +386,19 @@ def queue_forecast(jobs, nodes, default_preset: str, history: History, now: date
     count = dict.fromkeys(urls, 0)
     out = {}
     active = ("uploading", "processing", "downloading", "reporting")
+    for url, tasks in (server_tasks or {}).items():
+        if url not in free:
+            continue
+        rate, _n = history.s_per_image(url)
+        order = sorted(tasks, key=lambda t: (t.status != "running", getattr(t, "created", 0) or 0))
+        for t in order:
+            slots = free[url]
+            i = slots.index(min(slots))
+            start = slots[i]
+            slots[i] += server_task_left(t, rate)
+            out["task:" + t.uuid] = Forecast("task:" + t.uuid, url, now + timedelta(seconds=start),
+                                             now + timedelta(seconds=slots[i]), count[url])
+            count[url] += 1
     for j in jobs:
         if j.status in active and j.node in free:
             _k, left = job_estimate(j, default_preset, history, now)
@@ -350,7 +416,8 @@ def queue_forecast(jobs, nodes, default_preset: str, history: History, now: date
         for u in want:
             rate, _n = history.s_per_image(u)
             t0 = min(free[u])
-            dur = estimate_s(j.image_count or 0, j.preset or default_preset, rate) if j.image_count else OVERHEAD_S
+            n_img = job_images(j)
+            dur = estimate_s(n_img, j.preset or default_preset, rate) if n_img else OVERHEAD_S
             if best_t is None or t0 + dur < best_t[0] + best_t[1]:
                 best_url, best_i, best_t = u, free[u].index(t0), (t0, dur)
         t0, dur = best_t
