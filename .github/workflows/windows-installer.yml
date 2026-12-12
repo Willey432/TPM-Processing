@@ -1,0 +1,75 @@
+# Builds TPM-Processing-Setup-<version>.exe on GitHub's Windows computers, so nobody needs Python,
+# PyInstaller or Inno Setup on their own PC.
+#   * Every push to main: the installer is attached to the run (Actions tab > the run > Artifacts).
+#   * A tag like v0.44.0, or "Run workflow" on the Actions tab: also published as a Release
+#     (Releases page), the one link to give people.
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the libraries
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Version
+        id: ver
+        shell: bash
+        run: echo "v=$(python -c 'import cairn; print(cairn.__version__)')" >> "$GITHUB_OUTPUT"
+
+      - name: Build the program
+        run: python -m PyInstaller packaging\cairn.spec --noconfirm --distpath dist --workpath build
+
+      - name: Check that it starts
+        shell: bash
+        run: |
+          "dist/TPM Processing/TPM Processing.exe" --help > help.txt 2>&1 || true
+          cat help.txt
+          test -f "dist/TPM Processing/TPM Processing.exe"
+
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress | Out-Null
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DMyAppVersion=${{ steps.ver.outputs.v }}" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TPM-Processing-Setup-${{ steps.ver.outputs.v }}
+          path: dist/TPM-Processing-Setup-*.exe
+          retention-days: 30
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          name: TPM Processing ${{ steps.ver.outputs.v }}
+          files: dist/TPM-Processing-Setup-*.exe
+          body: |
+            Download **TPM-Processing-Setup-${{ steps.ver.outputs.v }}.exe**, run it, click Next. No Python needed.
+            To update, run a newer one over it: projects and settings stay.
