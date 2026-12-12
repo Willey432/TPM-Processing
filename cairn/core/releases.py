@@ -131,11 +131,13 @@ def download(info: dict, dest_dir: str = "", token: str | None = None, progress=
     return dest
 
 
-def run_installer(setup: str):
-    """Install silently; the installer closes this app and starts the new version when it is done."""
+def run_installer(setup: str, relaunch: bool = True):
+    """Install silently; the installer closes this app and starts the new version when it is done
+    (``relaunch=False``: when the app is being closed, it is not opened again)."""
     det = (0x00000008 | 0x00000200) if os.name == "nt" else 0
     subprocess.Popen([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-                      "/LOG=" + os.path.join(os.path.dirname(setup), "install.log")],
+                      "/LOG=" + os.path.join(os.path.dirname(setup), "install.log")]
+                     + ([] if relaunch else ["/NORELAUNCH=1"]),
                      creationflags=det, close_fds=True)
 
 

@@ -64,3 +64,12 @@ def test_phone_addresses_list_tailscale_first(monkeypatch):
     a = SA.phone_addresses()
     assert a[0] == ("From anywhere (Tailscale)", "http://100.127.180.61:8765")
     assert ("At the office (same Wi-Fi)", "http://192.168.1.101:8765") in a
+
+
+def test_installer_skips_relaunch_when_closing(monkeypatch):
+    from cairn.core import releases
+    got = []
+    monkeypatch.setattr(releases.subprocess, "Popen", lambda args, **k: got.append(args))
+    releases.run_installer("setup.exe", relaunch=False)
+    releases.run_installer("setup.exe")
+    assert "/NORELAUNCH=1" in got[0] and "/NORELAUNCH=1" not in got[1]

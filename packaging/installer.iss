@@ -96,4 +96,11 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""T
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*cairn --web*' } | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }"""; Flags: runhidden
 #endif
 Filename: "{app}\{#MyAppExe}"; Parameters: "{#MyArgs}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\{#MyAppExe}"; Parameters: "{#MyArgs}"; Flags: nowait skipifnotsilent runasoriginaluser
+Filename: "{app}\{#MyAppExe}"; Parameters: "{#MyArgs}"; Flags: nowait skipifnotsilent runasoriginaluser; Check: Relaunch
+
+[Code]
+// /NORELAUNCH=1: the app was closed and updates as it goes; it is not opened again
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:NORELAUNCH|0}') <> '1';
+end;

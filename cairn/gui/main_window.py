@@ -297,13 +297,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.updater.start(first_delay=30)
 
     def _offer_update(self, info, path):
+        """Downloaded in the background: it installs by itself when TPM Processing is closed (nothing to
+        click, no browser download). Help › Check for updates installs it straight away."""
+        self._pending_update = (info, path)
+        self.state.status.emit(f"Version {info['version']} is downloaded: it installs by itself when you close "
+                               f"{APP_NAME}.")
+
+    def _install_pending(self, relaunch: bool):
         from ..core import releases
-        if QtWidgets.QMessageBox.question(
-                self, APP_NAME, f"Version {info['version']} of {APP_NAME} is ready.\n\nInstall it now? The "
-                                "program closes and opens again in about a minute (save your work first). "
-                                "Choose No to be asked next time.") == QtWidgets.QMessageBox.Yes:
-            releases.run_installer(path)
-            QtWidgets.QApplication.quit()
+        if getattr(self, "_pending_update", None):
+            releases.run_installer(self._pending_update[1], relaunch=relaunch)
+            self._pending_update = None
+            return True
+        return False
 
     def check_updates(self):
         from ..core import releases
@@ -317,6 +323,16 @@ class MainWindow(QtWidgets.QMainWindow):
             if not releases.get_token():
                 return
         msg = self.updater.check()
+        if getattr(self, "_pending_update", None):
+            if QtWidgets.QMessageBox.question(
+                    self, APP_NAME, f"Version {self._pending_update[0]['version']} is ready.\n\nInstall it now? "
+                                    f"{APP_NAME} closes and opens again in about a minute (your survey is "
+                                    "saved first). Otherwise it installs when you close it.") \
+                    == QtWidgets.QMessageBox.Yes:
+                self._relaunch_after_update = True
+                if not self.close():
+                    self._relaunch_after_update = False
+            return
         if not self.updater.ready:
             QtWidgets.QMessageBox.information(self, APP_NAME, msg)
 
@@ -769,6 +785,7 @@ class MainWindow(QtWidgets.QMainWindow):
             editlock.release(self.state.project.path)
             self.state.project.close()
             self.pages["batch"].shutdown()
+            self._install_pending(relaunch=getattr(self, "_relaunch_after_update", False))
             ev.accept()
         else:
             ev.ignore()
