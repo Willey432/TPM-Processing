@@ -98,6 +98,8 @@ def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path, 
         # until the new ones are in, then the survey takes them
         n0 = len(node.tasks)
         uuid = u.reprocess(path, key, "standard", careful=True, who="Garrett")
+        assert expected[-1] == key                       # (on the server: told to the real collector)
+        col.expect(key)
         assert len(node.tasks) == n0 + 1
         assert {"name": "sfm-algorithm", "value": "incremental"} in node.tasks[uuid]["options"]
         st = C.read_state(path)
