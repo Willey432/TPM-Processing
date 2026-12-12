@@ -1104,8 +1104,22 @@ class ProjectsPage(QtWidgets.QWidget):
         p.report.section = section or L.DEFAULT_SECTION
         self.state.detailsChanged.emit()
 
+    def _site_folder(self, g: L.SiteGroup) -> str:
+        """The site's own folder. A survey saved inside another site's folder (its site comes from the
+        name saved in it) must not make this open that other site: then the site's proper folder is used."""
+        d = self._site_folder_guess(g)
+        if not d or L.norm(os.path.basename(d)) == L.norm(L.folder_name(g.site, "Site")):
+            return d
+        roots = self._roots()
+        root = next((r for r in roots if g.latest and _inside(g.latest.folder, r)), roots[0] if roots else "")
+        if not root:
+            return d
+        proper = L.site_dir(root, g.customer, g.site)
+        os.makedirs(proper, exist_ok=True)
+        return proper
+
     @staticmethod
-    def _site_folder(g: L.SiteGroup) -> str:
+    def _site_folder_guess(g: L.SiteGroup) -> str:
         if g.folder:
             return g.folder
         folders = [s.folder for s in g.surveys]
@@ -1234,7 +1248,8 @@ class ProjectsPage(QtWidgets.QWidget):
         if g is not None:
             for s in g.in_section(section):
                 f = os.path.dirname(s.folder)
-                if L.section_of(os.path.basename(f)) == section:
+                if (L.section_of(os.path.basename(f)) == section and L.norm(os.path.basename(os.path.dirname(f)))
+                        == L.norm(L.folder_name(g.site, "Site"))):
                     return f
             if g.surveys or g.folder:
                 d = os.path.join(self._site_folder(g), section)
@@ -2301,3 +2316,10 @@ def quality_pill(q: dict, prefix: str = "Point cloud: ") -> QtWidgets.QLabel | N
         tip += "\n\nTo check: " + "; ".join(q["notes"])
     lab.setToolTip(tip)
     return lab
+
+
+def _inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+    except ValueError:
+        return False
