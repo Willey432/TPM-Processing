@@ -134,6 +134,7 @@ def apply(project_path: str, outs: dict, job, node_url: str = "", log=print) -> 
                   template=info.get("previous") or "", preset=getattr(job, "preset", "") or "",
                   node=node_url, task_uuid=job.uuid, project_path=os.path.abspath(project_path),
                   auto_detect=False, added_by=getattr(job, "sender", "") or "Server")
+    outs = dict(outs, run_s=getattr(job, "run_s", 0) or 0)       # the server's own processing time
     return build_site_project(bj, BatchSettings(), outs, log=log)
 
 

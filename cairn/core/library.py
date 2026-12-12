@@ -98,6 +98,7 @@ class SurveyInfo:
     piles_checked: str = ""
     work: str = ""
     history: list = field(default_factory=list)     # who did what, when (the survey file's history)
+    run_s: float = 0.0                               # how long its processing took (0 = not known)
     quality: dict = field(default_factory=dict)     # the point cloud's grade and figures (core/quality)
     lat: float | None = None        # centre of the photos (for matching new photos to a site)
     lon: float | None = None
@@ -243,6 +244,10 @@ def read_survey(path: str) -> SurveyInfo:
         info.piles_checked = getattr(p.report, "piles_checked", "")
         info.work = getattr(p.report, "work", "")
         info.history = list(getattr(p, "history", []))[-60:]
+        try:
+            info.run_s = float((p.processing or {}).get("run_s") or 0)
+        except (TypeError, ValueError):
+            info.run_s = 0.0
         try:
             from .quality import assess, grade
             q = (p.processing or {}).get("quality")
@@ -518,7 +523,7 @@ class Library:
                     continue
                 key = os.path.normcase(os.path.abspath(p))
                 hit = idx.get(key)
-                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "quality" in hit:
+                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "run_s" in hit:
                     info = SurveyInfo(**{k_: v for k_, v in hit.items() if k_ in SurveyInfo.__dataclass_fields__})
                 else:
                     info = read_survey(p)

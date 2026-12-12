@@ -591,7 +591,7 @@ class BatchPage(QtWidgets.QWidget):
         from .liveboard import board
         self._matched = self._matched_tasks(jobs)
         sig = (tuple(sorted((k, v.get("status"), v.get("progress"), v.get("updated")) for k, v in board().notes.items())),
-               T.get("surface"), self._sel_id, self.watch._sig(), self._local_sig(), tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
+               T.get("surface"), self._sel_id, tuple(j.id for j in self._finished(jobs)), self.watch._sig(), self._local_sig(), tuple((u, tuple((j.id, j.status, int(j.progress), j.node_pref,
                                                                fc[j.id].done.strftime("%d%H%M") if j.id in fc and fc[j.id].done else "")
                                                               for j in v)) for u, v in cols.items()))
         if sig == self._srv_sig:
@@ -602,7 +602,8 @@ class BatchPage(QtWidgets.QWidget):
             if it.widget():
                 it.widget().hide()
                 it.widget().deleteLater()
-        if not node_list and not self._remote_runs(jobs):
+        done = self._finished(jobs)
+        if not node_list and not self._remote_runs(jobs) and not done:
             e = muted("No processing devices yet. Open <b>Devices and servers</b> below and add your processing "
                       "server (the desktop running processing_server.bat).")
             e.setWordWrap(True)
@@ -619,7 +620,65 @@ class BatchPage(QtWidgets.QWidget):
             if key not in shown:
                 self.srv_lay.addWidget(self._device_column(None, extra[0].get("where") or "Another device", [], fc,
                                                            extra), 1)
+        if done:
+            self.srv_lay.addWidget(self._finished_column(done, names), 1)
         self.srv_lay.addStretch(0)
+
+    FINISHED_SHOWN = 10
+
+    def _finished(self, jobs) -> list:
+        """The latest surveys back from a server, newest first (they stay listed with how long they took)."""
+        out = [j for j in jobs if j.status in ("review", "delivered") and j.finished]
+        return sorted(out, key=lambda j: j.finished, reverse=True)[:self.FINISHED_SHOWN]
+
+    def _finished_column(self, done, names) -> QtWidgets.QFrame:
+        from ..core.serverhost import duration
+        fr = QtWidgets.QFrame()
+        fr.setObjectName("devcol")
+        fr.setMinimumWidth(300)
+        fr.setStyleSheet(f"QFrame#devcol {{ background:{T['surface']}; border:1px solid {T['border']}; "
+                         "border-radius:14px; } QFrame#devcol QLabel { background: transparent; }")
+        fl = QtWidgets.QVBoxLayout(fr)
+        fl.setContentsMargins(12, 10, 12, 12)
+        fl.setSpacing(8)
+        top = QtWidgets.QHBoxLayout()
+        nm = QtWidgets.QLabel("✔ Finished")
+        nm.setStyleSheet("font-weight:600; font-size:15px")
+        top.addWidget(nm)
+        top.addStretch(1)
+        top.addWidget(muted("latest first"))
+        fl.addLayout(top)
+        for j in done:
+            card_ = QtWidgets.QFrame()
+            card_.setObjectName("fincard")
+            card_.setStyleSheet(f"QFrame#fincard {{ background:{T['surface2'] if 'surface2' in T else T['surface']}; "
+                                f"border:1px solid {T['border']}; border-radius:10px; }}")
+            cl = QtWidgets.QVBoxLayout(card_)
+            cl.setContentsMargins(10, 8, 10, 8)
+            cl.setSpacing(2)
+            t = QtWidgets.QLabel(f"{j.customer} › {j.site}" if j.customer else j.site)
+            t.setStyleSheet("font-weight:600")
+            cl.addWidget(t)
+            day = os.path.basename(os.path.dirname(j.project_path)) if j.project_path else ""
+            bits = [b for b in (day, f"{j.image_count:,} photos" if j.image_count else "") if b]
+            if bits:
+                cl.addWidget(muted(" · ".join(bits)))
+            try:
+                sec = (datetime.fromisoformat(j.finished) - datetime.fromisoformat(j.started)).total_seconds() \
+                    if j.started else 0
+            except ValueError:
+                sec = 0
+            when = W.when_text(datetime.fromisoformat(j.finished)) if j.finished else ""
+            where = names.get(j.node, "") or (j.node.split("://", 1)[-1] if j.node else "")
+            took = QtWidgets.QLabel(f"Took <b>{duration(sec)}</b>" if sec else "Done")
+            took.setStyleSheet(f"color:{T['accent_text']}")
+            took.setToolTip("From sending the photos to the results being back")
+            cl.addWidget(took)
+            cl.addWidget(muted(" · ".join(b for b in (f"finished {when}" if when else "",
+                                                       f"on {where}" if where else "") if b)))
+            fl.addWidget(card_)
+        fl.addStretch(1)
+        return fr
 
     def _own_local_note(self) -> dict | None:
         """The run started on this computer's Photos & processing page, as it is right now."""

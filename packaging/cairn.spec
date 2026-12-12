@@ -32,5 +32,5 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="TPM Processing", console=False,
-          icon=None, upx=False)
+          icon=os.path.join(SPECPATH, "tpm.ico"), upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="TPM Processing")

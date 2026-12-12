@@ -477,7 +477,7 @@ def test_a_computer_that_cant_join_says_why(monkeypatch):
 
 
 def test_only_one_copy_of_the_program_at_a_time(monkeypatch):
-    from PySide6 import QtWidgets
+    from PySide6 import QtCore, QtWidgets
     from cairn.gui import main_window as MW
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     monkeypatch.setattr("getpass.getuser", lambda: f"test{os.getpid()}")
@@ -488,5 +488,13 @@ def test_only_one_copy_of_the_program_at_a_time(monkeypatch):
         asked.append(box.text())
         return 0
     monkeypatch.setattr(QtWidgets.QMessageBox, "exec", ask)
-    assert not MW._only_copy(app) and "already open" in asked[0]   # a second one: closes by default
+    shown = []
+    monkeypatch.setattr(MW, "_bring_forward", lambda a: shown.append(1))
+    assert not MW._only_copy(app) and asked == []      # a second one: closes quietly, no message
+    for _ in range(50):
+        app.processEvents()
+        if shown:
+            break
+        QtCore.QThread.msleep(20)
+    assert shown                                       # … and the open one comes to the front
     app._only_copy.close()

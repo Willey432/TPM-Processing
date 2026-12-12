@@ -119,6 +119,7 @@ def test_the_server_brings_in_a_run_another_computer_sent(tmp_path):
             assert all(s.result is not None for s in p.stockpiles)
             assert len(p.images) == 6                 # (the photos aren't on the server: their list is kept)
             assert p.processing["preset"] and p.report.piles_checked == "no"
+            assert p.processing["run_s"] == 1                 # the server's own processing time (1 s here)
         finally:
             p.close()
         assert os.path.exists(os.path.join(os.path.dirname(nov_server), "processing_log.txt"))

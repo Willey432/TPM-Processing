@@ -1659,6 +1659,10 @@ class ProjectsPage(QtWidgets.QWidget):
                 if qp_ is not None:
                     qp_.setToolTip("Point cloud quality\n" + qp_.toolTip())
                     row_.addWidget(qp_)
+                if s_.run_s:
+                    rt_ = muted(f"⏱ {run_text(s_.run_s)}")
+                    rt_.setToolTip("How long the processing took (from sending the photos to the results)")
+                    row_.addWidget(rt_)
                 reps_ = G.report_files(s_.path)
                 if reps_:
                     r_ = muted(f"{len(reps_)} report file{'s' * (len(reps_) != 1)}")
@@ -1921,7 +1925,8 @@ class ProjectsPage(QtWidgets.QWidget):
         pill = quality_pill(q, "")
         if pill is not None:
             row.addWidget(pill)
-        figs = muted(summary(q) or "No processing statistics with this survey (its results were imported).")
+        figs = muted((summary(q) or "No processing statistics with this survey (its results were imported).")
+                     + (f" · processing took {run_text(info.run_s)}" if info.run_s else ""))
         figs.setWordWrap(True)
         row.addWidget(figs, 1)
         lay.addLayout(row)
@@ -2269,6 +2274,12 @@ __all__ = ["ProjectsPage", "NewSurveyDialog", "LibraryFoldersDialog", "library_r
 
 
 QUALITY_TONE = {"Volumetric": "good", "Standard": "warning", "Quick Look": "critical"}
+
+
+def run_text(sec: float) -> str:
+    """How long a run took: '48 min', '1 h 12 min'."""
+    from ..core.serverhost import duration
+    return duration(sec)
 
 
 def quality_pill(q: dict, prefix: str = "Point cloud: ") -> QtWidgets.QLabel | None:

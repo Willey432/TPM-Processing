@@ -158,6 +158,16 @@ class BatchJob:
         return os.path.join(self.out_dir, "processing")
 
 
+def _secs_since(iso: str) -> float:
+    try:
+        return max(0.0, (datetime.now() - datetime.fromisoformat(iso)).total_seconds())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+LIGHTER_ARGS = "--max-concurrency 4 --mesh-size 100000"     # the retry after running out of memory
+
+
 # --------------------------------------------------------------------- queue
 def overall_progress(server_pct: float) -> float:
     """A survey's progress, the same on every page and device: photos up 0–10 %, the server's processing
@@ -420,6 +430,9 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     p.images_dir = job.images_dir or p.images_dir      # (none on the server when it collects the results)
     p.processing = {"engine": "nodeodm", "node": job.node, "task": job.task_uuid, "batch_job": job.id,
                     "preset": job.preset or st.preset, "gcp_file": job.gcp_file, "applied": time.time()}
+    run_s = outs.get("run_s") or (_secs_since(job.started) if job.started else 0)
+    if run_s:
+        p.processing["run_s"] = round(float(run_s))     # how long the run took (shown on its cards)
 
     # images (RTK quality check) -----------------------------------------------
     paths = scan_images(job.images_dir) if job.images_dir and os.path.isdir(job.images_dir) else []
@@ -715,6 +728,18 @@ class BatchRunner:
             self._update(job, status="cancelled", message="Cancelled", finished=_now())
         except Exception as exc:  # noqa: BLE001
             self._log(job, traceback.format_exc())
+            if "memory" in str(exc).lower() and LIGHTER_ARGS.split()[0] not in (job.extra_args or ""):
+                # ran out of memory: once more, with fewer steps at a time and a lighter mesh to texture
+                if client and job.task_uuid:
+                    try:
+                        client.remove(job.task_uuid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._log(job, f"[{_now()}] Out of memory: sending it again with lighter settings ({LIGHTER_ARGS})")
+                self._update(job, status="queued", task_uuid="", uploaded=0, log_line=0, node="", progress=0.0,
+                             extra_args=f"{job.extra_args or ''} {LIGHTER_ARGS}".strip(),
+                             message="Ran out of memory; sending it again with lighter settings")
+                return
             self._update(job, status="failed", message=str(exc) or exc.__class__.__name__, finished=_now())
 
     def _wait_offline(self, job: BatchJob, exc: Exception, doing: str, tries: int) -> int:

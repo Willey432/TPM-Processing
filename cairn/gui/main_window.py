@@ -797,6 +797,17 @@ def cli(argv) -> int | None:
     return None
 
 
+def _bring_forward(app):
+    """Someone opened TPM Processing again: show the window that is already open."""
+    for w in app.topLevelWidgets():
+        if isinstance(w, MainWindow):
+            if w.isMinimized():
+                w.showNormal()
+            w.raise_()
+            w.activateWindow()
+            return
+
+
 def _only_copy(app) -> bool:
     """One TPM Processing at a time on this computer (for this Windows user): two copies, for example
     from two folders, save the same processing queue over each other and fail each other's surveys."""
@@ -810,21 +821,23 @@ def _only_copy(app) -> bool:
     probe = QtNetwork.QLocalSocket()
     probe.connectToServer(name)
     if probe.waitForConnected(300):
+        # already open (or still starting: opened twice): bring that one to the front, quietly
+        probe.write(b"show\n")
+        probe.flush()
+        probe.waitForBytesWritten(500)
         probe.disconnectFromServer()
-        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
-                                    f"{APP_NAME} is already open on this computer.")
-        box.setInformativeText("Two copies at once save the same processing queue over each other, and "
-                               "surveys fail (\"Access is denied … queue.json\"). Use the one that is open; "
-                               "if you have it installed in two folders, keep only one.")
-        box.addButton("Close this one", QtWidgets.QMessageBox.RejectRole)
-        anyway = box.addButton("Open anyway", QtWidgets.QMessageBox.AcceptRole)
-        box.exec()
-        if box.clickedButton() is not anyway:
-            return False
-    else:
-        QtNetwork.QLocalServer.removeServer(name)       # (left over from a copy that crashed)
+        return False
+    QtNetwork.QLocalServer.removeServer(name)           # (left over from a copy that crashed)
     srv = QtNetwork.QLocalServer(app)
     srv.listen(name)
+
+    def knocked():
+        c = srv.nextPendingConnection()
+        if c is None:
+            return
+        c.readyRead.connect(lambda: _bring_forward(app))
+        c.disconnected.connect(c.deleteLater)
+    srv.newConnection.connect(knocked)
     app._only_copy = srv
     return True
 

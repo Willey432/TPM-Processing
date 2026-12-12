@@ -167,6 +167,11 @@ class ProcessPage(QtWidgets.QWidget):
         chk = QtWidgets.QPushButton("Check engine")
         chk.clicked.connect(self.check_engine)
         el.addRow(chk)
+        self.btn_setup = QtWidgets.QPushButton("Set up processing on this computer…")
+        self.btn_setup.setToolTip("Download and install OpenDroneMap for Windows (no Docker needed), then use it "
+                                  "as this computer's engine")
+        self.btn_setup.clicked.connect(lambda: self.setup_engine())
+        el.addRow(self.btn_setup)
         al.addWidget(eng)
 
         self.next_box = QtWidgets.QGroupBox("Point cloud ready: what is it for?")
@@ -431,9 +436,11 @@ class ProcessPage(QtWidgets.QWidget):
     # -------------------------------------------------------------- settings
     def _load_settings(self):
         s = settings()
-        i = self.engine.findData(s.value("engine", "docker"))
+        from ..engine import odm_setup
+        found = odm_setup.find_installed()
+        i = self.engine.findData(s.value("engine", "native" if found else "docker"))
         self.engine.setCurrentIndex(max(i, 0))
-        self.odm_root.setText(s.value("odm_root", "C:\\ODM" if os.name == "nt" else ""))
+        self.odm_root.setText(s.value("odm_root", found or ("C:\\ODM" if os.name == "nt" else "")))
         self.node_url.setText(s.value("nodeodm_url", "http://localhost:3000"))
         self.node_token.setText(s.value("nodeodm_token", ""))
         self._engine_changed()
@@ -577,6 +584,59 @@ class ProcessPage(QtWidgets.QWidget):
         self.engine_status.setText(("✔ " if ok else "✖ ") + msg)
         return ok
 
+    # ------------------------------------------------- one-click engine setup
+    def _offer_setup(self, why: str) -> bool:
+        """No engine here: offer to install OpenDroneMap (then start again). False if not offered/declined."""
+        from ..engine import odm_setup
+        ok, _msg = odm_setup.supported()
+        if not ok:
+            return False
+        found = odm_setup.find_installed([self.odm_root.text().strip()])
+        if found:
+            self._use_native(found)
+            QtCore.QTimer.singleShot(0, self.start)
+            return True
+        r = QtWidgets.QMessageBox.question(
+            self, "Set up processing",
+            f"{why}\n\n{APP_NAME} can set it up for you now: it downloads OpenDroneMap (a large download, a few "
+            "GB) and installs it. This takes 10–30 minutes, once. Windows may ask once to allow Microsoft's "
+            "Visual C++ runtime.\n\nSet it up now? (Or send the survey to a processing server instead.)")
+        if r != QtWidgets.QMessageBox.Yes:
+            return False
+        self.setup_engine(then_start=True)
+        return True
+
+    def setup_engine(self, then_start: bool = False):
+        from ..engine import odm_setup
+        ok, msg = odm_setup.supported()
+        if not ok:
+            QtWidgets.QMessageBox.information(self, "Set up processing", msg)
+            return
+        found = odm_setup.find_installed()
+        if found and not then_start:
+            r = QtWidgets.QMessageBox.question(
+                self, "Set up processing", f"OpenDroneMap is already installed in {found}.\n\n"
+                "Yes = use it\nNo = download the latest version again")
+            if r == QtWidgets.QMessageBox.Yes:
+                self._use_native(found)
+                return
+
+        def done(root):
+            self._use_native(root)
+            QtWidgets.QMessageBox.information(self, "Set up processing", "OpenDroneMap is installed: this "
+                                              "computer can process photos now.")
+            if then_start:
+                self.start()
+        run_task(self, lambda prog: odm_setup.setup(progress=lambda pc, m: prog(pc, m)), done,
+                 title="Set up processing", text="Finding OpenDroneMap's latest version…")
+
+    def _use_native(self, root: str):
+        self.engine.setCurrentIndex(max(0, self.engine.findData("native")))
+        self.odm_root.setText(root)
+        self._save_settings()
+        self._engine_changed()
+        self.engine_status.setText(f"✔ OpenDroneMap in {root}")
+
     def _pick_root(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "ODM install folder (contains run.bat / run.sh)")
         if d:
@@ -671,9 +731,11 @@ class ProcessPage(QtWidgets.QWidget):
         if e == "docker":
             ok, msg = odm.docker_available()
             if not ok:
+                self.timer.stop()
+                if self._offer_setup("Docker isn't running on this computer, so it can't process photos."):
+                    return
                 QtWidgets.QMessageBox.warning(self, "Docker", msg + "\n\nInstall Docker Desktop (with WSL2 on "
                                               "Windows) or choose another engine.")
-                self.timer.stop()
                 return
             name = odm.running_container(wd)
             if name:
@@ -721,6 +783,13 @@ class ProcessPage(QtWidgets.QWidget):
             self._log(f"{n} photos ready.")
             cmd = odm.docker_command(wd, opt)
         else:
+            from ..engine import odm_setup
+            if not odm_setup.is_installed(self.odm_root.text().strip()):
+                self.timer.stop()
+                if not self._offer_setup("OpenDroneMap isn't installed on this computer yet."):
+                    QtWidgets.QMessageBox.warning(self, "Process on this computer",
+                                                  "Set the ODM folder (Advanced › This computer's engine).")
+                return
             odm.prepare_workspace(wd, imgs)
             cmd = odm.native_command(self.odm_root.text().strip(), wd, opt)
         self._log("$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
@@ -1086,7 +1155,8 @@ class ProcessPage(QtWidgets.QWidget):
             return
         self._set_bar(100, animate=False)
         self.stage.setText("Finished")
-        self._apply_outputs(outs)
+        t0 = getattr(self, "t0", 0) or 0
+        self._apply_outputs(dict(outs, run_s=time.time() - t0) if t0 else outs)
         from ..core import activity
         activity.log(self.state.project, activity.PROCESSED, "on this computer")
 
@@ -1107,6 +1177,8 @@ class ProcessPage(QtWidgets.QWidget):
             p.processing = dict(p.processing or {}, quality=assess(p))
         except Exception:  # noqa: BLE001
             pass
+        if outs.get("run_s"):
+            p.processing = dict(p.processing or {}, run_s=round(float(outs["run_s"])))
         self.state.mark_dirty()
         self.state.surfacesChanged.emit()
         self.refresh()

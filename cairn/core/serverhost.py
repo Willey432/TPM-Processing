@@ -249,7 +249,9 @@ def age(t: float, now: float | None = None) -> str:
 def server_script() -> str:
     """processing_server.bat in the app folder ('' when it isn't there, e.g. not on Windows)."""
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for p in (os.path.join(here, "processing_server.bat"), os.path.join(os.getcwd(), "processing_server.bat")):
+    app = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else here   # (the installed program)
+    for p in (os.path.join(app, "processing_server.bat"), os.path.join(here, "processing_server.bat"),
+              os.path.join(os.getcwd(), "processing_server.bat")):
         if os.path.exists(p):
             return p
     return ""

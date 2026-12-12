@@ -42,6 +42,19 @@ exactly known volume, an earlier survey, a design pad and checkpoints.
 
 ## Installing on Windows
 
+### Giving TPM Processing to someone else (one installer file)
+
+On your computer, double-click **build_installer.bat** (once `setup_windows.bat` has been run there). It builds
+the program and makes **`dist\TPM-Processing-Setup-<version>.exe`** (it installs the free Inno Setup for itself
+the first time). Give people that one file: they run it, click **Next**, and open TPM Processing from the Start
+menu or the desktop. No Python, no administrator rights; a newer setup installs over the old one and keeps
+their settings and projects.
+
+To process photos on their own computer they need no Docker either: the first time they press **Start** (or
+**Photos & processing ▸ Advanced ▸ Set up processing on this computer…**), TPM Processing offers to download
+and install OpenDroneMap for Windows (a few GB, 10–30 minutes, once). Or they send their surveys to your
+processing server (with Tailscale, the server shared to their account).
+
 1. Install **Python 3.12** from python.org and tick **"Add python.exe to PATH"**.
 2. Copy this folder to your PC (e.g. `C:\TPM Processing`) and double-click **`setup_windows.bat`** (once).
 3. Start the program with **`TPM Processing.bat`**, or double-click **`create_shortcut.bat`** once to put a
@@ -406,6 +419,10 @@ computer can measure its piles:
 * **Get results from server** (on a survey's page in **Projects**, and in its right-click menu) asks for a
   survey's results now, on any computer: the server brings them in at once and they come down. A computer
   that doesn't use the server's library downloads them from the server's NodeODM itself.
+* How long each run took is kept with the survey: on its card in **Projects**, and in the **Finished** column of
+  the **Processing queue** (the latest ten).
+* A run that runs out of memory is sent once more by itself with lighter settings (fewer steps at a time, a
+  lighter mesh for the photo map).
 * The server keeps finished runs for 14 days. A survey whose results weren't brought in by then, or one sent
   before version 0.36 whose run is gone, has to be processed again.
 

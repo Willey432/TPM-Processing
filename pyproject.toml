@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tpm-processing"
-version = "0.36.0"
+version = "0.37.0"
 description = "TPM Processing: drone photogrammetry and stockpile volumetrics for aggregate sites"
 requires-python = ">=3.10"
 dependencies = [
