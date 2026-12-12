@@ -17,7 +17,7 @@ from cairn.engine import odm  # noqa: E402
 # ------------------------------------------------------------------ faster processing
 def test_fast_options_go_to_the_server_and_extra_arguments_win():
     names = {o["name"]: o["value"] for o in odm.nodeodm_options(odm.OdmOptions())}
-    assert names["sfm-algorithm"] == "triangulation" and names["feature-type"] == "sift"
+    assert names["sfm-algorithm"] == "incremental" and names["feature-type"] == "sift"
     own = odm.nodeodm_options(odm.OdmOptions(extra_args="--sfm-algorithm incremental"))
     assert [o["value"] for o in own if o["name"] == "sfm-algorithm"] == ["incremental"]   # once, as asked
     args = odm.odm_args(odm.OdmOptions(extra_args="--feature-type dspsift"))

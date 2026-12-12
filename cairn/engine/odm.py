@@ -42,8 +42,10 @@ PRESETS = {
 #   a photo has no angles.
 # * plain SIFT features: the NVIDIA GPU extracts them (ODM's default, DSP-SIFT, runs only on the
 #   processor), and on a processor alone SIFT is the quicker of the two.
-# Extra arguments (Advanced) win over these, e.g. "--sfm-algorithm incremental".
-SPEED_OPTIONS = {"sfm-algorithm": "triangulation", "feature-type": "sift"}
+# Extra arguments (Advanced) win over these.
+# Every run uses the careful alignment (incremental, one photo at a time): the fast one (triangulation)
+# built several sites upside down, and running a site twice costs more than doing it carefully once.
+SPEED_OPTIONS = {"sfm-algorithm": "incremental", "feature-type": "sift"}
 
 # The fast alignment (triangulation) now and then builds a site upside down: the ground mirrored far above
 # the drone ("Negative GSD estimated, this might indicate a flipped Z-axis" in ODM's log), so the surface
@@ -63,7 +65,7 @@ def flipped(lines) -> bool:
 
 def check_not_flipped(client, uuid: str, extra_args: str = ""):
     """Raise FlippedRun if the finished task ``uuid`` came out upside down (and wasn't already the retry)."""
-    if FLIP_RETRY_ARGS.split()[-1] in (extra_args or ""):
+    if FLIP_RETRY_ARGS.split()[-1] in (extra_args or "") or SPEED_OPTIONS["sfm-algorithm"] == "incremental":
         return
     try:
         lines = client.output(uuid, 0)

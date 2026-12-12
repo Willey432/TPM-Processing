@@ -37,7 +37,9 @@ def _up(u, uid, names, gps=True):
 
 
 @pytest.mark.parametrize("flip", [False, True])
-def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path, flip):
+def test_photos_from_a_phone_become_a_survey_processing_on_the_server(tmp_path, flip, monkeypatch):
+    from cairn.engine import odm
+    monkeypatch.setitem(odm.SPEED_OPTIONS, "sfm-algorithm", "triangulation")   # the old fast default
     root = str(tmp_path / "lib")
     os.makedirs(root)
     node = FakeNode(_zip(tmp_path), steps=1)

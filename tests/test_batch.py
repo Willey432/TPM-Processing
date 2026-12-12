@@ -569,7 +569,9 @@ def test_server_that_ignores_settings_is_stopped_at_once(tmp_path):
         node.close()
 
 
-def test_a_run_that_comes_out_upside_down_is_sent_again(tmp_path, demo):
+def test_a_run_that_comes_out_upside_down_is_sent_again(tmp_path, demo, monkeypatch):
+    from cairn.engine import odm
+    monkeypatch.setitem(odm.SPEED_OPTIONS, "sfm-algorithm", "triangulation")   # the old fast default
     node = FakeNode(demo["zip"], steps=3)
     node.flip_tasks = {"task1"}
     try:
