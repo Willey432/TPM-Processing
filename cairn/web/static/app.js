@@ -121,8 +121,9 @@ const ICONS = {
   status: '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="9.5" y="4" width="5" height="11" rx="1.5"/><rect x="16" y="4" width="5" height="7" rx="1.5"/>',
   projects: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   reports: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h6"/>',
+  send: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
 };
-const NAV = [["status", "Status"], ["projects", "Projects"], ["reports", "Check & export"]];
+const NAV = [["status", "Status"], ["projects", "Projects"], ["send", "Send photos"], ["reports", "Check & export"]];
 
 function startApp() {
   $("#login").classList.add("hidden");
@@ -177,6 +178,7 @@ async function route() {
     if (!S.surveys.length || view !== "projects" || !rest.length) await loadSurveys();
     if (view === "projects") viewProjects(rest);
     else if (view === "reports") viewReports();
+    else if (view === "send") viewSend();
     else viewStatus();
   } catch (e) { if (e.code !== 401) main.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
@@ -264,6 +266,139 @@ function viewProjects(path) {
 }
 
 // ------------------------------------------------------------------ Check & export (finished reports waiting to go out)
+// ------------------------------------------------------------------ Send photos (to the server, to process)
+const SEND = { files: [], busy: false, lock: null };
+const PRESET_LABELS = [["volumetric", "Volumetric (for stockpiles)"], ["standard", "Standard"], ["draft", "Draft (quick look)"], ["max", "Maximum detail (slow)"]];
+const gb = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.max(0.1, n / 1e6).toFixed(1)} MB`;
+
+function viewSend() {
+  const main = $("#main");
+  const sv = S.surveys;
+  const custs = [...new Set(sv.map((s) => s.customer).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const last = JSON.parse(localStorage.getItem("tpm_send") || "{}");
+  main.innerHTML = `<h1>Send photos</h1>
+    <div class="sub">Send a flight's photos to the processing server from here: it makes the point cloud, and the survey
+    shows up in Projects with its results, on every device.</div>
+    <div class="card" style="margin-top:12px;max-width:560px">
+      <label class="f">Customer</label><select id="sc"></select>
+      <input type="text" id="scn" class="hidden" placeholder="New customer's name" style="margin-top:6px">
+      <label class="f">Site</label><select id="ss"></select>
+      <input type="text" id="ssn" class="hidden" placeholder="New site's name" style="margin-top:6px">
+      <label class="f">Section</label><select id="se"></select>
+      <label class="f">Point cloud quality</label><select id="sq">${PRESET_LABELS.map(([k, l]) => `<option value="${k}" ${k === (last.preset || "volumetric") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <label class="f">Photos</label>
+      <input type="file" id="sf" multiple accept=".jpg,.jpeg,.JPG,.JPEG,.tif,.tiff,image/jpeg,image/tiff" class="hidden">
+      <button class="btn" id="spick" style="width:100%">Choose the flight's photos…</button>
+      <div class="muted small" id="sinfo" style="margin-top:6px">Pick them in <b>Browse</b> (the Files app), e.g. straight from the
+      drone's SD card with a card reader, not from Photos: Photos takes the GPS location off the pictures.</div>
+      <div id="sprog" class="hidden" style="margin-top:12px">
+        <div class="small" id="stxt"></div>
+        <div style="height:6px;border-radius:3px;background:var(--surface2);margin-top:6px"><div id="sbar" style="height:6px;border-radius:3px;background:var(--accent);width:0%"></div></div>
+      </div>
+      <div class="err" id="serr"></div>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="btn primary big" id="sgo" disabled>Send to the server</button></div>
+    </div>`;
+  const sc = $("#sc"), ss = $("#ss"), se = $("#se");
+  const opt = (v, l, sel) => `<option value="${esc(v)}" ${sel ? "selected" : ""}>${esc(l ?? v)}</option>`;
+  sc.innerHTML = opt("", "Pick a customer…") + custs.map((c) => opt(c, c, c === last.customer)).join("") + opt("+", "New customer…");
+  const fillSites = () => {
+    const c = sc.value;
+    $("#scn").classList.toggle("hidden", c !== "+");
+    const sites = [...new Set(sv.filter((s) => s.customer === c).map((s) => s.site).filter(Boolean))].sort();
+    ss.innerHTML = (sites.length ? "" : opt("", "Pick a site…")) + sites.map((x) => opt(x, x, x === last.site)).join("") + opt("+", "New site…");
+    fillSecs();
+  };
+  const fillSecs = () => {
+    $("#ssn").classList.toggle("hidden", ss.value !== "+");
+    const secs = [...new Set(sv.filter((s) => s.customer === sc.value && s.site === ss.value).map((s) => s.section).filter(Boolean))];
+    if (!secs.includes("Stockpiles")) secs.unshift("Stockpiles");
+    se.innerHTML = secs.map((x) => opt(x, x, x === last.section)).join("");
+  };
+  sc.onchange = fillSites; ss.onchange = fillSecs;
+  fillSites();
+  const ready = () => { $("#sgo").disabled = SEND.busy || !SEND.files.length; };
+  $("#spick").onclick = () => $("#sf").click();
+  $("#sf").onchange = (e) => {
+    SEND.files = [...e.target.files].filter((f) => /\.(jpe?g|tiff?)$/i.test(f.name));
+    const size = SEND.files.reduce((a, f) => a + f.size, 0);
+    $("#sinfo").innerHTML = SEND.files.length ? `<b>${SEND.files.length} photos</b> · ${gb(size)}` +
+      (SEND.files.length < e.target.files.length ? ` (${e.target.files.length - SEND.files.length} other files left out)` : "") :
+      "No JPG or TIF photos in what was picked.";
+    ready();
+  };
+  $("#sgo").onclick = () => sendPhotos().catch((e) => { $("#serr").textContent = e.message; SEND.busy = false; ready(); unlockScreen(); });
+  ready();
+}
+
+async function lockScreen() { try { SEND.lock = await navigator.wakeLock.request("screen"); } catch (e) { SEND.lock = null; } }
+function unlockScreen() { try { SEND.lock && SEND.lock.release(); } catch (e) { /* gone */ } SEND.lock = null; }
+
+async function sendPhotos() {
+  $("#serr").textContent = "";
+  const sc = $("#sc"), ss = $("#ss");
+  const customer = sc.value === "+" ? $("#scn").value.trim() : sc.value;
+  const site = ss.value === "+" ? $("#ssn").value.trim() : ss.value;
+  if (!customer || !site) throw new Error("Pick the customer and the site.");
+  const form = { customer, site, section: $("#se").value, preset: $("#sq").value };
+  localStorage.setItem("tpm_send", JSON.stringify(form));
+  SEND.busy = true; $("#sgo").disabled = true;
+  $("#sprog").classList.remove("hidden");
+  const say = (t, pc) => { $("#stxt").innerHTML = t; if (pc != null) $("#sbar").style.width = `${pc}%`; };
+  await lockScreen();
+  // the same flight again (the upload was cut off): carry on with that upload, only the missing photos go up
+  const key = `${customer}|${site}|${form.section}|${SEND.files.length}|${SEND.files[0].name}`;
+  let id = localStorage.getItem("tpm_send_id:" + key), have = {};
+  if (id) { try { const st = await api("/api/send?id=" + encodeURIComponent(id)); if (st.state === "receiving") have = st.photos || {}; else id = null; } catch (e) { id = null; } }
+  if (!id) { id = (await api("/api/send/new", form)).id; localStorage.setItem("tpm_send_id:" + key, id); }
+  const todo = SEND.files.filter((f) => have[f.name] !== f.size);
+  const total = SEND.files.reduce((a, f) => a + f.size, 0);
+  let sent = SEND.files.filter((f) => have[f.name] === f.size).reduce((a, f) => a + f.size, 0), n = SEND.files.length - todo.length;
+  const t0 = Date.now(), sent0 = sent;
+  const show = () => {
+    const rate = (sent - sent0) / Math.max(1, (Date.now() - t0) / 1000);
+    const left = rate > 0 ? Math.round((total - sent) / rate / 60) : null;
+    say(`Sending <b>${n} of ${SEND.files.length}</b> photos · ${gb(sent)} of ${gb(total)}${left != null && n < SEND.files.length ? ` · about ${left < 1 ? "1" : left} min left` : ""}<br>
+      <span class="muted">Keep this page open and the phone unlocked until it is done.</span>`, Math.round(90 * sent / Math.max(total, 1)));
+  };
+  show();
+  let next = 0;
+  const one = async () => {
+    while (next < todo.length) {
+      const f = todo[next++];
+      for (let tries = 0; ; tries++) {
+        try {
+          const r = await fetch(`/api/send/photo?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`,
+            { method: "POST", body: f, headers: { "X-TPM": "1", "Content-Type": "application/octet-stream" } });
+          if (r.status === 401) { showLogin(); throw new ApiError("Please sign in.", 401); }
+          if (!r.ok) { let d = {}; try { d = await r.json(); } catch (e) { /* */ } throw new ApiError(d.error || `Error ${r.status}`, r.status); }
+          break;
+        } catch (e) {
+          if (e.code === 400 || e.code === 401 || tries >= 4) throw e;
+          say(`Connection lost: trying again… (${n} of ${SEND.files.length} sent)`);
+          await new Promise((ok) => setTimeout(ok, 2000 * (tries + 1)));
+        }
+      }
+      sent += f.size; n += 1; show();
+    }
+  };
+  await Promise.all([one(), one(), one()]);
+  say("All photos are on the server. Starting the run…", 92);
+  let st = await api("/api/send/start", { id });
+  while (["preparing", "sending"].includes(st.state)) {
+    say(esc(st.message || "Working…"), 90 + Math.round((st.progress || 0) / 10));
+    await new Promise((ok) => setTimeout(ok, 1500));
+    st = await api("/api/send?id=" + encodeURIComponent(id));
+  }
+  unlockScreen();
+  SEND.busy = false;
+  if (st.state === "failed") throw new Error(st.message);
+  localStorage.removeItem("tpm_send_id:" + key);
+  say(`<b>Sent.</b> ${esc(st.message || "")}`, 100);
+  SEND.files = [];
+  toast("Processing on the server");
+  loadSurveys(true).catch(() => {});
+}
+
 function viewReports() {
   const main = $("#main");
   const rows = S.surveys.filter((s) => s.reports.length).sort((a, b) => (b.report_time || 0) - (a.report_time || 0));

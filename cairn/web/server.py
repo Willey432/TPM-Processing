@@ -157,6 +157,16 @@ class App:
                                                   busy_fn=self._sender_busy)
             return c
 
+    def uploads(self):
+        """Photos sent from phones (core/phone_send)."""
+        with self.lock:
+            u = getattr(self, "_uploads", None)
+            if u is None:
+                from ..core import phone_send as PS
+                u = self._uploads = PS.Uploads(self.root, self._local_node, self.collector(),
+                                               node_url=f"http://{socket.gethostname()}:3000")
+            return u
+
     def _local_node(self):
         from ..core import serverhost as SH
         from ..engine.odm import NodeOdmClient
@@ -810,6 +820,51 @@ def _file(h: Handler):
         data = fh.read()
     ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
     h._send(200, data, ctype, {"Content-Disposition": f'inline; filename="{name}"', "Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------- send photos from a phone
+@route("POST", "/api/send/new")
+def _send_new(h: Handler):
+    who = h._who()
+    b = h._body()
+    try:
+        uid = h.app.uploads().new(b.get("customer", ""), b.get("site", ""), b.get("section", ""),
+                                  b.get("preset", "volumetric"), who)
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from None
+    h._json({"id": uid})
+
+
+@route("POST", "/api/send/photo")
+def _send_photo(h: Handler):
+    """One photo, as the request's body (?id=<upload>&name=<file name>)."""
+    h._who()
+    q = h._query()
+    try:
+        n = int(h.headers.get("Content-Length") or -1)
+        count = h.app.uploads().put(q.get("id", ""), q.get("name", ""), h.rfile, n)
+    except ValueError as exc:
+        h.close_connection = True                 # (the rest of the body was not read)
+        raise HttpError(400, str(exc)) from None
+    h._json({"ok": True, "count": count})
+
+
+@route("GET", "/api/send")
+def _send_state(h: Handler):
+    h._who()
+    try:
+        h._json(h.app.uploads().status(h._query().get("id", "")))
+    except ValueError as exc:
+        raise HttpError(404, str(exc)) from None
+
+
+@route("POST", "/api/send/start")
+def _send_start(h: Handler):
+    h._who()
+    try:
+        h._json(h.app.uploads().start(str(h._body().get("id") or "")))
+    except ValueError as exc:
+        raise HttpError(400, str(exc)) from None
 
 
 # ---------------------------------------------------------------------- hub (core/hub)

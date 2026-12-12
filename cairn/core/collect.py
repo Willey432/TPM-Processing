@@ -255,6 +255,7 @@ class Collector:
     seen: dict = field(default_factory=dict)     # uuid -> when first seen finished
     state: dict = field(default_factory=dict)    # survey key -> {"state", "message", "progress"}
     asked: set = field(default_factory=set)      # survey keys someone asked for (no waiting)
+    expected: set = field(default_factory=set)   # surveys the server sent itself (from a phone): no sender to wait for
 
     def __post_init__(self):
         self.lock = threading.Lock()
@@ -272,6 +273,12 @@ class Collector:
                                "progress": 0, "t": time.time()}
         self.wake.set()
         return self.status(key)
+
+    def expect(self, key: str):
+        """A run this server started itself (photos sent from a phone): bring it in as soon as it finishes."""
+        with self.lock:
+            self.expected.add(key.strip("/"))
+        self.wake.set()
 
     def status(self, key: str) -> dict:
         with self.lock:
@@ -353,7 +360,7 @@ class Collector:
                 if key in asked:
                     self._set(key, "ready", "The survey already has its results.", 100)
                 continue
-            if key not in asked:
+            if key not in asked and key not in self.expected:
                 if now - self.seen[j.uuid] < self.grace_s:
                     continue                          # the sender's turn first
                 if self.busy_fn and self.busy_fn(j.uuid):
@@ -368,6 +375,7 @@ class Collector:
                 self._set(key, "failed", str(exc) or exc.__class__.__name__)
                 continue
             self._set(key, "ready", "Results brought in", 100)
+            self.expected.discard(key)
             brought.append(key)
             if self.on_change:
                 self.on_change()

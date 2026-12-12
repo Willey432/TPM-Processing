@@ -176,6 +176,16 @@ What you can do there, in the same look as the desktop program (light or dark, f
 Keep it on your own network and Tailscale: don't forward port 8765 on your router. Cut / fill, contour
 maps and the 3D view stay on the computers for now.
 
+### Send a flight's photos from your phone
+
+Open the web address, tap **Send photos**, pick the customer, site, section and
+quality, then **Choose the flight's photos…**. Pick them in the **Files** app
+(Browse), not the Photos app: Photos strips the GPS, and the server refuses
+photos without it. Keep Safari open; the screen stays awake while it uploads.
+If the upload stops, choose the same photos again and it carries on where it
+left off. The server then processes them on its own NodeODM and puts the
+results in Projects by itself, so every device sees them.
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows

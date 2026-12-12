@@ -1,0 +1,243 @@
+"""Send photos from a phone or tablet: the flight's photos go to the processing server through the web page,
+become a survey in the server's library, and are processed on the server's NodeODM. The results come into
+the survey by themselves (core/collect), for every device.
+
+An upload is kept in ``<projects folder>/.tpm-uploads/<id>/`` until it is sent, so a phone that lost its
+connection (screen locked, out of signal) picks the same photos again and only the missing ones go up.
+Qt-free."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+from datetime import datetime
+
+DIR = ".tpm-uploads"
+PHOTO_EXT = (".jpg", ".jpeg", ".tif", ".tiff")
+MAX_PHOTO = 300 * 1024 * 1024
+KEEP_S = 14 * 86400                # unfinished uploads are cleared after this
+CHUNK = 1 << 20
+PRESETS = ("draft", "standard", "volumetric", "max")
+
+
+def _safe_name(name: str) -> str:
+    name = os.path.basename((name or "").replace("\\", "/"))
+    name = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip(" .")
+    if not name or not name.lower().endswith(PHOTO_EXT):
+        raise ValueError("Only JPG or TIF photos can be sent.")
+    return name[:120]
+
+
+def _clean_text(s: str, what: str) -> str:
+    s = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", " ", str(s or "")).strip(" .")
+    s = re.sub(r"\s+", " ", s)
+    if not s:
+        raise ValueError(f"Pick or type the {what}.")
+    return s[:80]
+
+
+class Uploads:
+    """The uploads of one projects folder, and their sending to the server's NodeODM."""
+
+    def __init__(self, root: str, client_fn, collector=None, node_url: str = ""):
+        self.root = os.path.abspath(root)
+        self.client_fn = client_fn              # () -> NodeOdmClient of this computer's NodeODM (None if off)
+        self.collector = collector
+        self.node_url = node_url
+        self.lock = threading.Lock()
+        self.state: dict[str, dict] = {}        # id -> {"state", "message", "progress", "survey"}
+
+    # ---- the upload's folder
+    def _dir(self, uid: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,40}", uid or ""):
+            raise ValueError("Unknown upload.")
+        return os.path.join(self.root, DIR, uid)
+
+    def _meta(self, uid: str) -> dict:
+        try:
+            with open(os.path.join(self._dir(uid), "upload.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            raise ValueError("Unknown upload (it was sent or cleared).") from None
+
+    def new(self, customer: str, site: str, section: str = "", preset: str = "volumetric", who: str = "") -> str:
+        from .library import DEFAULT_SECTION
+        meta = {"customer": _clean_text(customer, "customer"), "site": _clean_text(site, "site"),
+                "section": _clean_text(section or DEFAULT_SECTION, "section"),
+                "preset": preset if preset in PRESETS else "volumetric", "who": who or "",
+                "created": time.time()}
+        uid = secrets.token_urlsafe(12)
+        d = self._dir(uid)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "upload.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        self.cleanup()
+        return uid
+
+    def photos(self, uid: str) -> dict:
+        """{name: size} received so far."""
+        d = self._dir(uid)
+        out = {}
+        try:
+            for e in os.scandir(d):
+                if e.is_file() and e.name.lower().endswith(PHOTO_EXT):
+                    out[e.name] = e.stat().st_size
+        except OSError:
+            pass
+        return out
+
+    def put(self, uid: str, name: str, stream, length: int) -> int:
+        """Save one photo (through a .part file). Returns how many photos the upload has."""
+        self._meta(uid)
+        name = _safe_name(name)
+        if length <= 0 or length > MAX_PHOTO:
+            raise ValueError("That photo is empty or too big.")
+        d = self._dir(uid)
+        dst = os.path.join(d, name)
+        part = f"{dst}.{threading.get_ident()}.part"
+        left = length
+        try:
+            with open(part, "wb") as f:
+                while left > 0:
+                    b = stream.read(min(CHUNK, left))
+                    if not b:
+                        raise ValueError("The photo stopped part way.")
+                    f.write(b)
+                    left -= len(b)
+            os.replace(part, dst)
+        finally:
+            if os.path.exists(part):
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+        return len(self.photos(uid))
+
+    def status(self, uid: str) -> dict:
+        with self.lock:
+            st = dict(self.state.get(uid) or {})
+        if not st:
+            try:
+                meta = self._meta(uid)
+            except ValueError:
+                return {"state": "gone", "message": "This upload was sent or cleared."}
+            st = {"state": "receiving", "message": "", "progress": 0, "meta": meta}
+        st["photos"] = self.photos(uid) if st.get("state") in ("receiving", None) else {}
+        return st
+
+    def _set(self, uid, **kw):
+        with self.lock:
+            self.state.setdefault(uid, {}).update(kw)
+
+    def cleanup(self, now: float | None = None):
+        now = now or time.time()
+        base = os.path.join(self.root, DIR)
+        try:
+            entries = list(os.scandir(base))
+        except OSError:
+            return
+        for e in entries:
+            try:
+                if e.is_dir() and now - e.stat().st_mtime > KEEP_S:
+                    shutil.rmtree(e.path, ignore_errors=True)
+            except OSError:
+                pass
+
+    # ---- sending
+    def start(self, uid: str) -> dict:
+        meta = self._meta(uid)
+        if len(self.photos(uid)) < 5:
+            raise ValueError("Send at least 5 photos of the flight.")
+        with self.lock:
+            if (self.state.get(uid) or {}).get("state") in ("preparing", "sending"):
+                return dict(self.state[uid])
+            self.state[uid] = {"state": "preparing", "message": "Reading the photos", "progress": 0, "meta": meta}
+        threading.Thread(target=self._send, args=(uid, meta), daemon=True, name=f"phone-send-{uid}").start()
+        return self.status(uid)
+
+    def _send(self, uid: str, meta: dict):
+        try:
+            survey = self.send_now(uid, meta, lambda pc, msg: self._set(uid, progress=pc, message=msg,
+                                                                            state="sending" if pc >= 10 else "preparing"))
+            self._set(uid, state="processing", progress=100, survey=survey,
+                      message="Processing on the server. The results come into the survey by themselves.")
+        except Exception as exc:  # noqa: BLE001
+            self._set(uid, state="failed", message=str(exc) or exc.__class__.__name__)
+
+    def send_now(self, uid: str, meta: dict, progress=None) -> str:
+        """Make the survey from the photos and start it on the server's NodeODM. Returns the survey's
+        path inside the projects folder (its id on the web page)."""
+        from ..engine import odm
+        from . import library as L
+        from .batch import earlier_survey_with_piles
+        from .collect import survey_key, tag
+        from .exif import read_many, summarize
+        from .project import Project
+        from .serverhost import SENDER_MARK
+        say = progress or (lambda pc, msg: None)
+        d = self._dir(uid)
+        names = sorted(self.photos(uid))
+        metas = read_many([os.path.join(d, n) for n in names])
+        with_gps = sum(1 for m in metas if getattr(m, "lat", None) not in (None, 0, 0.0))
+        if with_gps < 0.8 * len(metas):
+            raise RuntimeError(
+                f"Only {with_gps} of {len(metas)} photos have their GPS location. On an iPhone, pick the photos "
+                "in the Files app (Browse), not from Photos: Photos takes the location off when it shares them.")
+        stamps = sorted(m.timestamp for m in metas if getattr(m, "timestamp", ""))
+        day = stamps[0][:10] if stamps else datetime.now().strftime("%Y-%m-%d")
+        client = self.client_fn()
+        if client is None:
+            raise RuntimeError("The server's processing (NodeODM) is not running. Start it on the server "
+                               "(processing_server.bat), then try again: the photos stay here.")
+        say(4, "Making the survey")
+        path = L.survey_path(self.root, meta["customer"], meta["site"], day, meta["section"])
+        if os.path.exists(path):
+            p = Project.load(path)
+        else:
+            p = L.create_survey(self.root, meta["customer"], meta["site"], day, section=meta["section"])
+            prev = earlier_survey_with_piles(p)
+            if prev:
+                old = Project.load(prev)
+                try:
+                    p.inherit_settings(old)
+                finally:
+                    old.close()
+                p.previous_survey = prev
+        try:
+            folder = os.path.dirname(os.path.abspath(p.path))
+            imgs = os.path.join(folder, "Images")
+            os.makedirs(imgs, exist_ok=True)
+            for n, m in zip(names, metas):
+                dst = os.path.join(imgs, n)
+                os.replace(os.path.join(d, n), dst)
+                m.path = dst
+            p.images_dir = imgs
+            p.images = metas
+            key = survey_key(p.path, [self.root])
+            who = meta.get("who") or "phone"
+            opt = odm.OdmOptions(preset=meta["preset"])
+            say(8, "Starting the run on the server")
+            uuid = client.init_task(f"{tag(meta['site'] + ' ' + day, key)}{SENDER_MARK}{who} (phone)", opt)
+            files = [m.path for m in metas]
+            client.upload(uuid, files, 0, on_upload=lambda done, *_a: say(
+                10 + int(85 * done / max(len(files), 1)), f"Handing the photos to processing: {done} of {len(files)}"))
+            client.commit(uuid)
+            client.check_settings(uuid)
+            p.processing = {"engine": "nodeodm", "node": self.node_url, "task": uuid, "preset": meta["preset"],
+                            "sent_from": f"{who} (phone)", "sent": time.time()}
+            from . import activity
+            activity.log(p, activity.PROCESSING, "on the processing server, sent from a phone",
+                         who=meta.get("who") or "")
+            fs = summarize(metas)
+            p.save()
+        finally:
+            p.close()
+        shutil.rmtree(d, ignore_errors=True)
+        if self.collector is not None:
+            self.collector.expect(key)
+        say(100, f"{len(files)} photos ({fs.count} read) are processing on the server")
+        return os.path.relpath(path, self.root).replace(os.sep, "/")
