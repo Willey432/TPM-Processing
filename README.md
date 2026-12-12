@@ -186,6 +186,25 @@ If the upload stops, choose the same photos again and it carries on where it
 left off. The server then processes them on its own NodeODM and puts the
 results in Projects by itself, so every device sees them.
 
+### Updating the server from far away
+
+You don't need to be at the server to update it. Download the new
+TPM_Processing_update_N.zip, then either:
+
+- **Laptop:** Processing queue > Devices and servers > pick the server > **Update server…** and pick the zip.
+- **Phone:** tap your name (bottom menu) > **Update the server** > **Choose the update…** and pick
+  the zip in Files.
+
+The server waits until it isn't busy, keeps a copy of the files the update replaces, installs it,
+and restarts (about a minute). Surveys already processing in NodeODM carry on. If the new version
+doesn't start, the server puts the old files back and restarts the old version, so you can't be
+locked out. Updates are accepted only from signed-in people or computers with the server's token,
+over your own network or Tailscale.
+
+The server has to have been started by processing_server.bat (or at sign-in), not only by the
+TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
+update after that can be sent this way.
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows

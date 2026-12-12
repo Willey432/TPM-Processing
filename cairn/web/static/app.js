@@ -148,11 +148,13 @@ async function userMenu() {
     <div class="muted small" style="padding:0 10px 8px">Signed in as <b>${esc(S.me)}</b> · version ${esc(S.version)}</div>
     <button class="mi" data-a="theme">${t === "dark" ? "Light" : "Dark"} appearance</button>
     <button class="mi" data-a="pw">Change password</button>
+    <button class="mi" data-a="upd">Update the server</button>
     <button class="mi" data-a="out">Switch person / sign out</button></div>`);
   let pickA = null;
   m.querySelectorAll(".mi").forEach((b) => b.onclick = () => { pickA = b.dataset.a; m.closest(".veil").click(); });
   await sheet(S.me, m, [["Close", null]]);
   if (pickA === "theme") { localStorage.setItem("tpm_theme", t === "dark" ? "light" : "dark"); applyTheme(); }
+  if (pickA === "upd") return updateServer();
   if (pickA === "out") { await api("/api/logout", {}); S.me = ""; const d = await api("/api/hello"); S.users = d.users; showLogin(); }
   if (pickA === "pw") {
     const r = await sheet("Change password", `<label class="f">Current password</label><input type="password" id="pw0">
@@ -162,6 +164,56 @@ async function userMenu() {
     if (r[1] !== r[2]) return toast("The two new passwords are not the same.");
     try { await api("/api/password", { old: r[0], new: r[1] }); toast("Password changed."); } catch (e) { toast(e.message); }
   }
+}
+
+async function updateServer() {
+  let st = await api("/api/update");
+  const last = st.last && st.last.tried ? `<p class="small muted">Last update: ${esc(st.last.message || "")}</p>` : "";
+  const body = h(`<div><p>The server runs version <b>${esc(st.version)}</b>.</p>${last}
+    ${st.can_update ? `<p class="small">Pick the update file (TPM_Processing_update_….zip) from Files, e.g. the one saved from an email or Downloads.
+      The server waits until it isn't busy, installs it and restarts by itself (about a minute); surveys already processing carry on.
+      If the new version doesn't start, it goes back to this one.</p>
+      <input type="file" id="uf" accept=".zip,application/zip" class="hidden">
+      <button class="btn primary" id="ub">Choose the update…</button>
+      <div id="up" class="small" style="margin-top:10px"></div>
+      <div style="height:6px;border-radius:3px;background:var(--surface2);margin-top:6px"><div id="ubar" style="height:6px;border-radius:3px;background:var(--accent);width:0"></div></div>`
+      : `<p>${esc(st.why || "")}</p>`}</div>`);
+  const say = (t, pc) => { $("#up", body).innerHTML = t; if (pc != null) $("#ubar", body).style.width = `${pc}%`; };
+  if (st.can_update) {
+    $("#ub", body).onclick = () => $("#uf", body).click();
+    $("#uf", body).onchange = async () => {
+      const f = $("#uf", body).files[0];
+      if (!f) return;
+      $("#ub", body).disabled = true;
+      try {
+        await new Promise((ok, bad) => {
+          const x = new XMLHttpRequest();
+          x.open("POST", "/api/update");
+          x.setRequestHeader("X-TPM", "1");
+          x.setRequestHeader("Content-Type", "application/zip");
+          x.upload.onprogress = (e) => say(`Sending ${f.name}… ${Math.round(100 * e.loaded / Math.max(e.total, 1))}%`, Math.round(50 * e.loaded / Math.max(e.total, 1)));
+          x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch (e) { /* */ } x.status < 300 ? ok(d) : bad(new Error(d.error || `Error ${x.status}`)); };
+          x.onerror = () => bad(new Error("The connection to the server was lost. Try again."));
+          x.send(f);
+        });
+        const t0 = Date.now(); let gone = false, want = null;
+        while (Date.now() - t0 < 15 * 60000) {
+          await new Promise((ok) => setTimeout(ok, 3000));
+          try { st = await api("/api/update"); } catch (e) { gone = true; say("The server is restarting…", 85); continue; }
+          if (!want && st.state !== "idle") want = (st.message.match(/[Vv]ersion (\S+?)[ .]/) || [])[1];
+          if (st.state === "failed") throw new Error(st.message);
+          if (gone && st.last && Date.now() / 1000 - st.last.t < 900) {
+            if (!st.last.ok) throw new Error(st.last.message);
+            say(`<b>Updated.</b> The server runs version ${esc(st.version)}.`, 100);
+            S.version = st.version; toast("Server updated"); return;
+          }
+          say(esc(st.message || "Installing…"), 50 + Math.round((st.progress || 0) * 0.4));
+        }
+        say("It will install as soon as the server is free. You can close this.");
+      } catch (e) { say(`<span style="color:var(--critical)">${esc(e.message)}</span>`); $("#ub", body).disabled = false; }
+    };
+  }
+  await sheet("Update the server", body, [["Close", null]]);
 }
 
 async function route() {

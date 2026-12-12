@@ -345,7 +345,7 @@ class BatchPage(QtWidgets.QWidget):
         gl.addWidget(self.nodes)
         nb = QtWidgets.QHBoxLayout()
         for text, fn in (("Add…", self.add_node), ("Edit…", self.edit_node), ("Remove", self.remove_node),
-                         ("Check", self.check_nodes)):
+                         ("Check", self.check_nodes), ("Update server…", self.update_server)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             nb.addWidget(b)
@@ -1302,6 +1302,70 @@ class BatchPage(QtWidgets.QWidget):
                     it.setForeground(QtGui.QColor(STATUS["good"] if text.startswith("✔") else STATUS["critical"]))
 
         self._workers.append(run_task(self, job, done, "Checking servers", modal=False))
+
+    def update_server(self):
+        """Send an update zip to the processing server: it installs it and restarts by itself."""
+        from ..core import selfupdate as SU
+        from ..core import hub as H
+        if not self.q.nodes:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Add the processing server first (Add…).")
+            return
+        r = self.nodes.currentRow()
+        n = self.q.nodes[r if 0 <= r < len(self.q.nodes) else 0]
+        start = os.path.join(os.path.expanduser("~"), "Downloads")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, f"Update {n.name}: pick the update", start,
+                                                        "TPM Processing update (TPM_Processing_update_*.zip *.zip)")
+        if not path:
+            return
+        try:
+            new = SU.zip_version(path)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME,
+                f"Send version {new} to {n.name} and install it there?\n\n"
+                "The server waits until it isn't busy, installs the update and restarts by itself (about a "
+                "minute). Surveys already processing carry on. If the new version doesn't start, the server "
+                "goes back to the one it has now.") != QtWidgets.QMessageBox.Yes:
+            return
+        import socket
+        import time
+
+        def job(progress):
+            c = H.HubClient(H.hub_base(n.url), n.token, timeout=10)
+            st = c.update_state()
+            if st.get("can_update") is False:
+                raise RuntimeError(st.get("why") or "The server can't take updates.")
+            c.send_update(path, who=socket.gethostname(),
+                          progress=lambda d, t: progress(int(60 * d / max(t, 1)), f"Sending version {new}…"))
+            t0, seen_restart = time.time(), False
+            while time.time() - t0 < 600:
+                time.sleep(3)
+                try:
+                    st = c.update_state()
+                except Exception:  # noqa: BLE001  (restarting)
+                    seen_restart = True
+                    progress(85, "The server is restarting…")
+                    continue
+                last = st.get("last") or {}
+                if st.get("state") == "failed":
+                    raise RuntimeError(st.get("message"))
+                if last.get("tried") == new and time.time() - float(last.get("t") or 0) < 900:
+                    if last.get("ok"):
+                        return f"{n.name} is updated to version {new}."
+                    raise RuntimeError(last.get("message"))
+                if st.get("state") == "idle" and st.get("version") == new and seen_restart:
+                    return f"{n.name} is updated to version {new}."
+                progress(60 + int(st.get("progress", 0) * 0.35), st.get("message") or "Installing…")
+            return (f"{n.name} has version {new} and will install it as soon as it is free "
+                    f"({st.get('message', '')}). You can close this; it carries on by itself.")
+
+        def done(msg):
+            QtWidgets.QMessageBox.information(self, APP_NAME, msg)
+            self.state.status.emit(msg)
+
+        self._workers.append(run_task(self, job, done, f"Updating {n.name}"))
 
     # ------------------------------------------------------------------ jobs
     def toggle(self):

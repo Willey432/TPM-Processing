@@ -353,6 +353,37 @@ class HubClient:
     def collect_state(self, rel: str) -> dict:
         return self._get("/api/hub/collect", rel=rel)
 
+    def update_state(self) -> dict:
+        return self._get("/api/hub/update")
+
+    def send_update(self, zip_path: str, who: str = "", progress=None) -> dict:
+        """Send an update zip to the server, which installs it and restarts (core/selfupdate)."""
+        size = os.path.getsize(zip_path)
+
+        class Reader:
+            def __init__(self, f):
+                self.f, self.n = f, 0
+
+            def read(self, k=-1):
+                b = self.f.read(k if k and k > 0 else CHUNK)
+                self.n += len(b)
+                if progress:
+                    progress(self.n, size)
+                return b
+
+            def __len__(self):
+                return size
+
+        with open(zip_path, "rb") as f:
+            r = self.s.post(self.base + "/api/hub/update", params={"who": who}, data=Reader(f),
+                            headers={"Content-Length": str(size), "Content-Type": "application/zip"},
+                            timeout=self._wait(300))
+        if r.status_code == 404:
+            raise HubError("The server's TPM Processing is older than 0.39, so it can't take updates from "
+                           "here yet: install this one update on the server itself (or over Chrome Remote "
+                           "Desktop). After that, updates can be sent from here.")
+        return self._check(r).json()
+
     def download(self, rel: str, dest: str, progress=None, cancelled=lambda: False) -> tuple:
         """Fetch ``rel`` into ``dest`` (through a .part file), with the server's time on it."""
         r = self._check(self.s.get(self.base + "/api/hub/get", params={"rel": rel}, stream=True,

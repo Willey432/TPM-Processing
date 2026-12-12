@@ -853,6 +853,10 @@ def main(argv=None):
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_ShareOpenGLContexts)   # one GL context for all 3D views
     app = QtWidgets.QApplication(argv)
     app.setApplicationName(APP_NAME)
+    ico = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                       "packaging", "tpm.ico")
+    if os.path.isfile(ico):                 # the taskbar and title bar show TPM Processing's own icon
+        app.setWindowIcon(QtGui.QIcon(ico))
     apply_theme(app)
     if not _only_copy(app):
         return 0

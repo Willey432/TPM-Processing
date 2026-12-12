@@ -173,6 +173,39 @@ class App:
         tok = self.hub_token()
         return NodeOdmClient(SH.LOCAL_URL, tok, retries=0) if tok else None
 
+    can_restart = False                   # serving on its own (processing_server.bat), not inside a window
+
+    def updater(self):
+        """Updates sent from another device (core/selfupdate)."""
+        with self.lock:
+            u = getattr(self, "_updater", None)
+            if u is None:
+                from ..core import selfupdate as SU
+                u = self._updater = SU.Updater(busy_fn=self._busy_why, port=getattr(self, "port", 8765),
+                                               can_restart=self.can_restart)
+            return u
+
+    def _busy_why(self) -> str:
+        """What the server is in the middle of (an update waits for it), or ""."""
+        up = getattr(self, "_uploads", None)
+        if up is not None:
+            with up.lock:
+                if any((s or {}).get("state") in ("preparing", "sending") for s in up.state.values()):
+                    return "photos sent from a phone are handed to processing"
+            base = os.path.join(up.root, ".tpm-uploads")
+            try:
+                if any(time.time() - e.stat().st_mtime < 120 for e in os.scandir(base) if e.is_dir()):
+                    return "a phone finishes sending its photos"
+            except OSError:
+                pass
+        col = getattr(self, "_collector", None)
+        if col is not None:
+            with col.lock:
+                if any(s.get("state") in ("working", "looking") and time.time() - s.get("t", 0) < 3600
+                       for s in col.state.values()):
+                    return "results are brought into the library"
+        return ""
+
     def _sender_busy(self, uuid: str) -> bool:
         """A computer says it is downloading this run's results right now."""
         from ..core import livestatus as LS
@@ -997,6 +1030,41 @@ def _hub_collect_state(h: Handler):
     h._json(h.app.collector().status(rel))
 
 
+def _take_update(h: Handler, who: str):
+    try:
+        n = int(h.headers.get("Content-Length") or -1)
+        st = h.app.updater().receive(h.rfile, n, who=who)
+    except ValueError as exc:
+        h.close_connection = True
+        raise HttpError(400, str(exc)) from None
+    h._json(st)
+
+
+@route("POST", "/api/hub/update")
+def _hub_update(h: Handler):
+    """Update the server: the update zip as the body, from the laptop's app."""
+    _hub_auth(h)
+    _take_update(h, h._query().get("who", "") or "a computer")
+
+
+@route("GET", "/api/hub/update")
+def _hub_update_state(h: Handler):
+    _hub_auth(h)
+    h._json(h.app.updater().status())
+
+
+@route("POST", "/api/update")
+def _update(h: Handler):
+    """Update the server from a phone's browser (signed in)."""
+    _take_update(h, h._who())
+
+
+@route("GET", "/api/update")
+def _update_state(h: Handler):
+    h._who()
+    h._json(h.app.updater().status())
+
+
 @route("POST", "/api/hub/delete")
 def _hub_delete(h: Handler):
     """A survey (or one of its files) deleted on another computer: into this library's .tpm-trash."""
@@ -1090,6 +1158,8 @@ def serve(root: str, port: int = 8765, host: str = "0.0.0.0", quiet: bool = Fals
                 print(f"   http://{ip}:{port}")
             return
         raise
+    srv.app.can_restart = True
+    srv.app.port = port
     srv.app.collector().start()
     if quiet:
         threading.Thread(target=srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()

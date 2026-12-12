@@ -39,6 +39,6 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 echo.
-echo Setup complete. Start the program with "TPM Processing.bat", or run create_shortcut.bat
-echo for a desktop shortcut.
+call create_shortcut.bat quiet
+echo Setup complete. Start TPM Processing from its desktop or Start menu shortcut.
 pause
