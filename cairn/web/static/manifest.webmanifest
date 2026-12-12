@@ -1,0 +1,9 @@
+{
+  "name": "TPM Processing",
+  "short_name": "TPM",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111315",
+  "theme_color": "#111315",
+  "icons": [{"src": "/icon.png", "sizes": "180x180", "type": "image/png"}]
+}

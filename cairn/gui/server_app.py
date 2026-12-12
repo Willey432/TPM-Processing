@@ -1,0 +1,286 @@
+"""TPM Processing Server: the processing PC's app. No window: a tray icon by the clock.
+
+It runs everything the laptops and phones use, by itself from sign-in:
+  * processing (NodeODM in Docker), started and kept running;
+  * the projects library, the live feed and the web portal for phones and tablets (port 8765);
+  * bringing finished runs into the library;
+  * its own updates, from GitHub, installed when it isn't busy.
+The tray menu shows how it is doing and the address for phones.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import threading
+import webbrowser
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import APP_NAME, __version__
+
+NAME = f"{APP_NAME} Server"
+PORT = 8765
+
+
+def _icon() -> QtGui.QIcon:
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    p = os.path.join(here, "packaging", "tpm.ico")
+    return QtGui.QIcon(p) if os.path.isfile(p) else QtGui.QIcon()
+
+
+def phone_addresses(port: int = PORT) -> list[tuple[str, str]]:
+    """[(label, address)] to open on a phone: Tailscale (anywhere) first, then this network."""
+    from ..web.server import local_addresses
+    out = []
+    for ip in local_addresses():
+        label = "From anywhere (Tailscale)" if ip.startswith("100.") else "At the office (same Wi-Fi)"
+        out.append((label, f"http://{ip}:{port}"))
+    out.append(("This PC's name (same network)", f"http://{socket.gethostname()}:{port}"))
+    out.sort(key=lambda x: 0 if "Tailscale" in x[0] else 1)
+    return out
+
+
+class ServerApp(QtCore.QObject):
+    status_changed = QtCore.Signal()
+    update_ready = QtCore.Signal(object, str)
+
+    def __init__(self, app: QtWidgets.QApplication):
+        super().__init__()
+        from ..core import releases
+        self.app = app
+        self.srv = None
+        self.web_status = "Starting…"
+        self.odm_status = "Checking processing…"
+        self.update_status = ""
+        self.pending = None                  # (info, setup) waiting for a quiet moment
+        self.tray = QtWidgets.QSystemTrayIcon(_icon(), app)
+        self.tray.setToolTip(NAME)
+        self.menu = QtWidgets.QMenu()
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(lambda r: self.open_portal()
+                                    if r == QtWidgets.QSystemTrayIcon.DoubleClick else None)
+        self.status_changed.connect(self._build_menu)
+        self.update_ready.connect(self._got_update)
+        self.updater = releases.AutoUpdater("server", __version__, on_ready=lambda i, p: self.update_ready.emit(i, p),
+                                            on_status=self._set_update_status)
+        self._build_menu()
+        self.tray.show()
+        self.timer = QtCore.QTimer(self, interval=120_000, timeout=self._watch)
+
+    # ---- starting
+    def start(self):
+        threading.Thread(target=self._start_web, daemon=True).start()
+        threading.Thread(target=self._check_odm, daemon=True).start()
+        self.timer.start()
+        if getattr(sys, "frozen", False):
+            self.updater.start(first_delay=120)
+        else:
+            self.update_status = "Updates: this copy runs from its program folder (updated with update zips)."
+
+    def _start_web(self):
+        from ..web.server import make_server, running
+        from .page_projects import library_roots, save_root
+        if running(PORT):
+            self.web_status = ("Another copy is already sharing the library on port 8765 (processing_server.bat "
+                               "or the TPM Processing window). Close it, then Restart here.")
+            self.status_changed.emit()
+            return
+        root = save_root()
+        extra = [r for r in library_roots() if os.path.isdir(r)]
+        try:
+            os.makedirs(root, exist_ok=True)
+            self.srv = make_server(root, PORT, "0.0.0.0", extra)
+        except OSError as exc:
+            self.web_status = f"The library could not start on port {PORT}: {exc}"
+            self.status_changed.emit()
+            return
+        self.srv.app.port = PORT
+        if getattr(sys, "frozen", False):          # devices ask "check now" instead of sending zips
+            self.srv.app.release_check = self.updater.check_now
+            self.srv.app.release_status = lambda: self.update_status or "Checks GitHub for updates by itself."
+        threading.Thread(target=self.srv.serve_forever, daemon=True, name="tpm-web").start()
+        threading.Thread(target=self.srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
+        self.srv.app.collector().start()
+        self.web_status = f"Sharing the projects in {root}"
+        self.status_changed.emit()
+
+    def _check_odm(self):
+        from ..core import nodeodm_docker as ND
+        try:
+            self.odm_status = ND.ensure(log=lambda m: None)
+        except Exception as exc:  # noqa: BLE001
+            self.odm_status = str(exc)
+        self.status_changed.emit()
+
+    def _watch(self):
+        threading.Thread(target=self._check_odm, daemon=True).start()
+        if self.pending:
+            self._install_when_quiet()
+
+    # ---- updates
+    def _set_update_status(self, text):
+        self.update_status = text
+        self.status_changed.emit()
+
+    def _got_update(self, info, path):
+        self.pending = (info, path)
+        self.tray.showMessage(NAME, f"Version {info['version']} downloaded. It installs by itself when the "
+                                    "server isn't busy (processing in Docker carries on).", _icon(), 8000)
+        self._install_when_quiet()
+
+    def _busy(self) -> str:
+        return self.srv.app._busy_why() if self.srv is not None else ""
+
+    def _install_when_quiet(self):
+        if not self.pending:
+            return
+        why = self._busy()
+        if why:
+            self.update_status = f"Version {self.pending[0]['version']} waits until {why} finishes."
+            self.status_changed.emit()
+            return
+        from ..core import releases
+        releases.run_installer(self.pending[1])
+        self.quit()
+
+    # ---- the menu
+    def _build_menu(self):
+        m = self.menu
+        m.clear()
+        t = m.addAction(f"{NAME} {__version__}")
+        t.setEnabled(False)
+        for text in (self.odm_status, self.web_status, self.update_status):
+            if text:
+                a = m.addAction(text if len(text) < 90 else text[:87] + "…")
+                a.setEnabled(False)
+        m.addSeparator()
+        m.addAction("Open the web portal", self.open_portal)
+        m.addAction("Addresses for phones and tablets…", self.show_addresses)
+        m.addSeparator()
+        m.addAction("Restart processing (NodeODM)", self.restart_odm)
+        m.addAction("Use all of this PC for processing…", self.full_power)
+        m.addAction("Projects folder…", self.pick_folder)
+        m.addSeparator()
+        m.addAction("Check for updates now", self.updater.check_now)
+        m.addAction("GitHub access token…", self.set_token)
+        auto = m.addAction("Start when Windows starts")
+        auto.setCheckable(True)
+        auto.setChecked(startup_enabled())
+        auto.toggled.connect(set_startup)
+        m.addSeparator()
+        m.addAction("Quit (phones and laptops lose the server)", self.quit)
+        tip = f"{NAME} {__version__}\n{self.odm_status}"
+        self.tray.setToolTip(tip[:120])
+
+    def open_portal(self):
+        webbrowser.open(f"http://localhost:{PORT}")
+
+    def show_addresses(self):
+        from ..core import serverhost as SH
+        rows = "".join(f"<tr><td>{lab}</td><td><b>{url}</b></td></tr>" for lab, url in phone_addresses())
+        tok = SH.local_token()
+        QtWidgets.QMessageBox.information(
+            None, NAME,
+            f"<p>Open one of these in Safari (iPhone, iPad) or any browser:</p><table cellpadding=4>{rows}</table>"
+            "<p>On an iPhone: Share &gt; <i>Add to Home Screen</i> makes it an app icon.</p>"
+            f"<p>Laptops: Processing queue &gt; Add… with the address <b>http://&lt;address&gt;:3000</b> and the "
+            f"token <b>{tok or '(start processing first)'}</b>.</p>")
+
+    def restart_odm(self):
+        from ..core import nodeodm_docker as ND
+
+        def go():
+            try:
+                self.odm_status = "Restarting processing…"
+                self.status_changed.emit()
+                ND.start(log=lambda m: None)
+                self.odm_status = ND.ensure(log=lambda m: None)
+            except Exception as exc:  # noqa: BLE001
+                self.odm_status = str(exc)
+            self.status_changed.emit()
+        threading.Thread(target=go, daemon=True).start()
+
+    def full_power(self):
+        from ..core import fullpower
+        if QtWidgets.QMessageBox.question(
+                None, NAME, "Let processing use nearly all of this PC's memory and every CPU thread, and stop it "
+                            "sleeping mid-run? Docker may restart once (a survey processing right now would start "
+                            "again).") != QtWidgets.QMessageBox.Yes:
+            return
+        threading.Thread(target=lambda: fullpower.apply(restart=True, log=lambda m: None), daemon=True).start()
+
+    def pick_folder(self):
+        from .page_projects import library_roots
+        from .common import settings
+        cur = library_roots()[0]
+        d = QtWidgets.QFileDialog.getExistingDirectory(None, "The projects folder this server shares", cur)
+        if not d:
+            return
+        settings().setValue("library_roots", [d] + [r for r in library_roots() if r != d])
+        QtWidgets.QMessageBox.information(None, NAME, "Saved. Quit and start the server again to share it.")
+
+    def set_token(self):
+        from ..core import releases
+        tok, ok = QtWidgets.QInputDialog.getText(
+            None, NAME, "GitHub access token (read-only, for updates).\nMake one at github.com > Settings > "
+                        "Developer settings > Fine-grained tokens:\nonly the TPM-Processing repository, "
+                        "Contents: Read-only.", QtWidgets.QLineEdit.Password, releases.get_token())
+        if ok:
+            releases.set_token(tok)
+            self.updater.check_now()
+
+    def quit(self):
+        self.tray.hide()
+        if self.srv is not None:
+            try:
+                self.srv.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+        self.app.quit()
+
+
+# ---- start with Windows (a Run entry for this user)
+RUN_KEY = r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _cmd() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --server-app'
+    return f'"{sys.executable}" -m cairn --server-app'
+
+
+def startup_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    s = QtCore.QSettings(RUN_KEY, QtCore.QSettings.NativeFormat)
+    return bool(s.value(NAME))
+
+
+def set_startup(on: bool):
+    if sys.platform != "win32":
+        return
+    s = QtCore.QSettings(RUN_KEY, QtCore.QSettings.NativeFormat)
+    if on:
+        s.setValue(NAME, _cmd())
+    else:
+        s.remove(NAME)
+
+
+def main(argv) -> int:
+    from ..core import winshell
+    winshell.set_process_app_id()
+    app = QtWidgets.QApplication(argv)
+    app.setApplicationName(NAME)
+    app.setQuitOnLastWindowClosed(False)
+    if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+        QtWidgets.QMessageBox.warning(None, NAME, "This PC has no notification area for the server's icon.")
+    from ..web.server import running
+    if running(PORT) and "--force" not in argv:
+        QtWidgets.QMessageBox.information(
+            None, NAME, f"{NAME} (or processing_server.bat) is already running on this PC: look for its icon "
+                        "by the clock.")
+        return 0
+    s = ServerApp(app)
+    s.start()
+    return app.exec()

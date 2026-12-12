@@ -279,7 +279,55 @@ class MainWindow(QtWidgets.QMainWindow):
         bus.changed.connect(lambda on: self.act_left_pans.setChecked(on))
         h = mb.addMenu("&Help")
         h.addAction("Quick start", self.quick_start)
+        h.addAction("Check for updates…", self.check_updates)
+        h.addAction("GitHub access token (updates)…", self.set_update_token)
         h.addAction("About", self.about)
+        self._start_updates()
+
+    # ---- updates from GitHub (the installed app)
+    _update_found = QtCore.Signal(object, str)
+
+    def _start_updates(self):
+        from ..core import releases
+        from .. import __version__
+        self._update_found.connect(self._offer_update)
+        self.updater = releases.AutoUpdater("app", __version__,
+                                            on_ready=lambda i, p: self._update_found.emit(i, p))
+        if releases.installed():
+            self.updater.start(first_delay=30)
+
+    def _offer_update(self, info, path):
+        from ..core import releases
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME, f"Version {info['version']} of {APP_NAME} is ready.\n\nInstall it now? The "
+                                "program closes and opens again in about a minute (save your work first). "
+                                "Choose No to be asked next time.") == QtWidgets.QMessageBox.Yes:
+            releases.run_installer(path)
+            QtWidgets.QApplication.quit()
+
+    def check_updates(self):
+        from ..core import releases
+        if not releases.installed():
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "This copy runs from its program folder: update it with the update zip. "
+                                "Installed copies (TPM-Processing-Setup.exe) update themselves from GitHub.")
+            return
+        if not releases.get_token():
+            self.set_update_token()
+            if not releases.get_token():
+                return
+        msg = self.updater.check()
+        if not self.updater.ready:
+            QtWidgets.QMessageBox.information(self, APP_NAME, msg)
+
+    def set_update_token(self):
+        from ..core import releases
+        tok, ok = QtWidgets.QInputDialog.getText(
+            self, APP_NAME, "GitHub access token (read-only, for updates).\nMake one at github.com > Settings > "
+                            "Developer settings > Fine-grained tokens:\nonly the TPM-Processing repository, "
+                            "Contents: Read-only.", QtWidgets.QLineEdit.Password, releases.get_token())
+        if ok:
+            releases.set_token(tok)
 
     def _fill_recent(self):
         self.recent_menu.clear()
@@ -848,6 +896,9 @@ def _only_copy(app) -> bool:
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv
+    if "--server-app" in argv[1:]:
+        from .server_app import main as server_main
+        return server_main(argv)
     code = cli(argv)
     if code is not None:
         return code

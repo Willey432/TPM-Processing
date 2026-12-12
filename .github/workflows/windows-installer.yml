@@ -1,8 +1,9 @@
-# Builds TPM-Processing-Setup-<version>.exe on GitHub's Windows computers, so nobody needs Python,
-# PyInstaller or Inno Setup on their own PC.
-#   * Every push to main: the installer is attached to the run (Actions tab > the run > Artifacts).
-#   * A tag like v0.44.0, or "Run workflow" on the Actions tab: also published as a Release
-#     (Releases page), the one link to give people.
+# Builds the two Windows installers on GitHub's Windows computers (nobody needs Python, PyInstaller or
+# Inno Setup on their own PC) and publishes them as the release v<version>:
+#   TPM-Processing-Setup-<version>.exe         the laptop app
+#   TPM-Processing-Server-Setup-<version>.exe  the Server app (tray; processing, library, phone portal)
+# The installed apps check that release and update themselves. Pushing the same version again replaces
+# its installers.
 name: Windows installer
 
 on:
@@ -56,20 +57,25 @@ jobs:
           }
           & $iscc /Q "/DMyAppVersion=${{ steps.ver.outputs.v }}" packaging\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc /Q "/DMyAppVersion=${{ steps.ver.outputs.v }}" /DServer packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
           name: TPM-Processing-Setup-${{ steps.ver.outputs.v }}
-          path: dist/TPM-Processing-Setup-*.exe
+          path: dist/TPM-Processing-*Setup-*.exe
           retention-days: 30
 
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.v }}
           name: TPM Processing ${{ steps.ver.outputs.v }}
-          files: dist/TPM-Processing-Setup-*.exe
+          files: dist/TPM-Processing-*Setup-*.exe
+          make_latest: true
           body: |
-            Download **TPM-Processing-Setup-${{ steps.ver.outputs.v }}.exe**, run it, click Next. No Python needed.
-            To update, run a newer one over it: projects and settings stay.
+            * **Laptops:** TPM-Processing-Setup-${{ steps.ver.outputs.v }}.exe
+            * **The server PC:** TPM-Processing-Server-Setup-${{ steps.ver.outputs.v }}.exe
+            * **Phones and tablets:** nothing to install: open the server's address in Safari (the Server app's
+              tray icon > Addresses for phones and tablets).
+            Run it, click Next. No Python needed. Installed copies update themselves from here.

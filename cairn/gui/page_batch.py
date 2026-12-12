@@ -1312,6 +1312,17 @@ class BatchPage(QtWidgets.QWidget):
             return
         r = self.nodes.currentRow()
         n = self.q.nodes[r if 0 <= r < len(self.q.nodes) else 0]
+        try:
+            st = H.HubClient(H.hub_base(n.url), n.token, timeout=10).update_state()
+        except Exception:  # noqa: BLE001
+            st = {}
+        if st.get("auto"):                       # the Server app: it updates itself from GitHub
+            def ask(progress):
+                return H.HubClient(H.hub_base(n.url), n.token, timeout=10).check_updates()
+            self._workers.append(run_task(self, ask, lambda d: QtWidgets.QMessageBox.information(
+                self, APP_NAME, f"{n.name} runs version {d.get('version')} and updates itself from GitHub. It is "
+                                f"checking now.\n\n{d.get('message', '')}"), f"Updating {n.name}"))
+            return
         start = os.path.join(os.path.expanduser("~"), "Downloads")
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, f"Update {n.name}: pick the update", start,
                                                         "TPM Processing update (TPM_Processing_update_*.zip *.zip)")

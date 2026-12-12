@@ -364,6 +364,10 @@ class HubClient:
             raise HubError(self.OLD_FOR_UPDATES)
         return self._check(r).json()
 
+    def check_updates(self) -> dict:
+        """Ask a Server app (it updates itself from GitHub) to look for an update now."""
+        return self._post("/api/hub/update/check")
+
     def send_update(self, zip_path: str, who: str = "", progress=None) -> dict:
         """Send an update zip to the server, which installs it and restarts (core/selfupdate)."""
         size = os.path.getsize(zip_path)

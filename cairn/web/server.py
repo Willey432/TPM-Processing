@@ -25,7 +25,8 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-mimetypes.add_type("text/javascript", ".mjs")   # pdf.js (Windows may not know .mjs)
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("application/manifest+json", ".webmanifest")   # pdf.js (Windows may not know .mjs)
 
 from .. import APP_NAME, __version__
 from ..core import activity as A
@@ -1069,6 +1070,32 @@ def _take_update(h: Handler, who: str):
     h._json(st)
 
 
+def _auto_state(app) -> dict | None:
+    """The Server app updates itself from GitHub: what it says (None: the program-folder server)."""
+    fn = getattr(app, "release_status", None)
+    return {"auto": True, "version": __version__, "message": fn()} if fn else None
+
+
+def _auto_check(h: Handler):
+    fn = getattr(h.app, "release_check", None)
+    if not fn:
+        raise HttpError(400, "This server is updated with update zips.")
+    fn()
+    h._json(_auto_state(h.app))
+
+
+@route("POST", "/api/hub/update/check")
+def _hub_update_check(h: Handler):
+    _hub_auth(h)
+    _auto_check(h)
+
+
+@route("POST", "/api/update/check")
+def _update_check(h: Handler):
+    h._who()
+    _auto_check(h)
+
+
 @route("POST", "/api/hub/update")
 def _hub_update(h: Handler):
     """Update the server: the update zip as the body, from the laptop's app."""
@@ -1079,7 +1106,7 @@ def _hub_update(h: Handler):
 @route("GET", "/api/hub/update")
 def _hub_update_state(h: Handler):
     _hub_auth(h)
-    h._json(h.app.updater().status())
+    h._json(_auto_state(h.app) or h.app.updater().status())
 
 
 @route("POST", "/api/update")
@@ -1091,7 +1118,7 @@ def _update(h: Handler):
 @route("GET", "/api/update")
 def _update_state(h: Handler):
     h._who()
-    h._json(h.app.updater().status())
+    h._json(_auto_state(h.app) or h.app.updater().status())
 
 
 @route("POST", "/api/hub/delete")

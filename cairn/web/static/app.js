@@ -168,6 +168,12 @@ async function userMenu() {
 
 async function updateServer() {
   let st = await api("/api/update");
+  if (st.auto) {
+    const go = await sheet("Update the server", `<p>The server runs version <b>${esc(st.version)}</b> and updates itself from GitHub when it isn't busy.</p>
+      <p class="small muted">${esc(st.message || "")}</p>`, [["Close", null], ["Check now", true, "primary"]]);
+    if (go) { try { st = await api("/api/update/check", {}); toast("The server is checking for updates"); } catch (e) { toast(e.message); } }
+    return;
+  }
   const last = st.last && st.last.tried ? `<p class="small muted">Last update: ${esc(st.last.message || "")}</p>` : "";
   const body = h(`<div><p>The server runs version <b>${esc(st.version)}</b>.</p>${last}
     ${st.can_update ? `<p class="small">Pick the update file (TPM_Processing_update_….zip) from Files, e.g. the one saved from an email or Downloads.

@@ -213,6 +213,27 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+## Three pieces: Server app, laptop app, web portal
+
+| Where | What to install | What it does |
+|---|---|---|
+| The processing PC | **TPM-Processing-Server-Setup-<version>.exe** | Tray icon by the clock, no window. Starts with Windows; runs processing (NodeODM in Docker), shares the projects library with laptops, serves the web portal, brings finished runs in, updates itself. |
+| Laptops / other Windows PCs | **TPM-Processing-Setup-<version>.exe** | The full program: projects, piles, reports, sending surveys to the server. Updates itself. |
+| iPhone, iPad, Android, Mac | nothing | The web portal: open the server's address in the browser (tray icon > *Addresses for phones and tablets*); Share > *Add to Home Screen* makes it an app icon. |
+
+Both installers are on the repository's **Releases** page; GitHub builds them for every new version. The
+server also needs Docker Desktop (set to start when you sign in).
+
+**Updates:** each installed app checks the newest release every few hours. The repository is private, so
+give each one a read-only GitHub token once (github.com > Settings > Developer settings > Fine-grained tokens
+> only this repository, *Contents: Read-only*): laptop app *Help > GitHub access token*, Server app tray menu
+*GitHub access token…*. The Server app installs an update by itself when it isn't busy; the laptop app asks
+first. *Update server…* (laptop) and *Update the server* (phone) then just make the server check now.
+
+**Moving the server from processing_server.bat to the Server app:** run the Server setup on the server PC
+(it asks for administrator rights once, for the firewall). It takes over port 8765 from the old background
+copy and stops it starting at sign-in; NodeODM keeps its token and tasks.
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows
