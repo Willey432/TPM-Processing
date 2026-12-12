@@ -517,7 +517,8 @@ class ProcessPage(QtWidgets.QWidget):
         self.dtm.setChecked(o.dtm)
         self.boundary.setChecked(o.auto_boundary)
         self.skip3d.setChecked(o.skip_3dmodel)
-        self.gpu.setChecked(o.gpu)
+        # the NVIDIA GPU is used whenever this PC has one, unless this survey was set otherwise
+        self.gpu.setChecked(o.gpu if "gpu" in (self.state.project.processing or {}) else _has_nvidia())
         self.gps_acc.setValue(o.gps_accuracy_m)
         self._gcp_stored = o.gcp_file
         self._load_date()
@@ -627,6 +628,14 @@ class ProcessPage(QtWidgets.QWidget):
         if self.engine.currentData() == "nodeodm" and self.node_url.text().strip():
             self.send_to_server(self._queue_node())       # a processing server: through the queue too
             return
+        if self.engine.currentData() == "docker":
+            own = self._own_server()
+            if own:
+                # this PC runs the processing server (processing_server.bat): use it, not a second ODM
+                # beside it. It has the GPU, keeps its work inside Docker's own disk (much quicker than a
+                # Windows folder) and runs one survey at a time with all of the PC.
+                self.send_to_server(own)
+                return
         opt = self.options()
         p.processing = opt.to_dict()
         p.processing["extra_args"] = self.extra.text().strip()
@@ -725,11 +734,21 @@ class ProcessPage(QtWidgets.QWidget):
         self.proc.start(cmd[0], cmd[1:])
         self._running(True)
 
-    def _queue_node(self):
+    def _own_server(self):
+        """(url, name) of the processing server running on this PC, as a queue device; None if none is."""
+        from ..core import serverhost as SH
+        try:
+            if SH.uses_gpu() is None or not SH.local_token():
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        return self._queue_node(SH.LOCAL_URL, SH.local_token())
+
+    def _queue_node(self, url: str | None = None, token: str | None = None):
         """The processing server set under Advanced (engine: processing server), as a queue device:
         (url, name). It is added to the queue's servers if it isn't one yet."""
         from ..core import batch as B
-        url = self.node_url.text().strip()
+        url = (url or self.node_url.text()).strip()
         if "://" not in url:
             url = "http://" + url
         bp = getattr(self.window(), "pages", {}).get("batch")
@@ -741,7 +760,8 @@ class ProcessPage(QtWidgets.QWidget):
         from ..core import serverhost as SH
         label = "This computer" if SH.is_this_computer(url) else url.split("://", 1)[-1].split(":")[0]
         with bp.q.lock:
-            bp.q.nodes.append(B.Node(url, odm.clean_token(self.node_token.text()), label=label))
+            bp.q.nodes.append(B.Node(url, odm.clean_token(token if token is not None else self.node_token.text()),
+                                     label=label))
             bp.q.save()
         bp._fill_nodes()
         return url, label
@@ -1082,6 +1102,11 @@ class ProcessPage(QtWidgets.QWidget):
             st = odm.read_stats(outs["stats"])
             if st:
                 self._log("Summary: " + ", ".join(f"{k}={v}" for k, v in st.items()))
+        try:
+            from ..core.quality import assess
+            p.processing = dict(p.processing or {}, quality=assess(p))
+        except Exception:  # noqa: BLE001
+            pass
         self.state.mark_dirty()
         self.state.surfacesChanged.emit()
         self.refresh()
@@ -1156,3 +1181,24 @@ class ProcessPage(QtWidgets.QWidget):
             self.refresh()
 
         run_task(self, job, done, "Building surface from point cloud")
+
+
+_nvidia: bool | None = None
+
+
+def _has_nvidia() -> bool:
+    """An NVIDIA graphics card (its driver's nvidia-smi answers): ODM's :gpu image can use it."""
+    global _nvidia
+    if _nvidia is None:
+        import shutil
+        import subprocess
+        exe = shutil.which("nvidia-smi")
+        ok = False
+        if exe:
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                ok = subprocess.run([exe, "-L"], capture_output=True, timeout=8, creationflags=flags).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                ok = False
+        _nvidia = ok
+    return _nvidia

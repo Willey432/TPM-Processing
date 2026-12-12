@@ -18,7 +18,7 @@ from ..core import units as U
 from ..core.changes import fmt_pct
 from ..core.project import ink_on
 from .common import STATUS, ClickCard, T, Worker, card, fit_wrapped, h1, muted, nav_icon, nitem, open_path, settings, titem
-from .page_work import HistoryDialog, last_line, stage_pill
+from .page_work import HistoryDialog, _rgba, last_line, stage_pill
 
 ROLE = QtCore.Qt.UserRole
 KIND_ICON = {"photos": "📷", "cloud": "☁", "dsm": "⛰", "ortho": "🗺", "report": "📄"}
@@ -538,20 +538,16 @@ def create_survey_job(v: dict, units: str, progress, cancelled=lambda: False) ->
     notes, page = [], "process"
     try:
         if v["source"] == "photos":
-            from ..core.exif import list_images, read_image_meta
+            from ..core.exif import list_images
             src = v["photos"]
             if v["copy_photos"]:
                 dst = os.path.join(p.folder, "Images")
                 L.copy_images(src, dst, lambda pc, t: progress(int(pc * 0.75), t), cancelled)
                 src = dst
             files = list_images(src)
-            metas = []
-            for i, f in enumerate(files):
-                if cancelled():
-                    raise RuntimeError("Cancelled")
-                metas.append(read_image_meta(f))
-                if i % 10 == 0:
-                    progress(75 + int(25 * i / max(len(files), 1)), f"Reading photo tags {i:,} / {len(files):,}")
+            from ..core.exif import read_many
+            metas = read_many(files, lambda i, n: progress(75 + int(25 * i / max(n, 1)),
+                                                           f"Reading photo tags {i:,} / {n:,}"), cancelled)
             p.images = [m for m in metas if not m.error]
             p.images_dir = src
             page = "process"
@@ -1651,6 +1647,10 @@ class ProjectsPage(QtWidgets.QWidget):
                 st_ = G.stage(s_, G.job_status_for(jobs_, s_.path, _board().notes))
                 row_ = QtWidgets.QHBoxLayout()
                 row_.addWidget(stage_pill(st_))
+                qp_ = quality_pill(s_.quality, "Cloud: ")
+                if qp_ is not None:
+                    qp_.setToolTip("Point cloud quality\n" + qp_.toolTip())
+                    row_.addWidget(qp_)
                 reps_ = G.report_files(s_.path)
                 if reps_:
                     r_ = muted(f"{len(reps_)} report file{'s' * (len(reps_) != 1)}")
@@ -1815,6 +1815,7 @@ class ProjectsPage(QtWidgets.QWidget):
                               (f"Tonnage ({u.mass})", f"{u.mass_from_kg(info.total_kg):,.0f}"),
                               ("Change since previous", "…")])
         self._change_card = labels[3]
+        self._quality_box(info)
 
         files = QtWidgets.QGroupBox("Flight, point cloud and reports")
         fl = QtWidgets.QGridLayout(files)
@@ -1899,6 +1900,28 @@ class ProjectsPage(QtWidgets.QWidget):
         combo.currentIndexChanged.connect(changed)
         link.clicked.connect(lambda: self._link_previous(info.path, combo.currentData()))
         changed()
+
+    def _quality_box(self, info):
+        """The point cloud's grade, its figures, and what holds it back."""
+        from ..core.quality import summary
+        q = info.quality or {}
+        if not q:
+            return
+        box = QtWidgets.QGroupBox("Point cloud quality")
+        lay = QtWidgets.QVBoxLayout(box)
+        row = QtWidgets.QHBoxLayout()
+        pill = quality_pill(q, "")
+        if pill is not None:
+            row.addWidget(pill)
+        figs = muted(summary(q) or "No processing statistics with this survey (its results were imported).")
+        figs.setWordWrap(True)
+        row.addWidget(figs, 1)
+        lay.addLayout(row)
+        if q.get("notes"):
+            n = muted("To check: " + "; ".join(q["notes"]) + ".")
+            n.setWordWrap(True)
+            lay.addWidget(n)
+        self.dl.addWidget(box)
 
     def _server_status(self, info):
         """Where the survey's processing on a server stands (batch queue), or a button to start it."""
@@ -2126,3 +2149,27 @@ class ProjectsPage(QtWidgets.QWidget):
 
 
 __all__ = ["ProjectsPage", "NewSurveyDialog", "LibraryFoldersDialog", "library_roots", "save_root", "fill_change_table"]
+
+
+QUALITY_TONE = {"Good": "good", "Fair": "warning", "Poor": "critical"}
+
+
+def quality_pill(q: dict, prefix: str = "Point cloud: ") -> QtWidgets.QLabel | None:
+    """A survey's point cloud grade (core/quality) as a small coloured label with an icon, figures on hover."""
+    from ..core.quality import summary
+    g = (q or {}).get("grade")
+    if not g:
+        return None
+    tone = STATUS.get(QUALITY_TONE.get(g, ""), T["ink2"])
+    ink = QtGui.QColor(tone)
+    if QtGui.QColor(T["surface"]).lightness() > 128:
+        ink = ink.darker(150)
+    mark = {"Good": "✔", "Fair": "!", "Poor": "✖"}.get(g, "")
+    lab = QtWidgets.QLabel(f"{mark} {prefix}{g}")
+    lab.setStyleSheet(f"background:{_rgba(tone, 0.16)}; color:{ink.name()}; border-radius:9px; "
+                      "padding:1px 9px; font-weight:600;")
+    tip = summary(q)
+    if q.get("notes"):
+        tip += "\n\nTo check: " + "; ".join(q["notes"])
+    lab.setToolTip(tip)
+    return lab

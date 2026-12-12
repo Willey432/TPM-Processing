@@ -444,7 +444,8 @@ def test_what_is_wrong_is_said_plainly(hub, monkeypatch):
     monkeypatch.setattr(H, "PORT", hub["port"])
     rows = HL.check([("Desktop", "http://127.0.0.1:3000", TOKEN), ("Desktop2", "http://127.0.0.1:3000", "bad")],
                     node_answers=lambda u, t: True)
-    assert rows[0][2] and "0.34" in rows[0][3]
+    from cairn import __version__
+    assert rows[0][2] and __version__ in rows[0][3]
     assert not rows[1][2] and "token" in rows[1][3]
     monkeypatch.setattr(H, "PORT", _free_port())                   # nothing on the library's port
     rows = HL.check([("Desktop", "http://127.0.0.1:3000", TOKEN)], node_answers=lambda u, t: True)

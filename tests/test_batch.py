@@ -371,7 +371,10 @@ def test_upload_resumes_after_the_network_drops(tmp_path, demo):
             assert wait_for(lambda: q.job(j.id).offline_since != "")
             time.sleep(1.0)
             jj = q.job(j.id)
-            assert jj.status == "uploading" and jj.uploaded == 20, jj.message      # waiting, not failed
+            # photos go up several batches at once: the upload carries on after the last photo before
+            # the first batch that didn't arrive (all of them if that was the very first)
+            sent = jj.uploaded
+            assert jj.status == "uploading" and sent in (0, 10, 20), jj.message     # waiting, not failed
             assert "not reachable" in jj.message and "the upload carries on" in jj.message
             node.offline = False                # back on a network
             assert wait_for(lambda: q.job(j.id).status == "review"), q.job(j.id).message
@@ -381,11 +384,14 @@ def test_upload_resumes_after_the_network_drops(tmp_path, demo):
         assert jj.offline_since == ""
         assert list(node.tasks) == ["task1"] and jj.task_uuid == "task1"        # the same task
         assert node.tasks["task1"]["images"] == 45 and node.tasks["task1"]["committed"]
-        assert node.uploads == 6                # 5 batches of 10 + the one that was cut off
-        assert [n for _t, n in node.upload_starts] == [f"DJI_{i:04d}.JPG" for i in (0, 10, 20, 30, 40)]
+        starts = [n for _t, n in node.upload_starts]
+        assert {f"DJI_{i:04d}.JPG" for i in (0, 10, 20, 30, 40)} <= set(starts)   # every photo went up
+        assert starts.count(f"DJI_{sent:04d}.JPG") >= 1
         with open(jj.log_path, encoding="utf-8") as f:
             log = f.read()
-        assert "Resuming the upload at photo 21" in log and "reachable again" in log
+        assert "reachable again" in log
+        if sent:
+            assert f"Resuming the upload at photo {sent + 1}" in log
     finally:
         node.close()
 

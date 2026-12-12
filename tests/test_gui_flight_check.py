@@ -31,7 +31,8 @@ def test_the_page_has_no_progress_area_and_the_flight_path_pops_up(tmp_path, mon
     os.makedirs(tmp_path / "a")
     os.makedirs(tmp_path / "b")
     first = _metas(str(tmp_path / "a"), 12)
-    monkeypatch.setattr(PI, "read_image_meta", lambda p: next(m for m in first + wrong if m.path == p))
+    from cairn.core import exif as EX
+    monkeypatch.setattr(EX, "read_image_meta", lambda p: next(m for m in first + wrong if m.path == p))
     wrong = _metas(str(tmp_path / "b"), 6, day="2026-11-02", lat0=30.1)
     monkeypatch.setattr(PI, "list_images", lambda d: [m.path for m in (first if d.endswith("a") else wrong)])
     seen = []

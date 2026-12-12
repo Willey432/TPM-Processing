@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field, asdict
 
@@ -34,6 +35,15 @@ PRESETS = {
     "max": {"label": "Maximum detail (slow)", "pc-quality": "ultra", "feature-quality": "ultra",
             "dem": 2.0, "ortho": 2.0},
 }
+
+# Faster with the same results (OpenDroneMap's own options, checked against its source):
+# * triangulation places every camera at once from the RTK position and gimbal angles DJI writes in each
+#   photo, instead of adding them one by one ("incremental"); ODM goes back to incremental by itself when
+#   a photo has no angles.
+# * plain SIFT features: the NVIDIA GPU extracts them (ODM's default, DSP-SIFT, runs only on the
+#   processor), and on a processor alone SIFT is the quicker of the two.
+# Extra arguments (Advanced) win over these, e.g. "--sfm-algorithm incremental".
+SPEED_OPTIONS = {"sfm-algorithm": "triangulation", "feature-type": "sift"}
 
 # progress (%) at which each ODM stage starts
 STAGES = [
@@ -58,6 +68,7 @@ class OdmOptions:
     gcp_file: str = ""
     gps_accuracy_m: float = 0.0       # 0 = let ODM read RTK accuracy from the image tags
     max_concurrency: int = 0          # 0 = all cores
+    fast: bool = True                 # SPEED_OPTIONS
     extra_args: str = ""
 
     def to_dict(self):
@@ -82,6 +93,11 @@ def odm_args(opt: OdmOptions, gcp_path_in_runtime: str | None = None) -> list[st
         a += ["--gps-accuracy", f"{opt.gps_accuracy_m:g}"]
     if opt.max_concurrency:
         a += ["--max-concurrency", str(int(opt.max_concurrency))]
+    if opt.fast:
+        given = {o["name"] for o in parse_extra_args(opt.extra_args)}
+        for k, v in SPEED_OPTIONS.items():
+            if k not in given:
+                a += [f"--{k}", v]
     if gcp_path_in_runtime:
         a += ["--gcp", gcp_path_in_runtime]
     if opt.extra_args.strip():
@@ -107,8 +123,11 @@ def nodeodm_options(opt: OdmOptions) -> list[dict]:
         o.append({"name": "gps-accuracy", "value": opt.gps_accuracy_m})
     if opt.max_concurrency:
         o.append({"name": "max-concurrency", "value": int(opt.max_concurrency)})
-    o += parse_extra_args(opt.extra_args)
-    return o
+    if opt.fast:
+        o += [{"name": k, "value": v} for k, v in SPEED_OPTIONS.items()]
+    extra = parse_extra_args(opt.extra_args)
+    given = {x["name"] for x in extra}
+    return [x for x in o if x["name"] not in given] + extra
 
 
 def parse_extra_args(text: str) -> list[dict]:
@@ -511,6 +530,16 @@ class NodeOdmClient:
         return self._json(self.s.get(self._p("/info"), timeout=15))
 
     def init_task(self, name: str, opt: OdmOptions, outputs=RESULT_OUTPUTS, skip_post_processing=True) -> str:
+        try:
+            return self._init_task(name, opt, outputs, skip_post_processing)
+        except NodeOdmError as exc:
+            # an older OpenDroneMap on the server that doesn't know a speed option: run without them
+            if not opt.fast or "option" not in str(exc).lower():
+                raise
+            from dataclasses import replace
+            return self._init_task(name, replace(opt, fast=False), outputs, skip_post_processing)
+
+    def _init_task(self, name: str, opt: OdmOptions, outputs, skip_post_processing) -> str:
         data = {"name": name, "options": json.dumps(nodeodm_options(opt))}
         if skip_post_processing:
             data["skipPostProcessing"] = "true"         # no web tiles: TPM Processing doesn't need them
@@ -523,34 +552,74 @@ class NodeOdmClient:
         d = self._retry(lambda: self._json(self.s.post(self._p("/task/new/init"), files=form, timeout=60)))
         return d["uuid"]
 
+    UPLOAD_STREAMS = 4          # photo batches on their way at once (a single stream rarely fills the line)
+
     def upload(self, uuid: str, images: list[str], start: int = 0, batch: int = 10, gcp_file: str = "",
-               on_upload=None, cancelled=lambda: False) -> int:
-        """Send images[start:] to an initialised task, ``batch`` per request.
-        on_upload(done, total, bytes_done, bytes_total) after each batch."""
+               on_upload=None, cancelled=lambda: False, streams: int | None = None) -> int:
+        """Send images[start:] to an initialised task, ``batch`` per request, several requests at once.
+        on_upload(done, total, bytes_done, bytes_total) as batches arrive; ``done`` only counts photos up
+        to the first one still on its way, so a stopped upload carries on from there without a gap."""
+        import requests
+        from concurrent.futures import ThreadPoolExecutor, FIRST_COMPLETED, wait
         names = unique_names(images)
         sizes = [os.path.getsize(p) for p in images]
         total_b = sum(sizes)
-        done_b = sum(sizes[:start])
-        for i in range(start, len(images), batch):
-            if cancelled():
-                raise RuntimeError("Cancelled")
-            chunk = list(range(i, min(i + batch, len(images))))
+        chunks = [list(range(i, min(i + batch, len(images)))) for i in range(start, len(images), batch)]
+        if not chunks:
+            return len(images)
+        local = threading.local()
+        first_chunk = chunks[0][0] == 0
+        stop = threading.Event()
 
-            def send(chunk=chunk, first=(i == 0)):
+        def session():
+            if not hasattr(local, "s"):
+                local.s = requests.Session()
+            return local.s
+
+        def send(chunk):
+            def once():
                 files = [("images", (names[k], open(images[k], "rb"), "image/jpeg")) for k in chunk]
-                if gcp_file and first:
+                if gcp_file and first_chunk and chunk[0] == 0:
                     files.append(("images", ("gcp_list.txt", open(gcp_file, "rb"), "text/plain")))
                 try:
-                    return self._json(self.s.post(self._p(f"/task/new/upload/{uuid}"), files=files,
-                                                  timeout=(15, 900)))
+                    return self._json(session().post(self._p(f"/task/new/upload/{uuid}"), files=files,
+                                                     timeout=(15, 900)))
                 finally:
                     for _n, (_fn, fh, _t) in files:
                         fh.close()
+            if stop.is_set():
+                raise RuntimeError("Cancelled")
+            return self._retry(once, lambda: stop.is_set() or cancelled())
 
-            self._retry(send, cancelled)
-            done_b += sum(sizes[k] for k in chunk)
-            if on_upload:
-                on_upload(chunk[-1] + 1, len(images), done_b, total_b)
+        n = max(1, int(streams or self.UPLOAD_STREAMS))
+        arrived: set[int] = set()
+        next_i = 0                         # chunks[next_i] is the first not yet known to have arrived
+        done_b = sum(sizes[:start])
+        pool = ThreadPoolExecutor(max_workers=n)
+        try:
+            pending = {pool.submit(send, c): ci for ci, c in enumerate(chunks)}
+            while pending:
+                if cancelled():
+                    stop.set()
+                    raise RuntimeError("Cancelled")
+                finished, _ = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+                for f in finished:
+                    ci = pending.pop(f)
+                    f.result()             # an error stops the upload (the rest is cancelled below)
+                    arrived.add(ci)
+                    done_b += sum(sizes[k] for k in chunks[ci])
+                moved = False
+                while next_i < len(chunks) and next_i in arrived:
+                    next_i += 1
+                    moved = True
+                if on_upload and (moved or finished):
+                    upto = chunks[next_i - 1][-1] + 1 if next_i else start
+                    on_upload(upto, len(images), done_b, total_b)
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         return len(images)
 
     def commit(self, uuid: str):

@@ -189,6 +189,26 @@ def read_image_meta(path: str) -> ImageMeta:
     return meta
 
 
+def read_many(paths, progress=None, cancelled=lambda: False, workers: int = 0) -> list[ImageMeta]:
+    """read_image_meta for many photos at once (several files read side by side: much quicker from an SD
+    card, a USB drive or a network share). In the same order as ``paths``. progress(done, total)."""
+    from concurrent.futures import ThreadPoolExecutor
+    paths = list(paths)
+    if not paths:
+        return []
+    n = workers or min(16, max(4, (os.cpu_count() or 4)))
+    out: list[ImageMeta | None] = [None] * len(paths)
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        for i, m in enumerate(pool.map(read_image_meta, paths, chunksize=8)):
+            out[i] = m
+            if cancelled():
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise RuntimeError("Cancelled")
+            if progress and (i % 10 == 0 or i == len(paths) - 1):
+                progress(i + 1, len(paths))
+    return out  # type: ignore[return-value]
+
+
 def list_images(folder: str) -> list[str]:
     out = []
     for root, _dirs, files in os.walk(folder):

@@ -98,6 +98,7 @@ class SurveyInfo:
     piles_checked: str = ""
     work: str = ""
     history: list = field(default_factory=list)     # who did what, when (the survey file's history)
+    quality: dict = field(default_factory=dict)     # the point cloud's grade and figures (core/quality)
     lat: float | None = None        # centre of the photos (for matching new photos to a site)
     lon: float | None = None
 
@@ -242,6 +243,12 @@ def read_survey(path: str) -> SurveyInfo:
         info.piles_checked = getattr(p.report, "piles_checked", "")
         info.work = getattr(p.report, "work", "")
         info.history = list(getattr(p, "history", []))[-60:]
+        try:
+            from .quality import assess, grade
+            q = (p.processing or {}).get("quality")
+            info.quality = grade(dict(q)) if isinstance(q, dict) and q else assess(p)
+        except Exception:  # noqa: BLE001
+            info.quality = {}
         for q in sorted(p.stockpiles, key=lambda q: q.id):
             m3 = q.result.cut_m3 if q.result else None
             kg = p.tonnage_kg(q) if q.result else None
@@ -511,7 +518,7 @@ class Library:
                     continue
                 key = os.path.normcase(os.path.abspath(p))
                 hit = idx.get(key)
-                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "history" in hit:
+                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "quality" in hit:
                     info = SurveyInfo(**{k_: v for k_, v in hit.items() if k_ in SurveyInfo.__dataclass_fields__})
                 else:
                     info = read_survey(p)
@@ -715,17 +722,22 @@ def delete_folder(path: str, roots, trash=None) -> None:
 def copy_images(src: str, dst: str, progress=None, cancelled=lambda: False) -> int:
     """Copy a flight's photos into the survey (keeps sub-folders). Returns the count."""
     from .exif import list_images
+    from concurrent.futures import ThreadPoolExecutor
     files = list_images(src)
-    for k, f in enumerate(files):
+
+    def one(f):
         if cancelled():
             raise RuntimeError("Cancelled")
-        rel = os.path.relpath(f, src)
-        out = os.path.join(dst, rel)
+        out = os.path.join(dst, os.path.relpath(f, src))
         os.makedirs(os.path.dirname(out), exist_ok=True)
         if not os.path.exists(out) or os.path.getsize(out) != os.path.getsize(f):
             shutil.copy2(f, out)
-        if progress:
-            progress(int(100 * (k + 1) / max(len(files), 1)), f"Copying photos {k + 1:,} / {len(files):,}")
+
+    # a few copies side by side: quicker from a card reader, a USB drive or a network share
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for k, _ in enumerate(pool.map(one, files)):
+            if progress:
+                progress(int(100 * (k + 1) / max(len(files), 1)), f"Copying photos {k + 1:,} / {len(files):,}")
     return len(files)
 
 

@@ -400,7 +400,7 @@ def deliver(queue: BatchQueue, job: BatchJob) -> str:
 def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) -> dict:
     """Make the site's project from processed outputs, compute volumes and
     write the reports. Returns {project, files, report_dir, summary, notes}."""
-    from .exif import read_image_meta, summarize
+    from .exif import summarize
     from .project import Project, Stockpile
     from .reports import export_cutfill_report, export_stockpile_report, safe_name, totals
     from .surface import Surface
@@ -417,13 +417,15 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
     p.ortho_path, p.cloud_path = outs.get("ortho", ""), outs.get("cloud", "")
     p.odm_dir = job.processing_dir
     p.images_dir = job.images_dir
-    p.processing = {"engine": "nodeodm", "node": job.node, "task": job.task_uuid, "batch_job": job.id}
+    p.processing = {"engine": "nodeodm", "node": job.node, "task": job.task_uuid, "batch_job": job.id,
+                    "preset": job.preset or st.preset, "gcp_file": job.gcp_file}
 
     # images (RTK quality check) -----------------------------------------------
     paths = scan_images(job.images_dir)
     if not (existing and len(p.images) == len(paths)):
         log("Reading image tags")
-        p.images = [read_image_meta(f) for f in paths]
+        from .exif import read_many
+        p.images = read_many(paths)
     fs = summarize(p.images)
     if fs.count and fs.rtk_fixed + fs.rtk_float > 0 and fs.rtk_fixed_pct < st.min_rtk_fixed_pct:
         notes.append(f"Only {fs.rtk_fixed_pct:.0f}% of images have an RTK fixed solution; check accuracy "
@@ -433,6 +435,11 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
         a, t = s.get("images_aligned"), s.get("images_total")
         if a and t and a < 0.95 * t:
             notes.append(f"Only {a} of {t} images were aligned; part of the site may be missing.")
+    try:
+        from .quality import assess
+        p.processing["quality"] = assess(p, outs.get("stats", ""))
+    except Exception:  # noqa: BLE001
+        pass
 
     # settings & piles from the previous survey ---------------------------------
     template = None

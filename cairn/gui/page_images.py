@@ -7,7 +7,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
-from ..core.exif import list_images, read_image_meta, summarize
+from ..core.exif import list_images, summarize
 from .common import STATUS, T, muted, nitem, run_task, titem
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".tif", ".tiff", ".dng")
@@ -122,12 +122,8 @@ class PhotosPanel(QtCore.QObject):
         paths = [p for p in paths if p not in existing]
 
         def job(progress):
-            out = []
-            for i, p in enumerate(paths):
-                out.append(read_image_meta(p))
-                if i % 10 == 0:
-                    progress(int(100 * i / len(paths)), f"Reading tags {i}/{len(paths)}")
-            return out
+            from ..core.exif import read_many
+            return read_many(paths, lambda i, n: progress(int(100 * i / n), f"Reading tags {i}/{n}"))
 
         def done(metas):
             pr = self.state.project
