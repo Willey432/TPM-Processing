@@ -248,6 +248,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("&Save", self.save_project, QtGui.QKeySequence.Save)
         m.addAction("Save &as…", self.save_project_as, QtGui.QKeySequence.SaveAs)
         m.addSeparator()
+        m.addAction("Put surveys in their own site folders…", self.tidy_library)
         m.addAction("Open demo project (simulated quarry)", self.open_demo)
         m.addAction("Processing queue", lambda: self.show_page("batch"), QtGui.QKeySequence("Ctrl+B"))
         m.addSeparator()
@@ -575,6 +576,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, APP_NAME, f"Save failed:\n{exc}")
             return False
+        self._refile_open_survey()
         self.state.note_disk()
         from ..core import editlock
         editlock.acquire(self.state.project.path)
@@ -586,6 +588,82 @@ class MainWindow(QtWidgets.QMainWindow):
         from .hub_link import hub_link
         hub_link().kick()                 # every other computer gets it within seconds
         return True
+
+    def _refile_open_survey(self):
+        """A survey whose customer or site was changed after it was saved (or that was saved into another
+        site's folder) moves into its own site's folder, so it never shares a folder and its files with
+        another site's survey."""
+        from ..core import editlock, library as L
+        p = self.state.project
+        roots = self.pages["projects"]._roots()
+        try:
+            if not L.misfiled_target(L.read_survey(p.path), roots):
+                return
+            old = p.path
+            editlock.release(old)
+            p.close()                                  # let go of its surfaces (Windows can't move open files)
+            new = L.refile(old, roots)
+        except Exception as exc:  # noqa: BLE001
+            self.state.status.emit(f"Saved, but could not move it into its site's folder: {exc}")
+            return
+        if new == old:
+            return
+        if getattr(self, "_closing", False):
+            p.path = new
+        else:
+            self.state.dirty = False
+            self.load(new)                             # everything open now reads the moved files
+        self.state.status.emit(f"Moved into its site's folder: {os.path.dirname(new)}")
+        self.pages["projects"].scan()
+
+    def tidy_library(self):
+        """Move every survey that sits in another customer's or site's folder into its own."""
+        from ..core import editlock, library as L
+        page = self.pages["projects"]
+        roots = page._roots()
+        cur = os.path.normcase(os.path.abspath(self.state.project.path)) if self.state.project.path else ""
+        wrong = [s_ for s_ in page.lib.surveys if L.misfiled_target(s_, roots)]
+        if not wrong:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Every survey is already in its own site's folder.")
+            return
+        rows = "".join(f"<li><b>{s_.customer} › {s_.site}</b> ({s_.date}) is in "
+                       f"<i>{os.path.relpath(s_.folder, L._root_of(s_.path, roots))}</i></li>" for s_ in wrong[:30])
+        more = f"<p>…and {len(wrong) - 30} more.</p>" if len(wrong) > 30 else ""
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME, f"<p>{len(wrong)} survey{'s' * (len(wrong) != 1)} sit in another site's folder:"
+                                f"</p><ul>{rows}</ul>{more}<p>Move each into its own site's folder? A survey that "
+                                "shares its folder with another one gets its own copy of its surface, photo map "
+                                "and point cloud; photos stay where they are.</p>") != QtWidgets.QMessageBox.Yes:
+            return
+        if cur and any(os.path.normcase(s_.path) == cur for s_ in wrong):
+            if self.state.dirty and not self.save_project():
+                return
+        done, skipped = 0, []
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            for s_ in wrong:
+                if os.path.normcase(s_.path) == cur:
+                    self._refile_open_survey()
+                    done += 1
+                    continue
+                who = editlock.holder(s_.path)
+                if who:
+                    skipped.append(f"{s_.site} ({s_.date}): open on {editlock.describe(who)}")
+                    continue
+                try:
+                    L.refile(s_.path, roots)
+                    done += 1
+                except Exception as exc:  # noqa: BLE001
+                    skipped.append(f"{s_.site} ({s_.date}): {exc}")
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        page.scan()
+        from .hub_link import hub_link
+        hub_link().kick()
+        msg = f"Moved {done} survey{'s' * (done != 1)} into {'their' if done != 1 else 'its'} site's folder."
+        if skipped:
+            msg += "\n\nLeft where they are:\n" + "\n".join(skipped)
+        QtWidgets.QMessageBox.information(self, APP_NAME, msg)
 
     def save_project_as(self) -> bool:
         p = self.state.project
@@ -755,6 +833,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "matplotlib, pyqtgraph, laspy, ReportLab and openpyxl. Typeface: Inter (SIL Open Font License)."))
 
     def closeEvent(self, ev):
+        self._closing = True
+        try:
+            self._close_event(ev)
+        finally:
+            self._closing = False
+
+    def _close_event(self, ev):
         proc = self.pages["process"]
         if proc.is_processing():
             box = QtWidgets.QMessageBox(self)

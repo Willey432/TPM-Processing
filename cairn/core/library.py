@@ -102,6 +102,7 @@ class SurveyInfo:
     quality: dict = field(default_factory=dict)     # the point cloud's grade and figures (core/quality)
     lat: float | None = None        # centre of the photos (for matching new photos to a site)
     lon: float | None = None
+    site_saved: bool = False        # the site was typed in (not taken from the survey's name)
 
     @property
     def section_label(self) -> str:
@@ -232,6 +233,7 @@ def read_survey(path: str) -> SurveyInfo:
     try:
         info.name = p.name
         info.customer, info.site = p.customer_site()
+        info.site_saved = bool((p.report.site or "").strip())
         dated = p.report.survey_date or any(m.timestamp for m in p.images)
         info.date = p.survey_date() if dated else (p.created or "")[:10]
         info.n_images = len(p.images)
@@ -523,7 +525,7 @@ class Library:
                     continue
                 key = os.path.normcase(os.path.abspath(p))
                 hit = idx.get(key)
-                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "run_s" in hit:
+                if hit and abs(hit.get("mtime", 0) - mt) < 1e-6 and "site_saved" in hit:
                     info = SurveyInfo(**{k_: v for k_, v in hit.items() if k_ in SurveyInfo.__dataclass_fields__})
                 else:
                     info = read_survey(p)
@@ -806,3 +808,126 @@ def attach_results(project, source: str, copy: bool = True, cell: float | None =
     project.ortho_path = found.get("ortho", project.ortho_path)
     project.cloud_path = found.get("cloud", project.cloud_path)
     return found
+
+
+# ------------------------------------------------------------------ refiling
+def _root_of(path: str, roots) -> str:
+    """The library folder ``path`` is inside (the deepest one), else ''."""
+    p = os.path.normcase(os.path.abspath(path))
+    best = ""
+    for r in roots or ():
+        if not r:
+            continue
+        rr = os.path.normcase(os.path.abspath(r)).rstrip(os.sep) + os.sep
+        if p.startswith(rr) and len(rr) > len(best):
+            best = os.path.abspath(r)
+    return best
+
+
+def misfiled_target(info: SurveyInfo, roots) -> str:
+    """The folder a survey belongs in when it sits in another customer's or site's folder ('' when it is
+    filed right, isn't in the library, or has no customer and site to be filed under).
+
+    A survey's customer and site come from what is saved in it, so one that was saved into another site's
+    folder (or whose site was changed after saving) shows under its own site while its files sit with the
+    other site's: "Open folder" went to the wrong site, and two surveys sharing a folder share its files."""
+    if info.error or not (info.customer.strip() and info.site.strip() and info.site_saved):
+        return ""
+    root = _root_of(info.path, roots)
+    if not root:
+        return ""
+    parts = os.path.relpath(info.folder, root).split(os.sep)
+    if (len(parts) >= 3 and norm(parts[0]) == norm(folder_name(info.customer, "No customer"))
+            and norm(parts[1]) == norm(folder_name(info.site, "Site"))):
+        return ""
+    day = info.date or os.path.basename(info.folder)
+    return survey_dir(root, info.customer, info.site, day, info.section_label)
+
+
+_PATH_ATTRS = ("images_dir", "dsm_path", "dtm_path", "ortho_path", "cloud_path", "odm_dir", "checkpoints_path")
+
+
+def refile(path: str, roots) -> str:
+    """Move a misfiled survey into its own site's folder; returns its project file's new path (the same
+    path when nothing had to move). A survey alone in its folder moves with the whole folder; one sharing
+    its folder with another survey takes copies of its own surfaces, photo map and point cloud (the photos
+    stay where they are), so the two never share files again."""
+    import shutil
+    from .project import Project
+    path = os.path.abspath(path)
+    info = read_survey(path)
+    target = misfiled_target(info, roots)
+    if not target:
+        return path
+    old = info.folder
+    others = [f for f in os.listdir(old) if is_project_file(f)
+              and os.path.normcase(os.path.join(old, f)) != os.path.normcase(path)]
+    p = Project.load(path)
+    try:
+        prefix = os.path.normcase(old.rstrip(os.sep) + os.sep)
+
+        def under(x: str) -> bool:
+            return bool(x) and os.path.normcase(os.path.abspath(x)).startswith(prefix)
+
+        def moved(x: str) -> str:
+            return os.path.join(target, os.path.relpath(os.path.abspath(x), old)) if under(x) else x
+
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if not others:
+            if os.path.isdir(target):
+                for e in os.listdir(old):
+                    shutil.move(os.path.join(old, e), os.path.join(target, e))
+                os.rmdir(old)
+            else:
+                shutil.move(old, target)
+            remap = moved
+        else:
+            os.makedirs(target, exist_ok=True)
+            copied = set()
+            for k in ("dsm_path", "dtm_path", "ortho_path", "cloud_path", "checkpoints_path"):
+                src = getattr(p, k)
+                if under(src) and os.path.isfile(src):
+                    dst = moved(src)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(src, dst)
+                    copied.add(os.path.normcase(os.path.abspath(src)))
+            for ext in ("", ".bak"):
+                if os.path.exists(path + ext):
+                    shutil.move(path + ext, os.path.join(target, os.path.basename(path) + ext))
+            try:
+                os.remove(path + ".editing")
+            except OSError:
+                pass
+
+            def remap(x: str) -> str:
+                return moved(x) if x and os.path.normcase(os.path.abspath(x)) in copied else x
+        for k in _PATH_ATTRS:
+            setattr(p, k, remap(getattr(p, k)))
+        for m in p.images:
+            m.path = remap(m.path)
+        for q in p.stockpiles:
+            if getattr(q, "reference_path", ""):
+                q.reference_path = remap(q.reference_path)
+        p.report.logo_path = remap(p.report.logo_path)
+        p.cutfill.reference_path = remap(p.cutfill.reference_path)
+        new = os.path.join(target, os.path.basename(path))
+        p.save(new)
+    finally:
+        p.close()
+    _prune_up(old, _root_of(old, roots))
+    return new
+
+
+def _prune_up(folder: str, root: str):
+    """Remove folders left empty by a move, up to (not including) the site's folder."""
+    for _ in range(2):
+        if not folder or not root or os.path.normcase(folder) == os.path.normcase(root):
+            return
+        try:
+            if os.path.isdir(folder):
+                if os.listdir(folder):
+                    return
+                os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)

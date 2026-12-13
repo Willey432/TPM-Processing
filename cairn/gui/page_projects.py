@@ -1426,6 +1426,12 @@ class ProjectsPage(QtWidgets.QWidget):
         elif key[0] == "site":
             self.lib.places = [pl for pl in self.lib.places
                                if not (L.norm(pl[0]) == L.norm(key[1]) and L.norm(pl[1]) == L.norm(key[2]))]
+        batch = (getattr(self.window(), "pages", {}) or {}).get("batch")
+        if batch is not None:                    # off the queue and the Status page too, on every computer
+            try:
+                batch.forget_surveys(paths=[sv.path for sv in surveys], folders=folders)
+            except Exception:  # noqa: BLE001
+                pass
         recent = [r for r in as_list(settings().value("recent", []))
                   if not under(r) and os.path.normcase(os.path.abspath(r)) not in gone]
         settings().setValue("recent", recent)

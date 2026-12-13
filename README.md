@@ -653,3 +653,13 @@ ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), pdf.js for the phone's report view
 `cairn/gui/fonts/OFL.txt`). **OpenDroneMap is AGPL-3.0.** TPM Processing calls it as a
 separate program (also over the network, as NodeODM) and doesn't include or link its code. If you sell or
 distribute TPM Processing, keep it that way, and include these license notices.
+
+### A survey in another site's folder
+
+A survey's customer and site come from what is saved in it. One saved into another site's folder (or
+whose site was changed after it was saved) showed under its own site while its files sat with the other
+site's, so "Open folder" opened the wrong site, and two surveys sharing a folder could show each other's
+surface. Since 0.48.0, saving a survey whose customer or site changed moves it into its own site's folder,
+and **File › Put surveys in their own site folders…** lists the surveys already in the wrong place and
+moves them (a survey sharing its folder gets its own copy of its surface, photo map and point cloud;
+photos stay where they are; surveys open on another computer are left for later).

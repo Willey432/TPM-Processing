@@ -289,6 +289,12 @@ class BatchPage(QtWidgets.QWidget):
         self.btn_clear_failed.clicked.connect(self.clear_failed)
         self.btn_clear_failed.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
         cards.addWidget(self.btn_clear_failed, 0, QtCore.Qt.AlignVCenter)
+        self.btn_clear_deleted = QtWidgets.QPushButton("Clear deleted surveys")
+        self.btn_clear_deleted.setToolTip("Take every survey that is no longer in the library off the queue and "
+                                          "the Status page (here, on the server and on the other computers).")
+        self.btn_clear_deleted.clicked.connect(self.clear_deleted)
+        self.btn_clear_deleted.setSizePolicy(QtWidgets.QSizePolicy.Maximum, QtWidgets.QSizePolicy.Fixed)
+        cards.addWidget(self.btn_clear_deleted, 0, QtCore.Qt.AlignVCenter)
         root.addLayout(cards)
 
         from .server_panel import ServerPanel, server_mode
@@ -1090,6 +1096,66 @@ class BatchPage(QtWidgets.QWidget):
             self._dismiss(n)
         self._dirty = True
         self._srv_sig = None
+
+    def forget_surveys(self, paths=(), folders=()) -> int:
+        """Take deleted surveys off the queue and the live notes (so the Status page drops them too), on
+        this computer, the server and the other computers. With no ``paths`` / ``folders``: every survey
+        whose project file is gone (runs still going on another computer stay: they come back anyway).
+        A run of a deleted survey that is processing now is cancelled. Returns how many entries went."""
+        from ..core import livestatus as LS
+        from .liveboard import TASK, board
+        nc = os.path.normcase
+        named = {nc(os.path.abspath(p)) for p in paths if p}
+        dirs = [nc(os.path.abspath(f)).rstrip(os.sep) + os.sep for f in folders if f]
+        explicit = bool(named or dirs)
+
+        def deleted(path: str) -> bool:
+            if not path or path.startswith(TASK):
+                return False
+            n = nc(os.path.abspath(path))
+            if explicit:
+                return n in named or any(n.startswith(d) for d in dirs)
+            return not os.path.exists(path)
+
+        gone = 0
+        with self.q.lock:
+            jobs = list(self.q.jobs)
+        for j in jobs:
+            ref = j.project_path or ""
+            hit = deleted(ref) if ref else (explicit and deleted(os.path.join(j.out_dir, "x")))
+            if not hit:
+                continue
+            if j.status in B.ACTIVE + ("queued", "held"):
+                if not explicit and j.status in B.ACTIVE:
+                    continue
+                self.runner.cancel(j.id)
+                QtCore.QTimer.singleShot(8000, lambda jid=j.id: self._remove_id(jid))
+            self._remove_id(j.id)
+            gone += 1
+        notes = list(board().notes.values())
+        try:                                     # also the notes on disk the board hasn't read yet
+            seen = {nc(n.get("path") or "") for n in notes}
+            notes += [n for k, n in LS.read_all(board().roots()).items() if k not in seen]
+        except Exception:  # noqa: BLE001
+            pass
+        for note in notes:
+            path = note.get("path") or ""
+            if not deleted(path):
+                continue
+            if not explicit and note.get("status") in LS.ACTIVE and not LS.is_quiet(note):
+                continue
+            board().dismiss(note)
+            gone += 1
+        self._dirty = True
+        self._srv_sig = None
+        return gone
+
+    def clear_deleted(self):
+        n = self.forget_surveys()
+        QtWidgets.QMessageBox.information(
+            self, "Clear deleted surveys",
+            f"Took {n} entr{'ies' if n != 1 else 'y'} of deleted surveys off the queue and the Status page."
+            if n else "Nothing to clear: every survey on the queue and the Status page is still in the library.")
 
     def _job_menu(self, jid, gpos):
         self._sel_id = jid
