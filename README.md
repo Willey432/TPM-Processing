@@ -663,3 +663,12 @@ surface. Since 0.48.0, saving a survey whose customer or site changed moves it i
 and **File › Put surveys in their own site folders…** lists the surveys already in the wrong place and
 moves them (a survey sharing its folder gets its own copy of its surface, photo map and point cloud;
 photos stay where they are; surveys open on another computer are left for later).
+
+### Deleting surveys
+
+Deleting a customer, site, section or survey on the Projects page (after typing the code shown) takes it
+off this computer, the server and every other computer, and off the Processing queue and the Status page.
+On the server it goes into a hidden trash folder for 7 days, in case it was deleted by mistake, and is then
+deleted for good, freeing the space; photos moved to the archive drive go with it. Server tray ›
+**Empty deleted surveys now…** frees the space at once. For surveys deleted before 0.48.0, Processing
+queue › **Clear deleted surveys** takes their leftover entries off the queue and the Status page.

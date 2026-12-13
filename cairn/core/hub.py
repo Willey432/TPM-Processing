@@ -224,6 +224,93 @@ def to_trash(root: str, rel: str) -> str:
     return dst
 
 
+TRASH_KEEP_S = 7 * 24 * 3600     # deleted surveys stay this long in the server's trash, then they are gone
+
+
+def _photos_outside(folder: str) -> list[str]:
+    """Photo folders a survey in ``folder`` points to outside its own folder (moved to the archive drive)."""
+    out = []
+    try:
+        names = [f for f in os.listdir(folder) if f.lower().endswith(PROJECT_EXTS)]
+    except OSError:
+        return out
+    inside = os.path.normcase(os.path.abspath(folder)).rstrip(os.sep) + os.sep
+    for n in names:
+        try:
+            with open(os.path.join(folder, n), encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            continue
+        v = d.get("images_dir") or ""
+        if not v:
+            continue
+        p = os.path.abspath(v if os.path.isabs(v) else os.path.join(folder, v))
+        if not os.path.normcase(p).startswith(inside) and os.path.isdir(p):
+            out.append(p)
+    return out
+
+
+def to_trash_with_photos(root: str, rel: str, photo_roots=()) -> str:
+    """``to_trash``, and a survey's photos moved to the archive drive go to that drive's trash with it
+    (only photos inside one of ``photo_roots``, never anything else)."""
+    src = safe_join(root, rel)
+    photos = _photos_outside(src) if os.path.isdir(src) else []
+    dst = to_trash(root, rel)
+    for p in photos:
+        for pr in photo_roots or ():
+            pr = os.path.abspath(pr)
+            if os.path.normcase(p).startswith(os.path.normcase(pr).rstrip(os.sep) + os.sep):
+                try:
+                    to_trash(pr, os.path.relpath(p, pr).replace(os.sep, "/"))
+                except (OSError, ValueError):
+                    pass
+                break
+    return dst
+
+
+def _size(path: str) -> int:
+    n = 0
+    for cur, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                n += os.path.getsize(os.path.join(cur, f))
+            except OSError:
+                pass
+    return n
+
+
+def trash_size(roots) -> int:
+    return sum(_size(os.path.join(r, TRASH)) for r in roots if r and os.path.isdir(os.path.join(r, TRASH)))
+
+
+def empty_trash(roots, keep_s: float = TRASH_KEEP_S, now: float | None = None) -> int:
+    """Delete for good what has been in the servers' trash longer than ``keep_s`` (0: everything).
+    Returns the bytes freed."""
+    now = time.time() if now is None else now
+    freed = 0
+    for r in roots or ():
+        t = os.path.join(r, TRASH) if r else ""
+        if not t or not os.path.isdir(t):
+            continue
+        for e in os.scandir(t):
+            try:
+                age = now - datetime.strptime(e.name, "%Y-%m-%d %H%M%S").timestamp()
+            except ValueError:
+                try:
+                    age = now - e.stat().st_mtime
+                except OSError:
+                    continue
+            if age < keep_s:
+                continue
+            n = _size(e.path) if e.is_dir() else e.stat().st_size
+            try:
+                shutil.rmtree(e.path) if e.is_dir() else os.remove(e.path)
+                freed += n
+            except OSError:
+                pass
+    return freed
+
+
 def check_token(given: str, expected: str) -> bool:
     return bool(expected) and hmac.compare_digest((given or "").strip(), expected.strip())
 

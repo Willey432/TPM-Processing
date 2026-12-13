@@ -58,3 +58,26 @@ def test_surveys_outside_the_library_or_without_a_site_stay(tmp_path):
     assert L.refile(out, [root]) == out
     nosite = _survey(os.path.join(root, "Acme", "North Pit", "x"), "Acme", "", "2026-05-01")
     assert L.refile(nosite, [root]) == nosite
+
+
+def test_server_trash_takes_archived_photos_and_empties_after_a_week(tmp_path):
+    import json
+    import time
+    from cairn.core import hub as H
+    root, photos = tmp_path / "lib", tmp_path / "ext" / "Photos"
+    sv = root / "Acme" / "Pit" / "Stockpiles" / "2026-01-01"
+    sv.mkdir(parents=True)
+    ph = photos / "Acme" / "Pit" / "Stockpiles" / "2026-01-01" / "Images"
+    ph.mkdir(parents=True)
+    (ph / "a.jpg").write_bytes(b"x" * 1000)
+    (sv / "s.tpm").write_text(json.dumps({"images_dir": str(ph)}))
+    other = photos / "Other" / "Images"
+    other.mkdir(parents=True)
+    (other / "b.jpg").write_bytes(b"y")
+    H.to_trash_with_photos(str(root), "Acme/Pit/Stockpiles/2026-01-01", [str(photos)])
+    assert not sv.exists() and not ph.exists() and (other / "b.jpg").exists()
+    roots = [str(root), str(photos)]
+    assert H.trash_size(roots) >= 1000
+    assert H.empty_trash(roots) == 0                                       # kept for a week
+    assert H.empty_trash(roots, now=time.time() + 8 * 24 * 3600) >= 1000    # then gone
+    assert H.trash_size(roots) == 0

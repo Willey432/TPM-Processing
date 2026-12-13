@@ -70,6 +70,7 @@ class ServerApp(QtCore.QObject):
         self.tray.show()
         self.timer = QtCore.QTimer(self, interval=120_000, timeout=self._watch)
         self.archive_timer = QtCore.QTimer(self, interval=3 * 3600_000, timeout=self.archive_now)
+        self.trash_timer = QtCore.QTimer(self, interval=3600_000, timeout=lambda: self.empty_trash(now=False))
 
     # ---- starting
     def start(self):
@@ -77,6 +78,8 @@ class ServerApp(QtCore.QObject):
         threading.Thread(target=self._check_odm, daemon=True).start()
         self.timer.start()
         self.archive_timer.start()
+        self.trash_timer.start()
+        QtCore.QTimer.singleShot(5 * 60_000, lambda: self.empty_trash(now=False))
         QtCore.QTimer.singleShot(10 * 60_000, self.archive_now)
         from ..core import archive as AR
         a = AR.load()
@@ -176,6 +179,7 @@ class ServerApp(QtCore.QObject):
         m.addAction("Projects folder…", self.pick_folder)
         m.addAction("Archive drive (older surveys and photos)…", self.archive_settings)
         m.addAction("Move to the archive now", self.archive_now)
+        m.addAction("Empty deleted surveys now…", lambda: self.empty_trash(now=True))
         m.addSeparator()
         m.addAction("Check for updates now", self.updater.check_now)
         m.addAction("GitHub access token…", self.set_token)
@@ -262,6 +266,38 @@ class ServerApp(QtCore.QObject):
             self._archiving = False
             self.status_changed.emit()
         threading.Thread(target=go, daemon=True, name="tpm-archive").start()
+
+    def _trash_roots(self) -> list[str]:
+        if self.srv is None:
+            return []
+        roots = [self.srv.app.root] + list(self.srv.app.extra_roots)
+        from ..core import archive as AR
+        a = AR.load()
+        if a.folder:
+            roots.append(a.photos_dir)
+        return roots
+
+    def empty_trash(self, now: bool = False):
+        """Surveys deleted on the computers wait 7 days in the server's trash (in case one was deleted by
+        mistake), then go for good. ``now``: ask, then empty it at once."""
+        from ..core import hub as H
+        roots = self._trash_roots()
+        if now:
+            size = H.trash_size(roots)
+            if not size:
+                QtWidgets.QMessageBox.information(None, NAME, "Nothing deleted is waiting: the trash is empty.")
+                return
+            if QtWidgets.QMessageBox.question(
+                    None, NAME, f"Deleted surveys take {size / 1e9:,.1f} GB on this PC. Delete them for good "
+                                "now? They can't be brought back after this.") != QtWidgets.QMessageBox.Yes:
+                return
+
+        def go():
+            freed = H.empty_trash(roots, keep_s=0 if now else H.TRASH_KEEP_S)
+            if freed:
+                self.archive_status = f"Freed {freed / 1e9:,.1f} GB of deleted surveys."
+                self.status_changed.emit()
+        threading.Thread(target=go, daemon=True, name="tpm-trash").start()
 
     def archive_settings(self):
         from ..core import archive as AR

@@ -1142,8 +1142,16 @@ def _hub_delete(h: Handler):
     src = _hub_rel(h, rel)
     root = next((r for r in [h.app.root] + list(h.app.extra_roots)
                  if os.path.normcase(src).startswith(os.path.normcase(os.path.abspath(r)) + os.sep)), h.app.root)
+    photo_roots = []
+    try:                                     # photos moved to the archive drive go with the survey
+        from ..core import archive as AR
+        a = AR.load()
+        if a.folder:
+            photo_roots.append(a.photos_dir)
+    except Exception:  # noqa: BLE001
+        pass
     try:
-        H.to_trash(root, rel)
+        H.to_trash_with_photos(root, rel, photo_roots)
     except ValueError as exc:
         raise HttpError(400, str(exc)) from None
     h.app.hub_changed()
