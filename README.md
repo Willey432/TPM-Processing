@@ -216,6 +216,15 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+### 3D and toe points on the phone
+
+Open a survey and tap **3D** (whole site) or a pile's **3D** button. Drag with one finger to turn, pinch to zoom,
+two fingers to move. Each toe point of the outline is a dot: green is at ground level, amber is above the
+ground (the outline is up on the pile), blue is below it (in a rut or hole). Tap a dot to see how far off it is.
+The pile's card lists the counts, and **Move flagged points to the ground** moves them out (or in) to where the
+ground is and works out the volume again. The ground is judged from a plane fitted to the yard just outside the
+pile; points within 0.15 m (about half a foot) count as at ground level. Flagged points also show on the map.
+
 ## Three pieces: Server app, laptop app, web portal
 
 | Where | What to install | What it does |
@@ -649,7 +658,7 @@ The product name is set in one place: `cairn/__init__.py` (`APP_NAME`).
 
 TPM Processing's own code is yours. It uses: Qt for Python / PySide6 (LGPL-3.0), NumPy/SciPy/matplotlib (BSD),
 rasterio/GDAL (BSD/MIT), PROJ/pyproj (MIT), shapely (BSD), pyqtgraph (MIT), laspy/lazrs (BSD/Apache-2.0),
-ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), pdf.js for the phone's report viewer (Apache-2.0, see `cairn/web/static/pdfjs-LICENSE.txt`), and the Inter typeface (SIL Open Font License 1.1, see
+ReportLab (BSD), openpyxl (MIT), ezdxf (MIT), pdf.js for the phone's report viewer (Apache-2.0, see `cairn/web/static/pdfjs-LICENSE.txt`), three.js for the phone's 3D view (MIT, see `cairn/web/static/three-LICENSE.txt`), and the Inter typeface (SIL Open Font License 1.1, see
 `cairn/gui/fonts/OFL.txt`). **OpenDroneMap is AGPL-3.0.** TPM Processing calls it as a
 separate program (also over the network, as NodeODM) and doesn't include or link its code. If you sell or
 distribute TPM Processing, keep it that way, and include these license notices.

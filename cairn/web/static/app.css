@@ -195,3 +195,15 @@ table.t tr:last-child td { border-bottom: 0; }
   display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .viewer .vbody canvas, .viewer .vbody img { max-width: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
 .viewer .vhead a.btn { text-decoration: none; }
+/* toe points (ground check) and the 3D view */
+.toes { margin-top: 12px; }
+.toelist { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.toe { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.toe i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 1.5px #fff; }
+.v3d .v3body { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; }
+.v3d .v3body canvas { display: block; }
+.v3d .v3legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; border-top: 1px solid var(--line, rgba(127,127,127,.25)); }
+.v3d .v3info { position: absolute; left: 12px; right: 12px; bottom: calc(52px + env(safe-area-inset-bottom)); padding: 10px 12px; border-radius: 10px;
+  background: rgba(0,0,0,.78); color: #fff; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.v3d .v3info.hidden { display: none; }
+.v3d .v3legend { padding-bottom: max(8px, env(safe-area-inset-bottom)); }

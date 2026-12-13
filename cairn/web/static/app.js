@@ -572,6 +572,17 @@ const MAP = {
         break;
       }
     }
+    const gc = this.gc;
+    if (gc && !this.edit) for (const p of sv.piles) {
+      const r = gc.piles[String(p.id)];
+      if (!r || (!r.high && !r.low)) continue;
+      for (const t of r.points) {
+        if (t.status !== "high" && t.status !== "low") continue;
+        const [px, py] = this.w2s(t.x, t.y);
+        c.beginPath(); c.arc(px, py, 5, 0, 7); c.fillStyle = TOE_CSS[t.status] || TOE_CSS.unknown; c.fill();
+        c.lineWidth = 1.5; c.strokeStyle = "#fff"; c.stroke();
+      }
+    }
     if (this.edit) {
       const pts = this.edit.poly;
       c.lineWidth = 2;
@@ -629,7 +640,7 @@ async function openSurvey(id) {
       <div class="mapwrap"><canvas></canvas>
         <div class="tools"><div class="seg" id="modes">
           <button data-m="select" class="on">Select</button><button data-m="find">Find piles</button><button data-m="draw">Draw</button></div>
-          <div class="seg"><button id="fitb" title="Whole site">⤢</button></div></div>
+          <div class="seg"><button id="fitb" title="Whole site">⤢</button><button id="b3d" title="3D view">3D</button></div></div>
         <div class="hint hidden" id="hint"></div></div>
       <div class="panel" id="panel"></div></div></div>`;
   $("#back").onclick = () => go(S.lastList || "projects");
@@ -640,6 +651,8 @@ async function openSurvey(id) {
   if (!MAP._ro) { MAP._ro = new ResizeObserver(() => MAP.on && MAP.resize()); }
   MAP._ro.observe(MAP.canvas.parentElement);
   $("#fitb").onclick = () => { if (sv.map) MAP.fit(MAP.sv.map.bounds); MAP.draw(); };
+  $("#b3d").onclick = () => open3D(MAP.sel);
+  loadGround();
   main.querySelectorAll("#modes button").forEach((b) => b.onclick = () => setMode(b.dataset.m));
   bindGestures(MAP.canvas);
   renderPanel();
@@ -668,6 +681,7 @@ async function change(path, body, msg) {
     MAP.sv = sv;
     S.surveys = [];          // lists are read again next time
     renderPanel(); MAP.draw();
+    loadGround();
     return true;
   } catch (e) { toast(e.message, 4000); return false; } finally { done(); }
 }
@@ -858,7 +872,8 @@ function renderPanel() {
       <label class="f">Material</label><select id="qm">${sv.materials.map((m) => `<option ${m === q.material ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
       <div class="row" style="margin-top:10px"><div><div class="muted small">Volume</div><b>${esc(q.volume || "—")}</b></div>
         <div style="margin-left:18px"><div class="muted small">Weight</div><b>${esc(q.mass || "—")}</b></div></div>
-      <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
+      ${toeCard(q)}
+      <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><button class="btn" id="q3" style="margin-left:8px">3D</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
     <h2>Piles</h2>
     ${sv.piles.length ? `<div class="list">${sv.piles.map((p) => `<div class="pile ${p.id === MAP.sel ? "on" : ""}" data-id="${p.id}">
       <span class="sw" style="background:${esc(p.color)}"></span><div style="min-width:0"><div><b>${esc(p.name)}</b></div><div class="muted small">${esc(p.material)}</div></div>
@@ -893,6 +908,8 @@ function renderPanel() {
     $("#qn").onchange = (e) => change("/api/pile", { pile: q.id, name: e.target.value });
     $("#qm").onchange = (e) => change("/api/pile", { pile: q.id, material: e.target.value });
     $("#qe").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.edit = { id: q.id, poly: thin(q.polygon) }; zoomTo(q, 0.6); hint(); MAP.draw(); };
+    $("#q3").onclick = () => open3D(q.id);
+    if ($("#qsnap")) $("#qsnap").onclick = () => snapToes(q);
     $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
   }
   if ($("#psent")) $("#psent").onclick = async () => {
@@ -924,7 +941,86 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   openFile(a.dataset.file, a.dataset.name);
 });
-window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); });
+window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); if (V3.el) close3D(true); });
+const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", unknown: "#9a9a9a" };
+const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", unknown: "no ground to compare" };
+
+// how far a toe point is off the ground, in the survey's length unit (feet or metres)
+function offText(t) {
+  if (t.dz_m == null) return "no ground nearby to compare";
+  const u = MAP.sv.units || {}, k = u.m_per_length || 1, name = u.length || "m";
+  const v = Math.abs(t.dz_m) / k;
+  return t.status === "ok" ? `within ${(MAP.gc.tol_m / k).toFixed(2)} ${name} of the ground`
+    : `${v.toFixed(2)} ${name} ${t.dz_m > 0 ? "above" : "below"} the ground`;
+}
+
+async function loadGround() {
+  const sv = MAP.sv;
+  if (!sv || !sv.map || !sv.piles.length) { MAP.gc = null; return; }
+  try { const gc = await api("/api/groundcheck?id=" + encodeURIComponent(sv.id)); if (MAP.sv === sv) { MAP.gc = gc; renderPanel(); MAP.draw(); } }
+  catch (e) { MAP.gc = null; }
+}
+
+function toeCard(q) {
+  const r = MAP.gc && MAP.gc.piles[String(q.id)];
+  if (!r) return MAP.sv.map ? `<div class="toes muted small">Checking toe points…</div>` : "";
+  const off = r.high + r.low;
+  const dot = (s, n) => n ? `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${n} ${TOE_WORDS[s]}</span>` : "";
+  return `<div class="toes"><div class="muted small">Toe points</div>
+    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("unknown", r.unknown)}</div>
+    ${off ? `<button class="btn primary" id="qsnap" style="margin-top:8px;width:100%">Move ${off} flagged point${off > 1 ? "s" : ""} to the ground</button>` : ""}</div>`;
+}
+
+async function snapToes(q) {
+  const r = MAP.gc && MAP.gc.piles[String(q.id)];
+  const n = r ? r.high + r.low : 0;
+  if (!n || !(await confirmSheet("Move toe points", `Move ${n} point${n > 1 ? "s" : ""} of ${q.name} onto the ground nearby? The volume is worked out again.`, "Move them"))) return;
+  if (await change("/api/pile/snap-toes", { pile: q.id }, "Moving toe points…")) toast("Toe points moved to the ground");
+}
+
+const V3 = { el: null, view: null };
+function close3D(fromBack) {
+  if (!V3.el) return;
+  if (V3.view) V3.view.close();
+  V3.el.remove(); V3.el = null; V3.view = null;
+  if (!fromBack && history.state && history.state.tpm3d) history.back();
+}
+async function open3D(pileId) {
+  const sv = MAP.sv;
+  if (!sv.map) { toast("This survey has no surface yet."); return; }
+  close3D();
+  const q = sv.piles.find((p) => p.id === pileId);
+  const v = h(`<div class="viewer v3d"><div class="vhead">
+      <button class="btn" id="v3close">‹ Close</button><div class="vname">${esc(q ? q.name : place(sv))} · 3D</div>
+      ${q ? '<button class="btn" id="v3all">Whole site</button>' : ""}</div>
+    <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div></div>
+    <div class="v3legend small">${["ok", "high", "low"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
+    <div class="v3info hidden"></div></div>`);
+  document.body.appendChild(v);
+  V3.el = v;
+  history.pushState({ tpm3d: 1 }, "");
+  $("#v3close", v).onclick = () => close3D();
+  if (q) $("#v3all", v).onclick = () => open3D(null);
+  const body = $(".v3body", v), info = $(".v3info", v);
+  try {
+    const [terrain, mod] = await Promise.all([
+      api(`/api/terrain?id=${encodeURIComponent(sv.id)}${q ? "&pile=" + q.id : ""}`), import("/view3d.js")]);
+    if (!MAP.gc) await loadGround();
+    if (V3.el !== v) return;
+    body.innerHTML = "";
+    V3.view = await mod.open3d(body, { terrain, check: MAP.gc, piles: sv.piles, sel: pileId,
+      onPick: (d) => {
+        if (!d) { info.classList.add("hidden"); return; }
+        const t = d.point;
+        info.innerHTML = `<b>${esc(d.pile.name)}</b>, point ${t.i + 1}: <span style="color:${TOE_CSS[t.status]}">●</span> ${esc(offText(t))}`
+          + (t.move && (t.status === "high" || t.status === "low") ? ` <button class="btn small" id="v3snap">Move flagged points</button>` : "");
+        info.classList.remove("hidden");
+        const b = $("#v3snap", info);
+        if (b) b.onclick = async () => { const p = d.pile; close3D(); await snapToes(p); };
+      } });
+  } catch (e) { body.innerHTML = `<div class="err" style="padding:24px">${esc(e.message)}</div>`; }
+}
+
 const VIEWER = { el: null };
 
 function closeFile(fromBack) {

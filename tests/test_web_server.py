@@ -132,3 +132,28 @@ def test_desktop_sees_the_phone_editing(site):
     assert h and h["web"] and "Sam on a phone or tablet" in editlock.describe(h)
     assert c("/api/close", {"id": sid})[0] == 200
     assert editlock.holder(site["tpm"]) is None
+
+
+def test_3d_terrain_and_toe_check(site):
+    import base64
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = c("/api/surveys")[1]["surveys"][0]["id"]
+    q = urllib.parse.quote(sid)
+    st, sv = c("/api/survey?id=" + q)
+    pid = sv["piles"][0]["id"]
+    assert sv["units"]["length"] and sv["units"]["m_per_length"] > 0
+    st, t = c(f"/api/terrain?id={q}&pile={pid}")
+    assert st == 200 and len(base64.b64decode(t["z"])) == 4 * t["rows"] * t["cols"] and t["zmax"] >= t["zmin"]
+    st, jpg = c(t["texture"])
+    assert st == 200 and jpg[:2] == b"\xff\xd8"
+    st, whole = c(f"/api/terrain?id={q}")
+    assert st == 200 and whole["bounds"][2] - whole["bounds"][0] >= t["bounds"][2] - t["bounds"][0]
+    st, g = c("/api/groundcheck?id=" + q)
+    assert st == 200 and str(pid) in g["piles"]
+    r = g["piles"][str(pid)]
+    assert r["ok"] + r["high"] + r["low"] + r["unknown"] == len(r["points"])
+    st, sv2 = c("/api/pile/snap-toes", {"id": sid, "pile": pid})
+    assert st == 200 and "moved" in sv2
+    st, js = c("/view3d.js")
+    assert st == 200

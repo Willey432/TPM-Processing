@@ -15,6 +15,7 @@ import json
 import math
 import mimetypes
 import os
+import urllib.parse
 import secrets
 import socket
 import sys
@@ -26,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("text/javascript", ".js")         # (Windows' own list sometimes says text/plain)
 mimetypes.add_type("application/manifest+json", ".webmanifest")   # pdf.js (Windows may not know .mjs)
 
 from .. import APP_NAME, __version__
@@ -439,7 +441,8 @@ def _survey_json(app: App, p, who: str) -> dict:
     u = p.unit_system
     out = {"id": app.sid(p.path), "name": p.name, "customer": p.report.customer, "site": p.report.site,
            "section": p.report.section or "Stockpiles", "date": p.survey_date(), "work": p.report.work,
-           "piles_checked": p.report.piles_checked, "units": {"volume": u.volume, "mass": u.mass},
+           "piles_checked": p.report.piles_checked,
+           "units": {"volume": u.volume, "mass": u.mass, "length": u.length, "m_per_length": u.m_per_length},
            "materials": [m.name for m in p.materials],
            "piles": [_pile_json(p, q) for q in sorted(p.stockpiles, key=lambda q: q.id)],
            "history": list(reversed(p.history[-40:])), "reports": [os.path.basename(f) for f in G.report_files(p.path)],
@@ -679,6 +682,123 @@ def _tile(h: Handler):
     if not data:
         return h._send(204, b"", "image/png", {"Cache-Control": "max-age=600"})
     h._send(200, data, "image/png", {"Cache-Control": "private, max-age=600"})
+
+
+TERRAIN_CELLS = 320          # the 3D view's surface is at most this many cells a side (phones and tablets)
+TERRAIN_TEX = 2048           # and the map draped over it this many pixels
+
+
+def _terrain_box(p, pile_id):
+    dsm = p.dsm()
+    if dsm is None:
+        raise HttpError(404, "This survey has no surface yet: it needs processing first.")
+    x0, y0, x1, y1 = dsm.bounds
+    if pile_id is not None:
+        q = p.pile(pile_id)
+        if q is None:
+            raise HttpError(404, "That pile is no longer there.")
+        xs, ys = zip(*q.polygon)
+        m = 1.0 / (dsm.unit_m or 1.0)
+        pad = max(8.0 * m, 0.25 * max(max(xs) - min(xs), max(ys) - min(ys)))
+        x0, y0 = max(x0, min(xs) - pad), max(y0, min(ys) - pad)
+        x1, y1 = min(x1, max(xs) + pad), min(y1, max(ys) + pad)
+    return dsm, (x0, y0, x1, y1)
+
+
+@route("GET", "/api/terrain")
+def _terrain(h: Handler):
+    """The surface for the 3D view: a grid of heights (base64 float32, NaN = no data) over the site or
+    around one pile, and where to get the map draped over it."""
+    import base64
+    import numpy as np
+    h._who()
+    q = h._query()
+    path = h.app.path_of(q.get("id", ""))
+    pile = int(q["pile"]) if q.get("pile", "").lstrip("-").isdigit() else None
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        dsm, b = _terrain_box(p, pile)
+        cell = max(dsm.res, max(b[2] - b[0], b[3] - b[1]) / TERRAIN_CELLS)
+        g = dsm.read(b, cell)
+        has_ortho = bool(p.ortho_path and os.path.exists(p.ortho_path))
+    z = g.data.astype(np.float32)
+    gb = g.bounds
+    fin = z[np.isfinite(z)]
+    h._json({"bounds": list(gb), "rows": int(z.shape[0]), "cols": int(z.shape[1]),
+             "z": base64.b64encode(z.tobytes()).decode("ascii"),
+             "zmin": float(fin.min()) if fin.size else 0.0, "zmax": float(fin.max()) if fin.size else 1.0,
+             "unit_m": float(dsm.unit_m or 1.0),
+             "texture": ("/api/terrain.png?id=" + urllib.parse.quote(h.app.sid(path), safe="") + (f"&pile={pile}" if pile is not None else "")
+                         + "&b=" + ",".join(f"{v:.3f}" for v in gb)) if has_ortho else None})
+
+
+@route("GET", "/api/terrain.png")
+def _terrain_png(h: Handler):
+    import numpy as np
+    from PIL import Image
+    h._who()
+    q = h._query()
+    path = h.app.path_of(q.get("id", ""))
+    try:
+        b = tuple(float(v) for v in q.get("b", "").split(","))
+        assert len(b) == 4 and b[2] > b[0] and b[3] > b[1]
+    except (ValueError, AssertionError):
+        raise HttpError(400, "Bad area.") from None
+    w = b[2] - b[0]
+    hgt = b[3] - b[1]
+    k = TERRAIN_TEX / max(w, hgt)
+    shape = (max(1, int(hgt * k)), max(1, int(w * k)))
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        o = p.ortho()
+        rgb = o.read_rgb(b, shape) if o is not None else None
+    if rgb is None:
+        raise HttpError(404, "This survey has no map.")
+    out = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(rgb[..., :3]).astype(np.uint8), "RGB").save(out, "JPEG", quality=82)
+    h._send(200, out.getvalue(), "image/jpeg", {"Cache-Control": "private, max-age=600"})
+
+
+@route("GET", "/api/groundcheck")
+def _groundcheck(h: Handler):
+    """Each pile's toe points against the ground around them (core/groundcheck)."""
+    from ..core import groundcheck as GC
+    h._who()
+    q = h._query()
+    path = h.app.path_of(q.get("id", ""))
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        try:
+            res = GC.check_project(p)
+        except ValueError as exc:
+            raise HttpError(404, str(exc)) from None
+    h._json({"tol_m": GC.TOL_M, "piles": {str(k): v for k, v in res.items()}})
+
+
+@route("POST", "/api/pile/snap-toes")
+def _snap_toes(h: Handler):
+    """Move a pile's off-ground toe points to where the ground is (volume worked out again)."""
+    from ..core import activity as A
+    from ..core import groundcheck as GC
+    b = h._body()
+    who, path = _editable(h, b)
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        q = p.pile(int(b.get("pile", -1)))
+        if q is None:
+            raise HttpError(404, "That pile is no longer there.")
+        dsm = p.dsm()
+        if dsm is None:
+            raise HttpError(404, "This survey has no surface yet.")
+        poly, n = GC.snapped(q.polygon, GC.check_pile(dsm, q.polygon))
+        if n:
+            q.polygon = poly
+            q.stale = True
+            _compute(p, [q])
+            h.app.save(p, who, A.PILES, f"pile {q.id}: {n} toe point{'s' * (n != 1)} moved to the ground")
+        out = _survey_json(h.app, p, who)
+    out["moved"] = n
+    h._json(out)
 
 
 def _editable(h: Handler, b: dict):
