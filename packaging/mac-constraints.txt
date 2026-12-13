@@ -1,0 +1,6 @@
+# The Mac build only. pyproj and rasterio each bring their own PROJ library; on a Mac the app bundle keeps
+# one file per name, so the two must be different PROJ versions (rasterio renames PROJ's functions inside,
+# and pyproj can't use its copy): pyproj 3.7.2 has PROJ 9.5.1, rasterio 1.5.1 has PROJ 9.8.1. Both run on
+# macOS 14 and newer (rasterio 1.5.2 needs macOS 15).
+pyproj==3.7.2
+rasterio==1.5.1

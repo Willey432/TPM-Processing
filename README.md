@@ -677,7 +677,7 @@ queue › **Clear deleted surveys** takes their leftover entries off the queue a
 
 The laptop app runs on a Mac too, with everything it does on Windows (library, Stockpiles, 3D, reports,
 Processing queue, sending to the server, updates). GitHub builds **TPM-Processing-Mac-<version>-arm64.dmg**
-(Apple silicon, M1 and newer) with every release; for Intel Macs set the repository variable
+(Apple silicon, M1 and newer, macOS 14 Sonoma or later) with every release; for Intel Macs set the repository variable
 `MAC_INTEL` to `true` (Settings › Secrets and variables › Actions › Variables) and the next release adds
 **…-x86_64.dmg** too. Open the disk image and drag TPM Processing into Applications. The app isn't signed
 by Apple, so the first time: right-click it › Open › Open (or System Settings › Privacy & Security ›

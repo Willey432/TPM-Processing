@@ -47,7 +47,7 @@ if MAC:
         info_plist={
             "CFBundleName": "TPM Processing", "CFBundleDisplayName": "TPM Processing",
             "CFBundleShortVersionString": __version__, "CFBundleVersion": __version__,
-            "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0",
+            "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
             "NSRequiresAquaSystemAppearance": False,          # follows Light / Dark mode
             "LSApplicationCategoryType": "public.app-category.productivity",
             "CFBundleDocumentTypes": [{"CFBundleTypeName": "TPM Processing survey", "CFBundleTypeRole": "Editor",
