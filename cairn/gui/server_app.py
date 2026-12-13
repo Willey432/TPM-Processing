@@ -149,7 +149,8 @@ class ServerApp(QtCore.QObject):
         return self.srv.app._busy_why() if self.srv is not None else ""
 
     def _install_when_quiet(self):
-        if not self.pending:
+        w = getattr(self, "_install_wait", None)
+        if not self.pending or (w is not None and w.isActive()):
             return
         why = self._busy()
         if why:
@@ -157,8 +158,35 @@ class ServerApp(QtCore.QObject):
             self.status_changed.emit()
             return
         from ..core import releases
-        releases.run_installer(self.pending[1])
-        self.quit()
+        setup = self.pending[1]
+        if os.name != "nt":
+            releases.run_installer(setup)
+            self.quit()
+            return
+        # The server installer asks Windows for administrator rights first. Keep serving until it really
+        # starts (its log appears once someone clicks Yes); the installer then closes this app itself.
+        log = os.path.join(os.path.dirname(setup), "install.log")
+        try:
+            os.remove(log)
+        except OSError:
+            pass
+        releases.run_installer(setup)
+        self._install_started = time.time()
+        self.update_status = (f"Version {self.pending[0]['version']} is ready: someone at this computer needs to "
+                              "click Yes on the Windows prompt to install it.")
+        self.status_changed.emit()
+        self._install_wait = QtCore.QTimer(self, interval=2000, timeout=lambda: self._installing(log))
+        self._install_wait.start()
+
+    def _installing(self, log):
+        if os.path.exists(log):
+            self._install_wait.stop()
+            self.quit()
+        elif time.time() - self._install_started > 15 * 60:
+            self._install_wait.stop()          # nobody clicked Yes: keep running; try again at the next check
+            self.update_status = (f"Version {self.pending[0]['version']} wasn't installed: nobody clicked Yes on the "
+                                  "Windows prompt at this computer. Use the tray menu to install it.")
+            self.status_changed.emit()
 
     # ---- the menu
     def _build_menu(self):
