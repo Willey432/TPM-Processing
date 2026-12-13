@@ -74,8 +74,81 @@ jobs:
           files: dist/TPM-Processing-*Setup-*.exe
           make_latest: true
           body: |
-            * **Laptops:** TPM-Processing-Setup-${{ steps.ver.outputs.v }}.exe
+            * **Windows laptops:** TPM-Processing-Setup-${{ steps.ver.outputs.v }}.exe
+            * **Macs:** TPM-Processing-Mac-${{ steps.ver.outputs.v }}-arm64.dmg (M1 and newer; -x86_64.dmg for
+              Intel Macs when built). Open it, drag TPM Processing into Applications. First time only: right-click the app >
+              Open > Open (it isn't signed by Apple). It updates itself after that.
             * **The server PC:** TPM-Processing-Server-Setup-${{ steps.ver.outputs.v }}.exe
             * **Phones and tablets:** nothing to install: open the server's address in Safari (the Server app's
               tray icon > Addresses for phones and tablets).
             Run it, click Next. No Python needed. Installed copies update themselves from here.
+
+  # The Mac laptop app: a disk image with "TPM Processing.app" to drag into Applications, added to the same
+  # release once the Windows build made it. Apple silicon (M1 and newer) always; Intel Macs too when the
+  # repository variable MAC_INTEL is "true" (Settings > Secrets and variables > Actions > Variables).
+  # GitHub counts a Mac minute as 10 for private repositories, so only what is needed is built.
+  mac:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(vars.MAC_INTEL == 'true' && '["arm64", "x86_64"]' || '["arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-14' || 'macos-15-intel' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install the libraries
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Version
+        id: ver
+        run: echo "v=$(python -c 'import cairn; print(cairn.__version__)')" >> "$GITHUB_OUTPUT"
+
+      - name: Test on a Mac
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest -q -p no:cacheprovider -W ignore -x tests/test_mac.py tests/test_refile.py \
+            tests/test_releases.py tests/test_gui_refile.py
+
+      - name: Build the app
+        run: |
+          python -c "from PIL import Image; Image.open('packaging/tpm.ico').save('packaging/tpm.icns')"
+          python -m PyInstaller packaging/cairn.spec --noconfirm --distpath dist --workpath build
+          codesign --force --deep --sign - "dist/TPM Processing.app"
+
+      - name: Check that it starts
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          "dist/TPM Processing.app/Contents/MacOS/TPM Processing" --help > help.txt 2>&1 || true
+          cat help.txt
+          "dist/TPM Processing.app/Contents/MacOS/TPM Processing" --self-test
+
+      - name: Make the disk image
+        run: |
+          mkdir -p dmg
+          cp -R "dist/TPM Processing.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "TPM Processing" -srcfolder dmg -ov -format UDZO \
+            "dist/TPM-Processing-Mac-${{ steps.ver.outputs.v }}-${{ matrix.arch }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TPM-Processing-Mac-${{ steps.ver.outputs.v }}-${{ matrix.arch }}
+          path: dist/TPM-Processing-Mac-*.dmg
+          retention-days: 30
+
+      - name: Add it to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          files: dist/TPM-Processing-Mac-*.dmg

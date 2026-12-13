@@ -672,3 +672,18 @@ On the server it goes into a hidden trash folder for 7 days, in case it was dele
 deleted for good, freeing the space; photos moved to the archive drive go with it. Server tray ›
 **Empty deleted surveys now…** frees the space at once. For surveys deleted before 0.48.0, Processing
 queue › **Clear deleted surveys** takes their leftover entries off the queue and the Status page.
+
+### On a Mac
+
+The laptop app runs on a Mac too, with everything it does on Windows (library, Stockpiles, 3D, reports,
+Processing queue, sending to the server, updates). GitHub builds **TPM-Processing-Mac-<version>-arm64.dmg**
+(Apple silicon, M1 and newer) with every release; for Intel Macs set the repository variable
+`MAC_INTEL` to `true` (Settings › Secrets and variables › Actions › Variables) and the next release adds
+**…-x86_64.dmg** too. Open the disk image and drag TPM Processing into Applications. The app isn't signed
+by Apple, so the first time: right-click it › Open › Open (or System Settings › Privacy & Security ›
+Open Anyway). After that it updates itself from GitHub like the Windows app (it needs the same read-only
+GitHub token: TPM Processing › Help › GitHub access token).
+
+Processing on the Mac itself needs Docker Desktop (OpenDroneMap has no Mac build; on Apple silicon it runs
+through Rosetta, slowly): sending surveys to the processing server is the usual way. The Server app stays
+on the Windows PC.

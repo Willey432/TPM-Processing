@@ -52,6 +52,8 @@ def section_of(name: str) -> str:
 def app_data_dir() -> str:
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
     else:
         base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     d = os.path.join(base, SETTINGS_NAME)          # (caches: the earlier name's folder is kept)

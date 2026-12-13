@@ -317,7 +317,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not releases.installed():
             QtWidgets.QMessageBox.information(
                 self, APP_NAME, "This copy runs from its program folder: update it with the update zip. "
-                                "Installed copies (TPM-Processing-Setup.exe) update themselves from GitHub.")
+                                "Installed copies (the Windows setup or the Mac app) update themselves from GitHub.")
             return
         if not releases.get_token():
             self.set_update_token()
@@ -822,7 +822,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "5. Report - fill in the customer details and export CSV / Excel / PDF / PNG.\n"
             "6. Check & export - checkpoint accuracy, contour maps and CAD/GIS boundaries.\n"
             "Month to month - two months of a site laid over each other in 3D; slide the split between them.\n"
-            "View → Appearance - Dark, Light or Follow Windows.\n\n"
+            f"View → Appearance - Dark, Light or {THEME_CHOICES[2][1]}.\n\n"
             "Try File → Open demo project to explore with simulated data."))
 
     def about(self):
@@ -897,6 +897,7 @@ def cli(argv) -> int | None:
          python -m cairn --web [--root <projects folder>] [--port 8765] [--background]
                                                                    serve the projects to the other computers
                                                                    (library, live feed), phones and tablets
+         python -m cairn --self-test                               check a built copy works (no screen needed)
          python -m cairn --full-power [--restart-docker]           let the processing server use all of this PC
                                                                    (exit code 3: Docker must restart to take it)
     Returns an exit code, or None when no CLI command was given."""
@@ -948,7 +949,46 @@ def cli(argv) -> int | None:
         from ..demo import make_demo
         print(make_demo(argv[2]))
         return 0
+    if len(argv) >= 2 and argv[1] == "--self-test":
+        return self_test()
     return None
+
+
+def self_test() -> int:
+    """Check a built copy works end to end, without a screen: the demo survey (surfaces and coordinates),
+    its volumes and report (PDF, spreadsheet), and the main window opening it. Exit code 0 = all good."""
+    import tempfile
+    import traceback
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            from ..core.reports import export_stockpile_report
+            from ..demo import make_demo
+            path = make_demo(os.path.join(d, "demo"))
+            p = Project.load(path)
+            p.apply_results(p.compute_piles(list(p.stockpiles)))
+            files = export_stockpile_report(p, os.path.join(d, "report"))
+            p.close()
+            assert any(f.lower().endswith(".pdf") for f in files), files
+            import laspy  # noqa: F401
+            import pyproj
+            pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(-95.0, 30.0)
+            app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([APP_NAME])
+            apply_theme(app)
+            w = MainWindow()
+            w.load(path)
+            for _ in range(20):
+                app.processEvents()
+            ok = w.state.project.path == os.path.abspath(path)
+            w.state.dirty = False
+            w.close()
+            app.processEvents()
+        print(f"{APP_NAME} {__version__}: self-test " + ("passed" if ok else "FAILED (the survey didn't open)"))
+        return 0 if ok else 1
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        print(f"{APP_NAME} {__version__}: self-test FAILED")
+        return 1
 
 
 def _bring_forward(app):
@@ -1017,6 +1057,8 @@ def main(argv=None):
     if os.path.isfile(ico):                 # the taskbar and title bar show TPM Processing's own icon
         app.setWindowIcon(QtGui.QIcon(ico))
     apply_theme(app)
+    if sys.platform == "darwin":
+        app._file_opener = _FileOpener(app)
     if not _only_copy(app):
         return 0
     import threading
@@ -1031,4 +1073,33 @@ def main(argv=None):
         w.show()
     if len(argv) > 1 and is_project_file(argv[1]) and os.path.exists(argv[1]):
         w.load(argv[1])
+    opener = getattr(app, "_file_opener", None)
+    if opener is not None:                  # a Mac: a survey double-clicked in the Finder
+        opener.window = w
+        for f in opener.pending:
+            w.open_survey(f)
+        opener.pending.clear()
     return app.exec()
+
+
+class _FileOpener(QtCore.QObject):
+    """macOS hands a double-clicked .tpm to the running app as an event (not on the command line)."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.window = None
+        self.pending: list[str] = []
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QtCore.QEvent.FileOpen:
+            f = ev.file()
+            if f and is_project_file(f) and os.path.exists(f):
+                if self.window is None:
+                    self.pending.append(f)
+                else:
+                    self.window.open_survey(f)
+                    self.window.raise_()
+                    self.window.activateWindow()
+            return True
+        return False

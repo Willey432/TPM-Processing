@@ -24,14 +24,38 @@ hiddenimports += collect_submodules("OpenGL") + ["scipy.special._cdflib"]
 
 a = Analysis(
     ["cairn_entry.py"],
-    pathex=[".."],
+    pathex=[os.path.join(SPECPATH, "..")],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=["tkinter", "PyQt5", "PyQt6", "IPython", "pytest"],
     noarchive=False,
 )
+import sys
+MAC = sys.platform == "darwin"
+ICON = os.path.join(SPECPATH, "tpm.icns" if MAC else "tpm.ico")    # (tpm.icns: made from tpm.ico by the Mac build)
+
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="TPM Processing", console=False,
-          icon=os.path.join(SPECPATH, "tpm.ico"), upx=False)
+          icon=ICON, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="TPM Processing")
+if MAC:
+    sys.path.insert(0, os.path.join(SPECPATH, ".."))
+    from cairn import __version__
+    app = BUNDLE(
+        coll, name="TPM Processing.app", icon=ICON, bundle_identifier="com.tpmprocessing.app",
+        info_plist={
+            "CFBundleName": "TPM Processing", "CFBundleDisplayName": "TPM Processing",
+            "CFBundleShortVersionString": __version__, "CFBundleVersion": __version__,
+            "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0",
+            "NSRequiresAquaSystemAppearance": False,          # follows Light / Dark mode
+            "LSApplicationCategoryType": "public.app-category.productivity",
+            "CFBundleDocumentTypes": [{"CFBundleTypeName": "TPM Processing survey", "CFBundleTypeRole": "Editor",
+                                       "LSHandlerRank": "Owner", "CFBundleTypeExtensions": ["tpm"],
+                                       "CFBundleTypeIconFile": "tpm.icns"}],
+            "NSDocumentsFolderUsageDescription": "TPM Processing keeps its surveys in Documents.",
+            "NSDownloadsFolderUsageDescription": "To open photos and point clouds you downloaded.",
+            "NSRemovableVolumesUsageDescription": "To read drone photos from an SD card.",
+            "NSNetworkVolumesUsageDescription": "To use a shared survey library on the network.",
+            "NSLocalNetworkUsageDescription": "To reach your TPM Processing server on the office network.",
+        })

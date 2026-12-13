@@ -40,6 +40,10 @@ def find_installed(extra=()) -> str:
 
 
 def supported() -> tuple[bool, str]:
+    if sys.platform == "darwin":
+        return False, ("OpenDroneMap has no Mac installer. To process on this Mac, install Docker Desktop "
+                       "(docker.com) and choose the Docker engine; or send the survey to your processing server "
+                       "(Processing queue), which is faster.")
     if sys.platform != "win32":
         return False, "The one-click setup is for Windows. On Linux, install Docker or build ODM."
     import platform

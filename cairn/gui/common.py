@@ -17,13 +17,28 @@ from ..core.project import Project
 # the program runs: T and STATUS are updated in place and theme_bus().changed
 # tells widgets that draw their own colours to repaint.
 from ..core.theme import STATUS_SETS, THEMES  # noqa: E402  (shared with the web version)
-THEME_CHOICES = [("dark", "Dark"), ("light", "Light"), ("system", "Follow Windows")]
+THEME_CHOICES = [("dark", "Dark"), ("light", "Light"),
+                 ("system", "Follow macOS" if sys.platform == "darwin" else "Follow Windows")]
 DEFAULT_THEME = "dark"
 RADIUS, PILL, CARD = 10, 13, 14          # corner radii: fields, buttons, cards (a radius over half the height is dropped by Qt)
 FONT_PT = 10.0
 
 
 def _windows_uses_dark() -> bool:
+    if sys.platform == "darwin":            # macOS: System Settings > Appearance
+        try:
+            app = QtGui.QGuiApplication.instance()
+            if app is not None and hasattr(app.styleHints(), "colorScheme"):
+                return app.styleHints().colorScheme() != QtCore.Qt.ColorScheme.Light
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import subprocess
+            r = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True,
+                               text=True, timeout=3)
+            return "dark" in r.stdout.lower()
+        except Exception:  # noqa: BLE001
+            return True
     if sys.platform != "win32":
         return True
     try:

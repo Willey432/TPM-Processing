@@ -19,6 +19,14 @@ REPO = "Willey432/TPM-Processing"
 API = "https://api.github.com"
 APP_ASSET = "TPM-Processing-Setup-"
 SERVER_ASSET = "TPM-Processing-Server-Setup-"
+MAC_ASSET = "TPM-Processing-Mac-"            # TPM-Processing-Mac-<version>-arm64.dmg / -x86_64.dmg
+IS_MAC = sys.platform == "darwin"
+
+
+def mac_arch() -> str:
+    import platform
+    m = platform.machine().lower()
+    return "arm64" if m in ("arm64", "aarch64") else "x86_64"
 CHECK_EVERY_S = 6 * 3600
 
 
@@ -28,7 +36,10 @@ def installed() -> bool:
 
 
 def _dir() -> str:
-    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    if IS_MAC:
+        base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    else:
+        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     d = os.path.join(base, "TPM Processing")
     os.makedirs(d, exist_ok=True)
     return d
@@ -82,7 +93,7 @@ def _session(token: str):
     return s
 
 
-def latest(kind: str = "app", token: str | None = None, repo: str = REPO) -> dict:
+def latest(kind: str = "app", token: str | None = None, repo: str = REPO, mac: bool | None = None) -> dict:
     """The newest release's installer for ``kind`` ("app" or "server"): {version, name, url, size}."""
     token = get_token() if token is None else token
     if not token:
@@ -94,14 +105,36 @@ def latest(kind: str = "app", token: str | None = None, repo: str = REPO) -> dic
     if r.status_code == 404:
         raise UpdateError("No release found (or the token can't read the repository).")
     r.raise_for_status()
-    rel = r.json()
-    prefix = SERVER_ASSET if kind == "server" else APP_ASSET
-    for a in rel.get("assets", []):
-        if a.get("name", "").startswith(prefix) and a["name"].lower().endswith(".exe"):
-            m = re.search(r"(\d+\.\d+\.\d+)", a["name"])
-            return {"version": m.group(1) if m else rel.get("tag_name", "").lstrip("v"), "name": a["name"],
-                    "url": a["url"], "size": int(a.get("size") or 0)}
-    raise UpdateError(f"The newest release has no {prefix}….exe.")
+    mac = IS_MAC if mac is None else mac
+    if mac and kind != "server":
+        prefix, ext, arch = MAC_ASSET, ".dmg", f"-{mac_arch()}"
+    else:
+        prefix, ext, arch = (SERVER_ASSET if kind == "server" else APP_ASSET), ".exe", ""
+
+    def pick(rel):
+        for a in rel.get("assets", []) or []:
+            n = a.get("name", "")
+            if n.startswith(prefix) and n.lower().endswith(ext) and (not arch or n[:-len(ext)].endswith(arch)):
+                m = re.search(r"(\d+\.\d+\.\d+)", n)
+                return {"version": m.group(1) if m else rel.get("tag_name", "").lstrip("v"), "name": n,
+                        "url": a["url"], "size": int(a.get("size") or 0)}
+        return None
+
+    got = pick(r.json())
+    if got is None:          # the newest release has no installer for this computer (yet): an earlier one
+        try:
+            r2 = s.get(f"{API}/repos/{repo}/releases", params={"per_page": 15}, timeout=20)
+            if r2.status_code == 200:
+                for rel in r2.json() or []:
+                    if isinstance(rel, dict) and not rel.get("draft") and not rel.get("prerelease"):
+                        got = pick(rel)
+                        if got:
+                            break
+        except Exception:  # noqa: BLE001
+            got = None
+    if got is None:
+        raise UpdateError(f"No release has a {prefix}…{arch}{ext} yet (GitHub may still be building it).")
+    return got
 
 
 def download(info: dict, dest_dir: str = "", token: str | None = None, progress=None) -> str:
@@ -131,9 +164,58 @@ def download(info: dict, dest_dir: str = "", token: str | None = None, progress=
     return dest
 
 
+def mac_bundle() -> str:
+    """The .app this copy runs from ('' when it isn't one)."""
+    p = os.path.abspath(sys.executable)
+    for _ in range(4):
+        if p.endswith(".app"):
+            return p
+        p = os.path.dirname(p)
+    return ""
+
+
+MAC_SCRIPT = r"""#!/bin/bash
+# TPM Processing update: waits for the app to close, swaps in the new .app, starts it again.
+PID="$1"; DMG="$2"; DEST="$3"; RELAUNCH="$4"
+for i in $(seq 1 300); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+MNT=$(mktemp -d /tmp/tpm-update.XXXXXX)
+hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG" || exit 1
+SRC=$(ls -d "$MNT"/*.app | head -n 1)
+if [ -n "$SRC" ]; then
+  rm -rf "$DEST.old"
+  if mv "$DEST" "$DEST.old" && ditto "$SRC" "$DEST"; then
+    rm -rf "$DEST.old"
+  else
+    rm -rf "$DEST"; mv "$DEST.old" "$DEST"
+  fi
+fi
+hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
+rmdir "$MNT" 2>/dev/null
+xattr -dr com.apple.quarantine "$DEST" 2>/dev/null
+[ "$RELAUNCH" = "1" ] && open "$DEST"
+exit 0
+"""
+
+
+def _run_mac_installer(dmg: str, relaunch: bool):
+    dest = mac_bundle()
+    if not dest:
+        raise UpdateError("This copy isn't an installed app: nothing to update.")
+    script = os.path.join(os.path.dirname(dmg), "install.sh")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(MAC_SCRIPT)
+    os.chmod(script, 0o755)
+    log = open(os.path.join(os.path.dirname(dmg), "install.log"), "w")
+    subprocess.Popen(["/bin/bash", script, str(os.getpid()), dmg, dest, "1" if relaunch else "0"],
+                     stdout=log, stderr=log, start_new_session=True, close_fds=True)
+
+
 def run_installer(setup: str, relaunch: bool = True):
     """Install silently; the installer closes this app and starts the new version when it is done
-    (``relaunch=False``: when the app is being closed, it is not opened again)."""
+    (``relaunch=False``: when the app is being closed, it is not opened again). On a Mac: the new .app
+    from the disk image takes the old one's place once this app has closed (the caller quits it)."""
+    if IS_MAC or setup.lower().endswith(".dmg"):
+        return _run_mac_installer(setup, relaunch)
     det = (0x00000008 | 0x00000200) if os.name == "nt" else 0
     subprocess.Popen([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                       "/LOG=" + os.path.join(os.path.dirname(setup), "install.log")]

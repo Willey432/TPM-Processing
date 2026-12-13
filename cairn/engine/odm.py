@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 from dataclasses import dataclass, field, asdict
@@ -243,6 +244,11 @@ def count_images(img_dir: str) -> int:
         return 0
 
 
+def mac_needs_amd64() -> bool:
+    import platform
+    return sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
+
+
 def docker_command(work_dir: str, opt: OdmOptions, image_dir: str | None = None) -> list[str]:
     """`docker run` command. The project work dir is mounted at /datasets/code.
     If the images live elsewhere they are mounted read-only at
@@ -253,13 +259,15 @@ def docker_command(work_dir: str, opt: OdmOptions, image_dir: str | None = None)
     cmd = ["docker", "run", "--rm", "--name", container_name(wd), "-v", f"{wd}:/datasets/code"]
     if image_dir:
         cmd += ["-v", f"{os.path.abspath(image_dir)}:/datasets/code/images:ro"]
-    if opt.gpu:
+    if opt.gpu and sys.platform != "darwin":
         cmd += ["--gpus", "all"]
+    if mac_needs_amd64():                 # Apple silicon: OpenDroneMap's image runs through Rosetta
+        cmd += ["--platform", "linux/amd64"]
     gcp = None
     if opt.gcp_file:
         shutil.copy2(opt.gcp_file, os.path.join(wd, "gcp_list.txt"))
         gcp = "/datasets/code/gcp_list.txt"
-    image = DOCKER_IMAGE + (":gpu" if opt.gpu else "")
+    image = DOCKER_IMAGE + (":gpu" if opt.gpu and sys.platform != "darwin" else "")
     return cmd + [image, "--project-path", "/datasets"] + odm_args(opt, gcp)
 
 

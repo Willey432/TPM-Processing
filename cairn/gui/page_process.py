@@ -3,6 +3,7 @@ control points and the quality, pick the device, and make the 3D model."""
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -142,7 +143,8 @@ class ProcessPage(QtWidgets.QWidget):
         el = QtWidgets.QFormLayout(eng)
         self.engine = QtWidgets.QComboBox()
         self.engine.addItem("Docker (opendronemap/odm)", "docker")
-        self.engine.addItem("Native ODM install", "native")
+        if sys.platform != "darwin":            # (OpenDroneMap has no Mac build: Docker or a server there)
+            self.engine.addItem("Native ODM install", "native")
         self.engine.addItem("NodeODM server", "nodeodm")
         self.engine.currentIndexChanged.connect(self._engine_changed)
         el.addRow("Run with", self.engine)
