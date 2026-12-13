@@ -4,6 +4,13 @@ import pytest
 from cairn.core import releases as R
 
 
+
+@pytest.fixture(autouse=True)
+def _windows_installers(monkeypatch):
+    """These tests are about the Windows installers, wherever they run (the Mac's are in test_mac)."""
+    from cairn.core import releases as R
+    monkeypatch.setattr(R, "IS_MAC", False)
+
 def test_versions_compare_as_numbers():
     assert R.newer("0.40.0", "0.39.0") and not R.newer("0.39.0", "0.40.0")
     assert R.newer("1.0.0", "0.99.9") and not R.newer("0.44.0", "0.44.0")

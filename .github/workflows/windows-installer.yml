@@ -116,7 +116,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          python -m pytest -q -p no:cacheprovider -W ignore -x tests/test_mac.py tests/test_refile.py \
+          python -m pytest -q -p no:cacheprovider -W ignore tests/test_mac.py tests/test_refile.py \
             tests/test_releases.py tests/test_gui_refile.py
 
       - name: Build the app
