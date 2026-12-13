@@ -62,6 +62,7 @@ Source: "..\dist\TPM Processing\*"; DestDir: "{app}"; Flags: ignoreversion recur
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef Server
 Source: "..\processing_server.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "server-update.cmd"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 
 [InstallDelete]
@@ -92,11 +93,21 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPM Processing server"" dir=in action=allow protocol=TCP localport=3000 remoteip=LocalSubnet,100.64.0.0/10 profile=any"; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""TPM Processing web"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""TPM Processing web"" dir=in action=allow protocol=TCP localport=8765 remoteip=LocalSubnet,100.64.0.0/10 profile=any"; Flags: runhidden
+; updates with nobody at the computer: the Server app runs the first task (administrator) to install an
+; update it downloaded; that starts the Server app again through the second (normal rights)
+Filename: "{sys}\schtasks.exe"; Parameters: "/Create /F /TN ""TPM Processing Server Update"" /TR ""\""{app}\server-update.cmd\"""" /SC ONCE /ST 00:00 /RL HIGHEST"; Flags: runhidden
+Filename: "{sys}\schtasks.exe"; Parameters: "/Create /F /TN ""TPM Processing Server Start"" /TR ""\""{app}\{#MyAppExe}\"" {#MyArgs}"" /SC ONCE /ST 00:00 /RL LIMITED"; Flags: runhidden
 ; the old background copy (processing_server.bat) gives the port to the Server app
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -Command ""Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*cairn --web*' } | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }"""; Flags: runhidden
 #endif
 Filename: "{app}\{#MyAppExe}"; Parameters: "{#MyArgs}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#MyAppExe}"; Parameters: "{#MyArgs}"; Flags: nowait skipifnotsilent runasoriginaluser; Check: Relaunch
+
+[UninstallRun]
+#ifdef Server
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""TPM Processing Server Update"""; Flags: runhidden; RunOnceId: "DelUpdateTask"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""TPM Processing Server Start"""; Flags: runhidden; RunOnceId: "DelStartTask"
+#endif
 
 [Code]
 // /NORELAUNCH=1: the app was closed and updates as it goes; it is not opened again

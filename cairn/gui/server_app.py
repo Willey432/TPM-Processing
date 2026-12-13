@@ -42,6 +42,28 @@ def phone_addresses(port: int = PORT) -> list[tuple[str, str]]:
     return out
 
 
+
+UPDATE_TASK = "TPM Processing Server Update"
+
+
+def _run_update_task(setup: str) -> bool:
+    """Install through the scheduled task the installer made (it has administrator rights, so nobody needs
+    to be at the computer): the setup goes where the task looks for it. False: no such task."""
+    import shutil
+    import subprocess
+    flags = 0x08000000                      # no console window
+    try:
+        if subprocess.run(["schtasks", "/Query", "/TN", UPDATE_TASK], capture_output=True,
+                          creationflags=flags).returncode != 0:
+            return False
+        dest = os.path.join(os.path.dirname(setup), "server-setup.exe")
+        if os.path.abspath(dest) != os.path.abspath(setup):
+            shutil.copyfile(setup, dest)
+        return subprocess.run(["schtasks", "/Run", "/TN", UPDATE_TASK], capture_output=True,
+                              creationflags=flags).returncode == 0
+    except OSError:
+        return False
+
 class ServerApp(QtCore.QObject):
     status_changed = QtCore.Signal()
     update_ready = QtCore.Signal(object, str)
@@ -170,10 +192,13 @@ class ServerApp(QtCore.QObject):
             os.remove(log)
         except OSError:
             pass
-        releases.run_installer(setup)
+        if _run_update_task(setup):
+            self.update_status = f"Installing version {self.pending[0]['version']}…"
+        else:                                   # installed before 0.50.2: Windows asks for Yes
+            releases.run_installer(setup)
+            self.update_status = (f"Version {self.pending[0]['version']} is ready: someone at this computer needs to "
+                                  "click Yes on the Windows prompt to install it.")
         self._install_started = time.time()
-        self.update_status = (f"Version {self.pending[0]['version']} is ready: someone at this computer needs to "
-                              "click Yes on the Windows prompt to install it.")
         self.status_changed.emit()
         self._install_wait = QtCore.QTimer(self, interval=2000, timeout=lambda: self._installing(log))
         self._install_wait.start()

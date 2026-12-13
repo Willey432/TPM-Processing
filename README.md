@@ -260,6 +260,14 @@ Nothing moves while a survey is open somewhere, processing, or changed in the la
 drive isn't plugged in. Each move copies first and removes the original only once the copy is complete.
 *Move to the archive now* runs a round at once.
 
+**Server updates with nobody there.** The Server app installer (0.50.2 and later) adds two Windows scheduled
+tasks, "TPM Processing Server Update" (administrator rights) and "TPM Processing Server Start" (normal
+rights). When an update is downloaded and the server isn't busy, the Server app runs the first to install it
+with no Windows prompt; the second starts the Server app again. Uninstalling removes both. The cost: any
+program running under that Windows account could use the update task to get administrator rights without a
+prompt. If you don't want that, delete the "TPM Processing Server Update" task in Task Scheduler; updates
+then wait for someone to click Yes at the server (the portal keeps running meanwhile).
+
 ## Projects: customers, sites and sections
 
 The **Projects** page has your **customers** listed on the left. Click a customer and the right side shows
