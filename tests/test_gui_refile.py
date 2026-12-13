@@ -61,6 +61,8 @@ def test_site_change_and_tidy(tmp_path, monkeypatch):
     assert not os.path.exists(a.path)
     w.state.dirty = False
     w.close()
+    w.deleteLater()
+    app.processEvents()
 
 
 def test_deleted_surveys_leave_the_queue_and_status(tmp_path, monkeypatch):
@@ -99,3 +101,5 @@ def test_deleted_surveys_leave_the_queue_and_status(tmp_path, monkeypatch):
     assert not os.path.exists(LS.note_path(root, LS.rel_key(gone.path, root)))
     assert os.path.exists(LS.note_path(root, LS.rel_key(keep.path, root)))
     w.close()
+    w.deleteLater()
+    app.processEvents()
