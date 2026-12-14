@@ -13,7 +13,7 @@ from ..core.project import Stockpile, ink_on, valid_color
 from ..core.volumes import BASE_METHODS, METHOD_DESCRIPTIONS
 
 # the base choices, in the order offered (median and mode of the toe's ground points near the top)
-BASE_ORDER = ["auto", "ground", "median", "mode", "plane", "tin", "lowest", "highest", "fixed", "surface"]
+BASE_ORDER = ["auto", "median", "mode", "ground", "plane", "tin", "lowest", "highest", "fixed", "surface"]
 BASE_CHOICES = {
     "auto": "Automatic (plane or toe surface, per pile; ground for touching piles)",
     "ground": "Ground around the pile (for piles touching each other)",
