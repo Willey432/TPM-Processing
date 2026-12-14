@@ -4,7 +4,7 @@
 import * as THREE from "./three.module.min.js";
 import { OrbitControls } from "./OrbitControls.js";
 
-export const COLORS = { ok: 0x2fbf71, high: 0xf2a53a, low: 0x4a90e2, unknown: 0x9a9a9a };
+export const COLORS = { ok: 0x2fbf71, high: 0xf2a53a, low: 0x4a90e2, shared: 0xb07cf2, unknown: 0x9a9a9a };
 
 function decode(b64) {
   const s = atob(b64), u = new Uint8Array(s.length);

@@ -169,3 +169,24 @@ def test_status_shows_progress_of_runs_on_the_server(site, monkeypatch):
         {"key": key, "status": "processing", "progress": 46, "run_s": 4500, "where": "SERVER"}])
     s = c("/api/surveys")[1]["surveys"][0]
     assert s["live_progress"] == 46 and "46%" in s["live"] and "1 h 15 min" in s["live"]
+
+
+def test_join_split_and_base_from_the_phone(site):
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = c("/api/surveys")[1]["surveys"][0]["id"]
+    sv = c("/api/survey?id=" + urllib.parse.quote(sid))[1]
+    assert "ground" in sv["bases"] and "touching" in sv["piles"][0]
+    p = max(sv["piles"], key=lambda q: q["m3"] or 0)
+    xs = [x for x, _ in p["polygon"]]
+    ys = [y for _, y in p["polygon"]]
+    mx = (min(xs) + max(xs)) / 2
+    st, sv2 = c("/api/pile/split", {"id": sid, "pile": p["id"], "line": [[mx, min(ys) - 5], [mx, max(ys) + 5]]})
+    assert st == 200 and len(sv2["piles"]) == len(sv["piles"]) + 1
+    new = sv2["new"]
+    assert p["id"] in next(q for q in sv2["piles"] if q["id"] == new)["touching"]
+    st, sv3 = c("/api/pile/merge", {"id": sid, "pile": p["id"], "other": new})
+    assert st == 200 and len(sv3["piles"]) == len(sv["piles"])
+    st, sv4 = c("/api/pile", {"id": sid, "pile": p["id"], "base": "ground"})
+    assert st == 200 and next(q for q in sv4["piles"] if q["id"] == p["id"])["base"] == "ground"
+    assert c("/api/pile/split", {"id": sid, "pile": p["id"], "line": [[0, 0], [1, 1]]})[0] == 400

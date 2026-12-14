@@ -342,6 +342,75 @@ class Project:
         cell = self.volume_cell_m / dsm.unit_m if self.volume_cell_m else None
         return ref, cell
 
+    def others_of(self, p: Stockpile) -> list:
+        """Every other pile's outline (where piles touch, the base is read from the ground around them)."""
+        return [q.polygon for q in self.stockpiles if q.id != p.id and q.polygon]
+
+    def touching(self, p: Stockpile) -> list:
+        """The piles touching this one (their volumes depend on each other's outlines)."""
+        from .volumes import TOUCH_M, clean_polygon, touches
+        try:
+            me = clean_polygon(p.polygon)
+        except Exception:  # noqa: BLE001
+            return []
+        u = self.dsm().unit_m if self.dsm() is not None else 1.0
+        return [q for q in self.stockpiles if q.id != p.id and q.polygon and touches(me, [q.polygon], TOUCH_M / u)]
+
+    def merge_piles(self, keep_id: int, other_id: int) -> Stockpile:
+        """Two touching piles become one (it keeps the first one's number, name and material)."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        from .volumes import clean_polygon
+        a, b = self.pile(keep_id), self.pile(other_id)
+        if a is None or b is None or a is b:
+            raise ValueError("Pick two different piles to join.")
+        u = self.dsm().unit_m if self.dsm() is not None else 1.0
+        gap = 1.0 / u                                   # bridges a gap of up to about a metre between them
+        g = unary_union([clean_polygon(a.polygon).buffer(gap / 2), clean_polygon(b.polygon).buffer(gap / 2)])
+        g = g.buffer(-gap / 2)
+        if g.geom_type != "Polygon":
+            raise ValueError(f"Piles {a.id} and {b.id} don't touch: draw one outline around both instead.")
+        g = Polygon(g.exterior).simplify(0.05 / u, preserve_topology=True)
+        a.polygon = [(float(x), float(y)) for x, y in list(g.exterior.coords)[:-1]]
+        a.prev_ids = sorted(set((a.prev_ids or []) + (b.prev_ids or []))) if (a.prev_ids or b.prev_ids) else a.prev_ids
+        a.stale = True
+        self.stockpiles.remove(b)
+        return a
+
+    def split_pile(self, pid: int, line) -> tuple[Stockpile, Stockpile]:
+        """One pile becomes two, divided along ``line`` (two or more points drawn across it)."""
+        import copy
+        from shapely.geometry import LineString
+        from shapely.ops import split
+        from .volumes import clean_polygon
+        p = self.pile(pid)
+        if p is None:
+            raise ValueError("That pile is no longer there.")
+        pts = [(float(x), float(y)) for x, y in line]
+        if len(pts) < 2:
+            raise ValueError("Draw a line across the pile to split it.")
+        poly = clean_polygon(p.polygon)
+        # carry the line on past the outline at both ends so it cuts right across
+        far = 2 * max(poly.bounds[2] - poly.bounds[0], poly.bounds[3] - poly.bounds[1])
+        def ext(a, b):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L = (dx * dx + dy * dy) ** 0.5 or 1.0
+            return (b[0] + dx / L * far, b[1] + dy / L * far)
+        pts = [ext(pts[1], pts[0])] + pts + [ext(pts[-2], pts[-1])]
+        parts = sorted(split(poly, LineString(pts)).geoms, key=lambda g: -g.area)
+        if len(parts) < 2 or parts[1].area < 0.02 * poly.area:
+            raise ValueError("The line has to go right across the pile to split it in two.")
+        a, b = parts[0], parts[1]
+        p.polygon = [(float(x), float(y)) for x, y in list(a.exterior.coords)[:-1]]
+        p.stale = True
+        q = copy.copy(p)
+        q.id = self.next_pile_id()
+        q.name = str(q.id) if p.own_name == "" else f"{p.own_name} (2)"
+        q.polygon = [(float(x), float(y)) for x, y in list(b.exterior.coords)[:-1]]
+        q.result, q.stale, q.color = None, True, ""
+        self.stockpiles.insert(self.stockpiles.index(p) + 1, q)
+        return p, q
+
     def compute_pile(self, p: Stockpile):
         """Compute one pile on the calling thread (uses the cached surfaces)."""
         from .volumes import compute_volume
@@ -352,7 +421,8 @@ class Project:
         ref, cell = self._volume_args(p, dsm, refs)
         if ref is None and p.base_method == "surface":
             ref = self.dtm()
-        res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell, self.vertical_accuracy_m)
+        res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell, self.vertical_accuracy_m,
+                             others=self.others_of(p))
         p.result = res
         p.stale = False
         self._cache.pop(f"hm:{p.id}", None)
@@ -374,7 +444,7 @@ class Project:
                 try:
                     ref, cell = self._volume_args(p, dsm, refs)
                     res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
-                                         self.vertical_accuracy_m)
+                                         self.vertical_accuracy_m, others=self.others_of(p))
                     out.append((p.id, res, None))
                 except Exception as exc:  # noqa: BLE001
                     out.append((p.id, None, str(exc)))
@@ -400,7 +470,8 @@ class Project:
         Computed at a display resolution and cached (small)."""
         from .volumes import compute_volume
         key = f"hm:{p.id}"
-        sig = (tuple(map(tuple, p.polygon)), p.base_method, p.base_elevation, p.reference_path, self.dsm_path)
+        sig = (tuple(map(tuple, p.polygon)), p.base_method, p.base_elevation, p.reference_path, self.dsm_path,
+               hash(tuple(tuple(map(tuple, o)) for o in self.others_of(p))))
         hit = self._cache.get(key)
         if hit and hit[0] == sig:
             return hit[1], hit[2]
@@ -412,7 +483,7 @@ class Project:
             ref = self.dtm()
         cell = max(dsm.res, display_cell_m / dsm.unit_m)
         _res, vg = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
-                                  self.vertical_accuracy_m, keep_grids=True)
+                                  self.vertical_accuracy_m, keep_grids=True, others=self.others_of(p))
         dh = (vg.dh * dsm.unit_m).astype("float32")
         b = vg.grid.bounds
         if own:

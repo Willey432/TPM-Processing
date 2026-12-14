@@ -707,6 +707,7 @@ async function change(path, body, msg) {
 }
 
 function setMode(m) {
+  MAP.split = null;
   MAP.mode = m; MAP.box = null; MAP.draft = m === "draw" ? [] : null; MAP.found = null;
   if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; }
   document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
@@ -731,6 +732,15 @@ function hint() {
       <button class="btn" id="hu" ${n ? "" : "disabled"}>Undo</button><button class="btn" id="hx">Cancel</button>
       <button class="btn primary" id="hf" ${n >= 3 ? "" : "disabled"}>Add pile</button>`,
       { hu: () => { MAP.draft.pop(); hint(); MAP.draw(); }, hx: () => setMode("select"), hf: finishDraw });
+  }
+  if (MAP.split) {
+    const n = MAP.split.pts.length;
+    return set(`<span>${n < 2 ? "Tap on one side of the pile, then the other, to draw the dividing line (e.g. along the low point between them)." : `${n} points on the line`}</span>
+      <button class="btn" id="hu" ${n ? "" : "disabled"}>Undo</button><button class="btn" id="hx">Cancel</button>
+      <button class="btn primary" id="hs" ${n >= 2 ? "" : "disabled"}>Split here</button>`,
+      { hu: () => { MAP.split.pts.pop(); hint(); MAP.draw(); }, hx: () => { MAP.split = null; MAP.draft = null; hint(); MAP.draw(); },
+        hs: async () => { const sp = MAP.split; MAP.split = null; MAP.draft = null; hint();
+          if (await change("/api/pile/split", { pile: sp.id, line: sp.pts }, "Splitting it and working out both volumes…")) toast("Split into two piles"); } });
   }
   if (MAP.edit) {
     return set(`<span>Drag the points · tap a small dot to add one</span>
@@ -822,6 +832,7 @@ function bindGestures(cv) {
 function tap(p) {
   const w = MAP.s2w(...p);
   if (MAP.mode === "draw") { MAP.draft.push(w); hint(); MAP.draw(); return; }
+  if (MAP.split) { MAP.split.pts.push(w); MAP.draft = MAP.split.pts; hint(); MAP.draw(); return; }
   if (MAP.mode === "find" && MAP.found) {
     const f = MAP.found.find((f) => inside(w, f.polygon));
     if (f) { f.pick = !f.pick; hint(); MAP.draw(); }
@@ -892,6 +903,7 @@ function renderPanel() {
       <label class="f">Material</label><select id="qm">${sv.materials.map((m) => `<option ${m === q.material ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
       <div class="row" style="margin-top:10px"><div><div class="muted small">Volume</div><b>${esc(q.volume || "—")}</b></div>
         <div style="margin-left:18px"><div class="muted small">Weight</div><b>${esc(q.mass || "—")}</b></div></div>
+      ${baseCard(q)}
       ${toeCard(q)}
       <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><button class="btn" id="q3" style="margin-left:8px">3D</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
     <h2>Piles</h2>
@@ -929,6 +941,13 @@ function renderPanel() {
     $("#qm").onchange = (e) => change("/api/pile", { pile: q.id, material: e.target.value });
     $("#qe").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.edit = { id: q.id, poly: thin(q.polygon) }; zoomTo(q, 0.6); hint(); MAP.draw(); };
     $("#q3").onclick = () => open3D(q.id);
+    $("#qb").onchange = (e) => change("/api/pile", { pile: q.id, base: e.target.value }, "Working out the volume…");
+    $("#qsplit").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.split = { id: q.id, pts: [] }; MAP.draft = MAP.split.pts; zoomTo(q, 0.6); hint(); MAP.draw(); };
+    P.querySelectorAll("[data-join]").forEach((b) => b.onclick = async () => {
+      const o = MAP.sv.piles.find((x) => x.id === Number(b.dataset.join));
+      if (o && await confirmSheet("One pile, not two", `Join ${q.name} and ${o.name} into one pile? It keeps ${q.name}'s name and material.`, "Join them"))
+        change("/api/pile/merge", { pile: q.id, other: o.id }, "Joining them…");
+    });
     if ($("#qsnap")) $("#qsnap").onclick = () => snapToes(q);
     $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
   }
@@ -962,14 +981,15 @@ document.addEventListener("click", (e) => {
   openFile(a.dataset.file, a.dataset.name);
 });
 window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); if (V3.el) close3D(true); });
-const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", unknown: "#9a9a9a" };
-const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", unknown: "no ground to compare" };
+const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", shared: "#b07cf2", unknown: "#9a9a9a" };
+const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", shared: "on the line to the next pile", unknown: "no ground to compare" };
 
 // how far a toe point is off the ground, in the survey's length unit (feet or metres)
 function offText(t) {
   if (t.dz_m == null) return "no ground nearby to compare";
   const u = MAP.sv.units || {}, k = u.m_per_length || 1, name = u.length || "m";
   const v = Math.abs(t.dz_m) / k;
+  if (t.status === "shared") return `on the line to the next pile (${(t.dz_m / k).toFixed(2)} ${name} up on the material: the volume is measured down to the ground, not from here)`;
   return t.status === "ok" ? `within ${(MAP.gc.tol_m / k).toFixed(2)} ${name} of the ground`
     : `${v.toFixed(2)} ${name} ${t.dz_m > 0 ? "above" : "below"} the ground`;
 }
@@ -981,13 +1001,26 @@ async function loadGround() {
   catch (e) { MAP.gc = null; }
 }
 
+// what the pile is measured down to, and the piles it touches (one pile or two?)
+function baseCard(q) {
+  const sv = MAP.sv, B = sv.bases || {};
+  const used = q.base === "auto" && q.base_used ? ` <span class="muted small">(now: ${esc(q.base_used === "ground" ? "ground around the pile" : "along the outline")})</span>` : "";
+  const near = (q.touching || []).map((id) => sv.piles.find((x) => x.id === id)).filter(Boolean);
+  return `<label class="f">Measured down to${used}</label>
+    <select id="qb">${Object.entries(B).map(([k, l]) => `<option value="${k}" ${k === q.base ? "selected" : ""}>${esc(l)}</option>`).join("")}
+      ${B[q.base] ? "" : `<option selected>${esc(q.base)} (set on a computer)</option>`}</select>
+    ${near.length ? `<div class="small" style="margin-top:8px">Touches ${near.map((o) => `<b>${esc(o.name)}</b>`).join(", ")}. Where piles touch, each one is measured down to the ground around them, not up on the material between them.</div>
+      <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">${near.map((o) => `<button class="btn" data-join="${o.id}">One pile with ${esc(o.name)}</button>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:6px"><button class="btn" id="qsplit">Split in two…</button></div>`;
+}
+
 function toeCard(q) {
   const r = MAP.gc && MAP.gc.piles[String(q.id)];
   if (!r) return MAP.sv.map ? `<div class="toes muted small">Checking toe points…</div>` : "";
   const off = r.high + r.low;
   const dot = (s, n) => n ? `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${n} ${TOE_WORDS[s]}</span>` : "";
   return `<div class="toes"><div class="muted small">Toe points</div>
-    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("unknown", r.unknown)}</div>
+    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("shared", r.shared)}${dot("unknown", r.unknown)}</div>
     ${off ? `<button class="btn primary" id="qsnap" style="margin-top:8px;width:100%">Move ${off} flagged point${off > 1 ? "s" : ""} to the ground</button>` : ""}</div>`;
 }
 
@@ -1014,7 +1047,7 @@ async function open3D(pileId) {
       <button class="btn" id="v3close">‹ Close</button><div class="vname">${esc(q ? q.name : place(sv))} · 3D</div>
       ${q ? '<button class="btn" id="v3all">Whole site</button>' : ""}</div>
     <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div></div>
-    <div class="v3legend small">${["ok", "high", "low"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
+    <div class="v3legend small">${["ok", "high", "low", "shared"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
     <div class="v3info hidden"></div></div>`);
   document.body.appendChild(v);
   V3.el = v;

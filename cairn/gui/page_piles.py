@@ -13,9 +13,10 @@ from ..core.project import Stockpile, ink_on, valid_color
 from ..core.volumes import BASE_METHODS, METHOD_DESCRIPTIONS
 
 # the base choices, in the order offered (median and mode of the toe's ground points near the top)
-BASE_ORDER = ["auto", "median", "mode", "plane", "tin", "lowest", "highest", "fixed", "surface"]
+BASE_ORDER = ["auto", "ground", "median", "mode", "plane", "tin", "lowest", "highest", "fixed", "surface"]
 BASE_CHOICES = {
-    "auto": "Automatic (plane or toe surface, per pile)",
+    "auto": "Automatic (plane or toe surface, per pile; ground for touching piles)",
+    "ground": "Ground around the pile (for piles touching each other)",
     "median": "Median of toe ground points (level)",
     "mode": "Mode of toe ground points (level)",
     "plane": "Best-fit plane through the toe",
@@ -1090,6 +1091,13 @@ class PilesPage(QtWidgets.QWidget):
         m.addAction("Rename…", lambda: (self.f_name.setFocus(), self.f_name.selectAll()))
         m.addAction("Zoom to", self._zoom_sel)
         m.addAction("Change colour…", lambda: self.f_color.showMenu())
+        pile = self.p.pile(int(pid))
+        near = self.p.touching(pile) if pile is not None and self.p.dsm() is not None else []
+        if near:
+            jm = m.addMenu("One pile, not two: join with")
+            for o in near:
+                jm.addAction(f"{o.id} {o.name if o.own_name else ''}".strip(), lambda o=o: self.join_piles(int(pid), o.id))
+        m.addAction("Split in two…", lambda: self.start_split(int(pid)))
         m.addSeparator()
         m.addAction("Delete pile", self.delete_selected)
         m.exec(self.table.viewport().mapToGlobal(pos))
@@ -1100,7 +1108,54 @@ class PilesPage(QtWidgets.QWidget):
             self.f_ref.setText(f)
             self._form_changed()
 
+    def join_piles(self, keep: int, other: int):
+        a, b = self.p.pile(keep), self.p.pile(other)
+        if a is None or b is None:
+            return
+        if QtWidgets.QMessageBox.question(self, "One pile, not two",
+                                          f"Join pile {a.id} and pile {b.id} into one? It keeps pile {a.id}'s name "
+                                          "and material.") != QtWidgets.QMessageBox.Yes:
+            return
+        near = [n for q in (a, b) for n in self.p.touching(q) if n.id not in (a.id, b.id)]
+        try:
+            q = self.p.merge_piles(keep, other)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.information(self, "Join piles", str(exc))
+            return
+        self.map.canvas.end_edit()
+        self.map.canvas.remove_pile(other)
+        self.state.mark_dirty()
+        self.compute([q] + near)
+        self.refresh_all()
+        self.select(q.id)
+        self._changes_timer.start()
+
+    def start_split(self, pid: int):
+        """Draw the dividing line across the pile (click points, double-click or right-click to finish)."""
+        self._split_id = pid
+        self.map.canvas.min_points = 2
+        self.act_draw.setChecked(True)
+        self._tell(f"Split pile {pid}: click on one side of the pile, then the other, along where it divides "
+                   "(e.g. the low point between two piles); double-click to finish. Esc cancels.")
+
+    def _split_done(self, pts):
+        pid, self._split_id = self._split_id, None
+        self.map.canvas.min_points = 3
+        self.act_draw.setChecked(False)
+        try:
+            one, two = self.p.split_pile(pid, pts)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.information(self, "Split pile", str(exc))
+            return
+        self.state.mark_dirty()
+        self.refresh_all()
+        self.compute([one, two])
+        self.select(two.id)
+        self._changes_timer.start()
+
     def _new_polygon(self, pts):
+        if getattr(self, "_split_id", None) is not None:
+            return self._split_done(pts)
         if self.p.dsm() is None:
             QtWidgets.QMessageBox.information(self, "Stockpiles", "Load or process a surface (DSM) first.")
             return
@@ -1186,6 +1241,8 @@ class PilesPage(QtWidgets.QWidget):
             elif self.view3d.view is not None:
                 self.view3d.view.setFocus()
         else:
+            self._split_id = None
+            self.map.canvas.min_points = 3
             if self.map.canvas.mode == MapCanvas.MODE_DRAW:
                 self.map.canvas.set_mode(MapCanvas.MODE_NONE)
             self._back_to_edit()
@@ -2143,6 +2200,14 @@ class PilesPage(QtWidgets.QWidget):
             return
         if self.p.dsm() is None:
             return
+        # where piles touch, each one's base depends on the other's outline
+        ids = {q.id for q in piles}
+        for q in list(piles):
+            for n in self.p.touching(q):
+                if n.id not in ids:
+                    ids.add(n.id)
+                    n.stale = True
+                    piles.append(n)
         self._refresh_table()
         if self.selected is not None:
             sp = self.p.pile(self.selected)

@@ -46,6 +46,7 @@ from .surface import Grid, Surface
 BASE_METHODS = {
     "auto": "Automatic (best fit for each pile)",
     "tin": "Toe TIN (triangulated toe)",
+    "ground": "Ground around the pile (for piles touching each other)",
     "plane": "Best-fit plane through toe",
     "median": "Level at the median of the toe's ground points",
     "mode": "Level at the mode of the toe's ground points",
@@ -62,6 +63,10 @@ METHOD_DESCRIPTIONS = {
     "tin": "the base is a triangulated surface through elevations sampled every few centimetres along the pile toe "
            "(outliers such as equipment on the toe line are rejected)",
     "plane": "the base is the least-squares plane through elevations sampled along the pile toe",
+    "ground": "the base is a triangulated surface through the ground level all around the pile, read from the "
+              "yard just outside its outline (leaving out neighbouring piles, vehicles and equipment), so where "
+              "two piles touch the base runs at ground level under the line between them, not along the "
+              "material where the outline crosses it",
     "median": "the base is a level plane at the median of the ground elevations sampled along the pile toe "
               "(half the toe's ground points are above it, half below)",
     "mode": "the base is a level plane at the most common ground elevation along the pile toe (the "
@@ -73,7 +78,7 @@ METHOD_DESCRIPTIONS = {
 }
 
 BASE_METHOD_SHORT = {
-    "auto": "Automatic", "tin": "Toe TIN", "plane": "Toe plane", "median": "Median toe", "mode": "Mode toe",
+    "auto": "Automatic", "tin": "Toe TIN", "ground": "Ground", "plane": "Toe plane", "median": "Median toe", "mode": "Mode toe",
     "lowest": "Lowest toe", "highest": "Highest toe",
     "fixed": "Fixed elev.", "surface": "Ref. surface",
 }
@@ -229,18 +234,35 @@ def toe_mode(z, unit_m: float = 1.0, bin_m: float = MODE_BIN_M) -> float:
     return float(np.median(best))
 
 
+TOUCH_M = 1.0          # piles closer than this (metres) touch: the line between them is up on the material
+
+
+def touches(poly, others, dist) -> bool:
+    """The outline is within ``dist`` of (or overlaps) another pile's outline."""
+    for o in others or ():
+        try:
+            g = clean_polygon(o)
+        except Exception:  # noqa: BLE001
+            continue
+        if poly.distance(g) <= dist:
+            return True
+    return False
+
+
 def compute_volume(surface: Surface, polygon, method: str = "tin",
                    fixed_elevation: float | None = None,
                    reference: Surface | None = None,
                    cell: float | None = None,
                    vertical_accuracy_m: float = 0.03,
-                   keep_grids: bool = False):
+                   keep_grids: bool = False, others=None):
     """Compute the volume of one pile.
 
     ``polygon``          sequence of (x, y) in the surface CRS.
     ``fixed_elevation``  CRS vertical units (used by method 'fixed').
     ``reference``        Surface used by method 'surface'.
     ``cell``             optional resampling cell (CRS units); default native.
+    ``others``           the other piles' outlines: method 'ground' leaves their material out of the
+                         ground, and 'auto' uses 'ground' for a pile touching one of them.
     Returns VolumeResult (and VolumeGrids when keep_grids=True).
     """
     if method not in BASE_METHODS:
@@ -278,14 +300,20 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.toe_roughness_m = rough_m
     txy, tz = toe_xy[keep], toe_z[keep]
     if method == "auto":
-        method = choose_base(txy, tz, u)
+        method = "ground" if touches(poly, others, TOUCH_M / u) else choose_base(txy, tz, u)
         res.method, res.auto = method, True
+    if method == "ground":
+        from .groundcheck import ground_along
+        gxy, gz = ground_along(surface, list(poly.exterior.coords), others or ())
+        if len(gz) < 3:
+            raise ValueError("No ground around this pile to measure it from (pick another base)")
+        txy, tz = gxy, gz
 
     # ---- base surface ---------------------------------------------------------
     base = np.full(z.shape, np.nan)
     px, py = xs[mask], ys[mask]
     sys_sigma_m = 0.0
-    if method == "tin":
+    if method in ("tin", "ground"):
         lin = LinearNDInterpolator(txy, tz)
         b = lin(px, py)
         bad = np.isnan(b)
@@ -343,7 +371,7 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.n_cells = int(mask.sum())
 
     n_eff = max(1.0, res.perimeter_m / 2.0)
-    s_toe = res.toe_roughness_m if method in ("tin", "plane", "median", "mode", "lowest", "highest") else 0.0
+    s_toe = res.toe_roughness_m if method in ("tin", "ground", "plane", "median", "mode", "lowest", "highest") else 0.0
     res.uncertainty_m3 = math.hypot(res.area_m2 * s_toe / math.sqrt(n_eff), res.area_m2 * sys_sigma_m)
 
     # ---- warnings -------------------------------------------------------------

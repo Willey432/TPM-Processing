@@ -216,6 +216,22 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+### Piles touching each other: one pile or two, and measured from the ground
+
+Where two piles run into each other, the outline between them sits up on the material, and a base made from
+the outline's points cuts the volume under that line off. A pile touching another is now measured down to
+**the ground around the piles** (base "Ground around the pile"): the yard just outside the outlines, leaving
+out the other piles, vehicles and equipment, so under the dividing line the base is at ground level. The
+volume between the ground and the dividing line is split between the two piles along that line. **Automatic**
+uses it for any pile within about a metre of another; it can also be picked for any pile. Toe points on the
+line between two piles show purple ("on the line to the next pile") and are not flagged.
+
+To decide whether it is one pile or two: on the phone, the pile's card lists the piles it touches with
+**One pile with …** (join) and **Split in two…** (tap a line across it, e.g. along the low point between
+them). On a computer, right-click the pile in the Stockpiles list: **One pile, not two: join with** and
+**Split in two…** (click along the dividing line, double-click to finish). Touching piles' volumes are worked
+out again whenever either outline changes.
+
 ### 3D and toe points on the phone
 
 Open a survey and tap **3D** (whole site) or a pile's **3D** button. Drag with one finger to turn, pinch to zoom,

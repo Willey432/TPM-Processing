@@ -461,7 +461,8 @@ def _pile_json(p, q) -> dict:
             "polygon": [[float(x), float(y)] for x, y in q.polygon],
             "stale": bool(q.stale or r is None),
             "volume": u.fmt_volume(r.cut_m3) if r else "", "mass": u.fmt_mass(p.tonnage_kg(q)) if r else "",
-            "m3": r.cut_m3 if r else None}
+            "m3": r.cut_m3 if r else None, "base": q.base_method,
+            "base_used": (r.method if r else ""), "touching": [n.id for n in p.touching(q)] if q.polygon else []}
 
 
 def _survey_json(app: App, p, who: str) -> dict:
@@ -470,7 +471,7 @@ def _survey_json(app: App, p, who: str) -> dict:
            "section": p.report.section or "Stockpiles", "date": p.survey_date(), "work": p.report.work,
            "piles_checked": p.report.piles_checked,
            "units": {"volume": u.volume, "mass": u.mass, "length": u.length, "m_per_length": u.m_per_length},
-           "materials": [m.name for m in p.materials],
+           "materials": [m.name for m in p.materials], "bases": BASES,
            "piles": [_pile_json(p, q) for q in sorted(p.stockpiles, key=lambda q: q.id)],
            "history": list(reversed(p.history[-40:])), "reports": [os.path.basename(f) for f in G.report_files(p.path)],
            "sent": G.sent_info(p.path), "map": None}
@@ -841,9 +842,19 @@ def _editable(h: Handler, b: dict):
     return who, path
 
 
-def _compute(p, piles):
-    if piles:
-        p.apply_results(p.compute_piles(piles))
+def _compute(p, piles, before=()):
+    """Work out these piles' volumes again, and their neighbours' (where piles touch, each one's base
+    depends on the other's outline). ``before``: piles that touched them before the change."""
+    if not piles and not before:
+        return
+    todo = {q.id: q for q in piles}
+    for q in list(piles) + list(before):
+        for n in p.touching(q) if p.pile(q.id) is not None else []:
+            todo.setdefault(n.id, n)
+    for n in before:
+        if p.pile(n.id) is not None:
+            todo.setdefault(n.id, n)
+    p.apply_results(p.compute_piles(list(todo.values())))
 
 
 def _poly(b) -> list:
@@ -868,6 +879,7 @@ def _pile_update(h: Handler):
         if q is None:
             raise HttpError(404, "That pile is no longer there.")
         what = []
+        before = p.touching(q) if "polygon" in b else []
         if "polygon" in b:
             q.polygon = _poly(b)
             q.stale = True
@@ -878,10 +890,60 @@ def _pile_update(h: Handler):
         if "material" in b and b["material"] in [m.name for m in p.materials]:
             q.material = b["material"]
             what.append("material")
+        if "base" in b and b["base"] in BASES:
+            q.base_method = b["base"]
+            q.stale = True
+            what.append("base")
         if q.stale:
-            _compute(p, [q])
+            _compute(p, [q], before)
         h.app.save(p, who, A.PILES, f"pile {q.id}: {', '.join(what)}")
         h._json(_survey_json(h.app, p, who))
+
+
+# the bases a pile can be measured from on a phone (the desktop has them all)
+BASES = {"auto": "Automatic", "ground": "Ground around the pile", "tin": "Along the outline",
+         "plane": "Flat, through the outline", "lowest": "Level, at the lowest point of the outline"}
+
+
+@route("POST", "/api/pile/merge")
+def _pile_merge(h: Handler):
+    """Two touching piles become one."""
+    b = h._body()
+    who, path = _editable(h, b)
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        a, o = int(b.get("pile", -1)), int(b.get("other", -1))
+        near = [n for q in (p.pile(a), p.pile(o)) if q is not None for n in p.touching(q)]
+        try:
+            q = p.merge_piles(a, o)
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from None
+        _compute(p, [q], near)
+        h.app.save(p, who, A.PILES, f"piles {a} and {o} joined into one")
+        h._json(_survey_json(h.app, p, who))
+
+
+@route("POST", "/api/pile/split")
+def _pile_split(h: Handler):
+    """One pile becomes two, divided along a line drawn across it."""
+    b = h._body()
+    who, path = _editable(h, b)
+    try:
+        line = [(float(x), float(y)) for x, y in b.get("line") or []]
+    except (TypeError, ValueError):
+        raise HttpError(400, "Bad line.") from None
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        pid = int(b.get("pile", -1))
+        try:
+            one, two = p.split_pile(pid, line)
+        except ValueError as exc:
+            raise HttpError(400, str(exc)) from None
+        _compute(p, [one, two])
+        h.app.save(p, who, A.PILES, f"pile {pid} split in two ({one.id} and {two.id})")
+        out = _survey_json(h.app, p, who)
+    out["new"] = two.id
+    h._json(out)
 
 
 @route("POST", "/api/pile/delete")
@@ -891,7 +953,10 @@ def _pile_delete(h: Handler):
     with h.app.survey_lock(path):
         p = h.app.project(path)
         pid = int(b.get("pile", -1))
+        gone = p.pile(pid)
+        near = p.touching(gone) if gone is not None else []
         p.stockpiles = [q for q in p.stockpiles if q.id != pid]
+        _compute(p, [], near)
         h.app.save(p, who, A.PILES, f"pile {pid} deleted")
         h._json(_survey_json(h.app, p, who))
 

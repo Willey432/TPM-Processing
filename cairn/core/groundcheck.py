@@ -33,6 +33,8 @@ MIN_CELLS = 12        # fewer ground cells than this near a point: it can't be j
 MAX_CELLS = 1600      # the grid read for one pile is at most this many cells a side
 
 OK, HIGH, LOW, UNKNOWN = "ok", "high", "low", "unknown"
+SHARED = "shared"     # on the line between two touching piles: it is meant to be up on the material
+TOUCH_M = 1.0         # a toe point this close to another pile's outline is on the line between them
 
 
 def _signed_area(poly) -> float:
@@ -89,18 +91,34 @@ def _ground_plane(px, py, gx, gy, gz, band):
     return coef
 
 
-def check_pile(surface, polygon, tol_m: float = TOL_M) -> dict:
-    """{"points": [{i, x, y, z, ground, dz, dz_m, status, move}], "ok", "high", "low", "unknown",
-    "worst_m"} for one pile's outline on ``surface`` (core.surface.Surface)."""
-    poly = [(float(x), float(y)) for x, y in polygon]
-    if len(poly) >= 2 and poly[0] == poly[-1]:
-        poly = poly[:-1]
-    if len(poly) < 3:
-        raise ValueError("An outline needs at least three points.")
-    um = getattr(surface, "unit_m", 1.0) or 1.0
-    m = 1.0 / um                                   # one metre in the surface's units
-    tol = tol_m * m
-    pad = (RING_OUT_M + RADIUS_M + MOVE_OUT_M) * m
+def _others_mask(others, xs, ys, b):
+    """Cells inside any of the other piles' outlines (the ones near this grid)."""
+    out = np.zeros((len(ys), len(xs)), bool)
+    for o in others or ():
+        o = [(float(x), float(y)) for x, y in o]
+        ox, oy = zip(*o)
+        if max(ox) < b[0] or min(ox) > b[2] or max(oy) < b[1] or min(oy) > b[3]:
+            continue
+        out |= _inside_mask(o, xs, ys)
+    return out
+
+
+def _near_others(others, pts, dist):
+    """For each point: is it within ``dist`` of (or inside) another pile's outline."""
+    from shapely.geometry import Point, Polygon
+    polys = []
+    for o in others or ():
+        try:
+            g = Polygon([(float(x), float(y)) for x, y in o])
+            polys.append(g if g.is_valid else g.buffer(0))
+        except Exception:  # noqa: BLE001
+            continue
+    return [any(g.distance(Point(x, y)) <= dist for g in polys) for x, y in pts]
+
+
+def _ground_cells(surface, poly, others, pad_m, m):
+    """The grid around an outline and its ground ring (outside this pile and every other one)."""
+    pad = pad_m * m
     xs_, ys_ = zip(*poly)
     b = (min(xs_) - pad, min(ys_) - pad, max(xs_) + pad, max(ys_) + pad)
     span = max(b[2] - b[0], b[3] - b[1])
@@ -112,10 +130,59 @@ def check_pile(surface, polygon, tol_m: float = TOL_M) -> dict:
     valid = ~np.isnan(g.data)
     dist_out = ndimage.distance_transform_edt(~inside) * cell
     ring = (~inside) & valid & (dist_out >= RING_IN_M * m) & (dist_out <= RING_OUT_M * m)
+    if others:
+        other = _others_mask(others, xs, ys, b)
+        if other.any():
+            near_other = ndimage.distance_transform_edt(~other) * cell < RING_IN_M * m
+            ring &= ~near_other
     X, Y = np.meshgrid(xs, ys)
-    rx, ry, rz = X[ring], Y[ring], g.data[ring]
+    return g, cell, X[ring], Y[ring], g.data[ring]
+
+
+def ground_along(surface, polygon, others=(), spacing_m: float = 2.0):
+    """The ground's height under the outline every ``spacing_m``: read from the yard just outside it, not
+    from the surface on the line (which is up on the material where two piles touch). Returns (xy, z) in
+    the surface's units, only where ground was found."""
+    poly = [(float(x), float(y)) for x, y in polygon]
+    if len(poly) >= 2 and poly[0] == poly[-1]:
+        poly = poly[:-1]
+    um = getattr(surface, "unit_m", 1.0) or 1.0
+    m = 1.0 / um
+    g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + 2 * RADIUS_M, m)
+    pts = []
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / (spacing_m * m)))
+        pts += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n)]
+    band = TOL_M * m / 2
+    xy, zs = [], []
+    for px, py in pts:
+        for r in (RADIUS_M, 2 * RADIUS_M):
+            near = (rx - px) ** 2 + (ry - py) ** 2 <= (r * m) ** 2
+            coef = _ground_plane(px, py, rx[near], ry[near], rz[near], band) if near.sum() >= MIN_CELLS else None
+            if coef is not None:
+                xy.append((px, py))
+                zs.append(float(coef[0]))
+                break
+    return np.asarray(xy, float).reshape(-1, 2), np.asarray(zs, float)
+
+
+def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
+    """{"points": [{i, x, y, z, ground, dz, dz_m, status, move}], "ok", "high", "low", "unknown", "shared",
+    "worst_m"} for one pile's outline on ``surface`` (core.surface.Surface). ``others``: the other piles'
+    outlines; their material is not taken for ground, and toe points on the line where this pile touches
+    one of them are "shared" (meant to be up on the material), not flagged."""
+    poly = [(float(x), float(y)) for x, y in polygon]
+    if len(poly) >= 2 and poly[0] == poly[-1]:
+        poly = poly[:-1]
+    if len(poly) < 3:
+        raise ValueError("An outline needs at least three points.")
+    um = getattr(surface, "unit_m", 1.0) or 1.0
+    m = 1.0 / um                                   # one metre in the surface's units
+    tol = tol_m * m
+    g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + RADIUS_M + MOVE_OUT_M, m)
     normals = _outward_normals(poly)
     zs = g.sample([p[0] for p in poly], [p[1] for p in poly])
+    shared = _near_others(others, poly, TOUCH_M * m) if others else [False] * len(poly)
 
     points = []
     for i, ((px, py), (nx, ny), z) in enumerate(zip(poly, normals, zs)):
@@ -130,6 +197,10 @@ def check_pile(surface, polygon, tol_m: float = TOL_M) -> dict:
         dz = float(z) - ground
         rec.update(ground=ground, dz=dz, dz_m=dz * um,
                    status=OK if abs(dz) <= tol else (HIGH if dz > 0 else LOW))
+        if shared[i] and rec["status"] != OK:
+            rec["status"] = SHARED
+            points.append(rec)
+            continue
         if rec["status"] != OK and (nx or ny):
             sign, reach = (1.0, MOVE_OUT_M) if rec["status"] == HIGH else (-1.0, MOVE_IN_M)
             steps = np.arange(1, int(reach * m / cell) + 1) * cell
@@ -143,9 +214,9 @@ def check_pile(surface, polygon, tol_m: float = TOL_M) -> dict:
                 rec["move"] = [float(qx[k]), float(qy[k])]
         points.append(rec)
     out = {"points": points}
-    for s in (OK, HIGH, LOW, UNKNOWN):
+    for s in (OK, HIGH, LOW, UNKNOWN, SHARED):
         out[s] = sum(1 for p in points if p["status"] == s)
-    judged = [abs(p["dz_m"]) for p in points if p["dz_m"] is not None]
+    judged = [abs(p["dz_m"]) for p in points if p["dz_m"] is not None and p["status"] != SHARED]
     out["worst_m"] = max(judged) if judged else None
     out["tol_m"] = tol_m
     return out
@@ -158,8 +229,9 @@ def check_project(project, tol_m: float = TOL_M) -> dict:
         raise ValueError("This survey has no surface yet.")
     out = {}
     for q in project.stockpiles:
+        others = [o.polygon for o in project.stockpiles if o.id != q.id]
         try:
-            out[q.id] = check_pile(dsm, q.polygon, tol_m)
+            out[q.id] = check_pile(dsm, q.polygon, tol_m, others)
         except ValueError as exc:
             out[q.id] = {"error": str(exc), "points": []}
     return out

@@ -549,7 +549,7 @@ class MapCanvas(pg.PlotWidget):
         pts = list(self.draw_pts)
         if hover is not None:
             pts.append(hover)
-        if self.mode == self.MODE_DRAW and len(pts) >= 3:
+        if self.mode == self.MODE_DRAW and len(pts) >= 3 and getattr(self, "min_points", 3) >= 3:
             pts_closed = pts + [pts[0]]
         else:
             pts_closed = pts
@@ -578,7 +578,7 @@ class MapCanvas(pg.PlotWidget):
                 clean.append(p)
         self.draw_pts = []
         self.draw_item.setData([], [])
-        if len(clean) >= 3:
+        if len(clean) >= getattr(self, "min_points", 3):
             self.polygonFinished.emit(clean)
 
 
