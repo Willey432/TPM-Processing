@@ -194,14 +194,17 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
 
 
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
-                 keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+                 keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None,
+                 not_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
-    pile's own (learnt from well inside it) are left out, and so is anything only joined to the pile
-    through them. Returns (outline mask, share of it left out)."""
+    pile's own (learnt from well inside it, never from cells in ``not_from``) are left out, and so is
+    anything only joined to the pile through them. Returns (outline mask, share of it left out)."""
     if tex is None or out.sum() < 20:
         return out, 0.0
     inner = ndimage.distance_transform_edt(out) * cell_m >= TEX_INSET_M
     body = inner & core & np.isfinite(tex[..., 0])
+    if not_from is not None:
+        body &= ~not_from
     # the sunlit part of the pile (what of it is lit), to tell whether its look below was learnt in shadow
     lit_b = float(np.percentile(tex[body][:, 2], TEX_LIT_PCT)) if body.sum() >= 25 else np.nan
     if learn_from is not None and (body & learn_from).sum() >= 25 and body.sum() >= 25:
@@ -539,6 +542,9 @@ MERGE_HIGH_RATIO = 0.25     # ... and above this share of the higher one (not a 
 TOE_SLOPE = 0.15            # going down a pile, its toe is where the slope eases below this (about 8.5 deg)
 TOE_LOW = 0.35              # ... in its lowest part: below this share of its height
 TOE_RISE_M = 0.2            # ... or where the ground starts to rise again
+TOE_ON_GROUND_M = 0.25      # a toe this far above its pile's other toes, where the ground goes on this much
+TOE_AHEAD_M = 3.0           # ... lower within this far past it, is on a bench part way down: it goes on down
+TOE_GROUND_PCT = 25         # (the pile's other toes: the ground under the lowest quarter of them)
 RISE_LOW = 0.5              # ... from below this share of its height
 GROUND_RATIO = 0.05         # a rise less than this share of its radius tall (about 3 deg) ...
 GROUND_MAX_M = 1.5          # ... and lower than this is only uneven ground, not a pile
@@ -906,8 +912,9 @@ def _peaks(seg: _Seg, members: np.ndarray, win, core: np.ndarray) -> list:
 
 def _rays(seg: _Seg, win, peaks, stop: np.ndarray, n_rays: int = 120):
     """Walk down from each top in every direction to the toe: where the slope eases off near the
-    bottom, or where the ground starts to rise again. Returns (star mask, toe points (r, c) where
-    the walk reached low ground)."""
+    bottom, or where the ground starts to rise again; a walk that stopped on a bench part way down,
+    well above the other toes, goes on down to the ground. Returns (star mask, toe points (r, c) where
+    the walk reached low ground, the cells walked on past a bench)."""
     hs = seg.hs[win]
     cm = seg.cell_m
     rows, cols = hs.shape
@@ -919,6 +926,7 @@ def _rays(seg: _Seg, win, peaks, stop: np.ndarray, n_rays: int = 120):
     toes = []
     ray = np.arange(n_rays)
     from rasterio.features import rasterize
+    walks = []
     for pr, pc, ph in peaks:
         rr = pr - np.outer(np.sin(ang), t)
         cc = pc + np.outer(np.cos(ang), t)
@@ -930,10 +938,21 @@ def _rays(seg: _Seg, win, peaks, stop: np.ndarray, n_rays: int = 120):
         end = np.where(blocked.any(axis=1), np.argmax(blocked, axis=1) - 1, length - 1)
         e = np.maximum(end, 1)
         n = int(e.max()) + 1                               # (no ray goes further)
-        v = ndimage.map_coordinates(hs, [np.clip(rr[:, :n], 0, rows - 1), np.clip(cc[:, :n], 0, cols - 1)], order=1)
-        j, toe = _ray_toes(v, e, ph, k, cm)
+        rr, cc = rr[:, :n], cc[:, :n]
+        v = ndimage.map_coordinates(hs, [np.clip(rr, 0, rows - 1), np.clip(cc, 0, cols - 1)], order=1)
+        j, toe, jg, tg = _ray_toes(v, e, ph, k, cm)
         nxt = np.minimum(e + 1, length - 1)
         toe &= (j < e) | (blocked[ray, nxt] & inside[ray, nxt])
+        tg &= (jg < e) | (blocked[ray, nxt] & inside[ray, nxt])
+        walks.append((rr, cc, v, j, toe, jg, tg))
+    j0 = [w[3].copy() for w in walks]
+    _down_to_ground(walks)
+    walked = np.zeros(hs.shape, bool)           # where a walk went on down past a bench
+    for (rr, cc, v, j, toe, jg, tg), j_ in zip(walks, j0):
+        for i in np.nonzero(j != j_)[0]:
+            walked[np.rint(rr[i, j_[i]:j[i] + 1]).astype(int).clip(0, rows - 1),
+                   np.rint(cc[i, j_[i]:j[i] + 1]).astype(int).clip(0, cols - 1)] = True
+    for rr, cc, v, j, toe, jg, tg in walks:
         er, ec = rr[ray, j], cc[ray, j]
         toes += [(er[i], ec[i]) for i in np.nonzero(toe)[0]]
         # (in cell units, shifted by one cell so the transform is not the identity, which rasterio warns of)
@@ -943,13 +962,14 @@ def _rays(seg: _Seg, win, peaks, stop: np.ndarray, n_rays: int = 120):
         if not poly.is_empty:
             star |= rasterize([(poly, 1)], out_shape=hs.shape, fill=0, all_touched=False,
                               transform=Affine.translation(1.0, 1.0)).astype(bool)
-    return star, toes
+    return star, toes, walked
 
 
-def _ray_toes(v: np.ndarray, e: np.ndarray, ph: float, k: int, cm: float) -> tuple[np.ndarray, np.ndarray]:
+def _ray_toes(v: np.ndarray, e: np.ndarray, ph: float, k: int, cm: float):
     """Where each ray down from a top (heights v, one row per ray, walkable to index e) reaches the toe:
     where the slope eases off low down, or where the ground starts to rise again, whichever comes first.
-    Returns (index along each ray, whether it got down to low ground there)."""
+    Returns (index along each ray, whether it got down to low ground there, and the same two for the
+    toe on the ground: past any bench, where the ground goes on no lower just past it)."""
     n_rays, n = v.shape
     idx = np.arange(n)
     past = idx[None, :] > e[:, None]
@@ -965,17 +985,74 @@ def _ray_toes(v: np.ndarray, e: np.ndarray, ph: float, k: int, cm: float) -> tup
     j_rise = np.where(has, np.argmax(p == runmin[np.arange(n_rays), r0][:, None], axis=1), e)
     ahead = np.take_along_axis(v, np.minimum(idx[None, :] + k, e[:, None]), axis=1)
     flat = (p < low[:, None]) & ((p - ahead) / (k * cm) < TOE_SLOPE) & ~past
-    j_flat = np.where(flat.any(axis=1), np.argmax(flat, axis=1), e)
-    j = np.minimum(np.minimum(j_rise, j_flat), e)
-    bend = (j == j_flat) & (j < np.minimum(j_rise, e))      # (the bottom of the bend, not its start)
-    if bend.any():
-        stop = np.minimum(np.minimum(j + k // 2, j_rise), e)
-        w = np.arange(k // 2 + 1)
-        at = np.minimum(j[:, None] + w[None, :], n - 1)
-        seg_ = np.where(j[:, None] + w[None, :] <= stop[:, None], np.take_along_axis(v, at, axis=1), np.inf)
-        j = np.where(bend, j + np.argmin(seg_, axis=1), j)
-    pj = v[np.arange(n_rays), j]
-    return j, pj < low
+    # on the ground: the ground goes on no more than TOE_ON_GROUND_M lower within TOE_AHEAD_M past it
+    # (not past where it rises again)
+    q = np.where(idx[None, :] > j_rise[:, None], np.inf, p)
+    lowest = q.copy()
+    for s_ in range(1, min(max(1, int(round(TOE_AHEAD_M / cm))), n - 1) + 1):
+        np.minimum(lowest[:, :-s_], q[:, s_:], out=lowest[:, :-s_])
+    drop = np.full_like(p, np.inf)
+    np.subtract(p, lowest, out=drop, where=~past)
+    ground = flat & (drop <= TOE_ON_GROUND_M)
+
+    def first(where):
+        j_flat = np.where(where.any(axis=1), np.argmax(where, axis=1), e)
+        j = np.minimum(np.minimum(j_rise, j_flat), e)
+        bend = (j == j_flat) & (j < np.minimum(j_rise, e))      # (the bottom of the bend, not its start)
+        if bend.any():
+            stop = np.minimum(np.minimum(j + k // 2, j_rise), e)
+            w = np.arange(k // 2 + 1)
+            at = np.minimum(j[:, None] + w[None, :], n - 1)
+            seg_ = np.where(j[:, None] + w[None, :] <= stop[:, None], np.take_along_axis(v, at, axis=1), np.inf)
+            j = np.where(bend, j + np.argmin(seg_, axis=1), j)
+        return j, v[np.arange(n_rays), j] < low
+
+    j, toe = first(flat)
+    if not (ground != flat).any():
+        return j, toe, j, toe
+    jg, tg = first(ground)
+    none = ~ground.any(axis=1)                  # (a yard sloping away all along: where the slope eases)
+    return j, toe, np.where(none, j, jg), np.where(none, toe, tg)
+
+
+def _toe_plane(r, c, z):
+    """A plane through toe points (rows r, columns c, heights z), dropping the ones well off it (a toe on
+    a bench, in a rut). Returns (coefficients for 1, column, row; the spread of the kept points' heights)."""
+    a = np.c_[np.ones(len(z)), c, r]
+    keep_ = np.ones(len(z), bool)
+    for _ in range(5):
+        coef = np.linalg.lstsq(a[keep_], z[keep_], rcond=None)[0]
+        res = z - a @ coef
+        mad = np.median(np.abs(res[keep_] - np.median(res[keep_]))) * 1.4826 + 1e-9
+        nk = np.abs(res - np.median(res[keep_])) <= 2.5 * mad
+        if nk.sum() < 8 or np.array_equal(nk, keep_):
+            break
+        keep_ = nk
+    return coef, mad
+
+
+def _down_to_ground(walks) -> None:
+    """The toe is on the ground. A walk down from a top that stopped well above the ground the pile's other
+    toes are on, where the ground goes on down just past it (on a bench part way down, or where a gentle
+    skirt eased off), goes on down its line to its toe on the ground. The ground is a plane through all the
+    toe points, so a yard that slopes is followed; a toe on rough ground that dips past it, but no higher
+    than the others, stays. Changes the walks' toes in place."""
+    ray_pts = []
+    for rr, cc, v, j, toe, jg, tg in walks:
+        i = np.arange(len(j))
+        ray_pts.append((rr[i, j][toe], cc[i, j][toe], v[i, j][toe]))
+    if sum(len(p[0]) for p in ray_pts) < 12:
+        return
+    r, c, z = (np.concatenate([p[m] for p in ray_pts]) for m in range(3))
+    coef, _ = _toe_plane(r, c, z)
+    # (the ground under the lower toes: where many toes stopped on a skirt, the plane is pulled up by them)
+    coef = coef.copy()
+    coef[0] += np.percentile(z - (coef[0] + coef[1] * c + coef[2] * r), TOE_GROUND_PCT)
+    for rr, cc, v, j, toe, jg, tg in walks:
+        i = np.arange(len(j))
+        above = v[i, j] - (coef[0] + coef[1] * cc[i, j] + coef[2] * rr[i, j])
+        go = toe & tg & (jg > j) & (above > TOE_ON_GROUND_M)
+        j[go] = jg[go]
 
 
 def _ring_toe(seg, win, core, valid, others, h, zw, cm):
@@ -1035,22 +1112,12 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     # (the slope eases off, or the ground rises again), and measure heights from a plane through
     # those toe points, so ground that is only uneven never counts as pile.
     peaks = _peaks(seg, members, win, core)
-    star, toes = _rays(seg, win, peaks, ~valid | others) if peaks else (None, [])
+    star, toes, walked = _rays(seg, win, peaks, ~valid | others) if peaks else (None, [], None)
     out = toe_pts = None
     if len(toes) >= 12:
         toe_pts = toes
         tr_, tc_ = np.array(toes).T
-        b = ndimage.map_coordinates(zw, [tr_, tc_], order=1)
-        a = np.c_[np.ones(len(b)), tc_, tr_]
-        keep_ = np.ones(len(b), bool)
-        for _ in range(5):
-            coef = np.linalg.lstsq(a[keep_], b[keep_], rcond=None)[0]
-            res = b - a @ coef
-            mad = np.median(np.abs(res[keep_] - np.median(res[keep_]))) * 1.4826 + 1e-9
-            nk = np.abs(res - np.median(res[keep_])) <= 2.5 * mad
-            if nk.sum() < 8 or np.array_equal(nk, keep_):
-                break
-            keep_ = nk
+        coef, mad = _toe_plane(tr_, tc_, ndimage.map_coordinates(zw, [tr_, tc_], order=1))
         sigma = mad * seg.unit_m
         h2 = (zw - _plane(coef, *zw.shape)) * seg.unit_m
         near = ndimage.distance_transform_edt(~star) * cm <= TOE_REACH_M
@@ -1082,7 +1149,11 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
         # (which may have run on onto something else: a ramp behind a wall)
         yy, xx = np.ogrid[:out.shape[0], :out.shape[1]]
         around = (yy - sr) ** 2 + (xx - sc) ** 2 <= (TEX_LEARN_M / cm) ** 2
-        out, tex_left = texture_trim(out, core, tex, cm, learn_from=around)
+        # (and not from ground only reached by going on down past a bench: that may be something else)
+        not_from = None
+        if walked is not None and walked.any():
+            not_from = ndimage.binary_dilation(walked, structure=_disk(TEX_INSET_M / cm))
+        out, tex_left = texture_trim(out, core, tex, cm, learn_from=around, not_from=not_from)
     out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
     grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
     if grow > 0:

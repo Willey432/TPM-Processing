@@ -216,6 +216,23 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+### How Find piles finds a pile
+
+It follows three rules, in this order:
+
+1. **Slopes, down to the toe on the ground.** From each top it walks down the pile in every direction until
+   the slope eases off at the bottom, or the ground starts to rise again. If a walk stops on a bench part
+   way down, it goes on down to the ground. A bench means the toe is clearly higher than the pile's other
+   toes and the ground keeps falling just past it. On rough or rutted ground, a toe no higher than the
+   others stays where it is.
+2. **One material, in sun or shadow.** The photo map can only take parts away. Ground at the foot that
+   looks like another material is left out. A pile usually has one or two looks, its sunlit side and its
+   shaded side. So a pile half in shadow is one pile wherever it is tapped, and something else at its foot
+   is left out whether the tap was in the sun or the shade.
+3. **Straight edges are walls.** A straight, near-vertical face standing above the pile is a wall. The
+   outline's points sit just inside the face, and the volume is measured straight down at the face. The
+   ground at the open front sets the floor (see *Bunkers and walls* below).
+
 ### Bunkers and walls
 
 A pile pushed into a concrete bunker has its outline along the wall tops, metres above the floor it stands
@@ -246,7 +263,9 @@ and texture from well inside it, and where the ground at its foot looks differen
 concrete pad, fill, grass), that part is left out of the outline, even where the shape alone runs on. The
 suggestion says how much it left out. Works when the survey has its photo map.
 Shadow is not another material: in a wall's or a pile's shadow the same material is darker and bluer but
-keeps its grain, so shadowed parts stay in the outline (a darker, smoother patch is still left out).
+keeps its grain, so shadowed parts stay in the outline (a darker, smoother patch is still left out). The
+pile's look is learnt in the sun and in the shade, so a pile can be tapped on either side. It is never
+learnt from ground the outline only reached by going on down past a bench.
 
 ### Moving the outline in 3D on the phone
 
@@ -465,8 +484,8 @@ the way it was found.
   pile, even near its toe. Piles that touch are split along the low line between them, and a pile pushed
   up against a wall or a bench face stops where the higher ground starts.
 * **The outline stops at the floor.** Detect walks down the pile from its top in every direction to where
-  it meets the ground (its slope eases off, or the ground rises again) and measures the pile from the
-  ground right around it, so ruts, tracks and uneven ground around the pile are left out. Clicking ground
+  it meets the ground (its slope eases off, or the ground rises again; past a bench part way down, on down
+  to the ground) and measures the pile from the ground right around it, so ruts, tracks and uneven ground around the pile are left out. Clicking ground
   that is only uneven says so instead of adding a "pile". A big pile dozed flat on top (tracks all over it)
   is outlined whole, wherever on it you click.
 * **Save a sample…** (on the *Find piles* row) saves the part of the site the map shows now, with its pile
