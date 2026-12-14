@@ -10,6 +10,7 @@ Only plain Python is used (no extra packages), so it runs wherever the desktop p
 Reach it from the phone over the local network or Tailscale; do not open the port to the internet."""
 from __future__ import annotations
 
+import functools
 import gzip
 import hashlib
 import io
@@ -381,7 +382,9 @@ class App:
         self._rasters[key] = r
         return r
 
-    def tile(self, p, z: int, x: int, y: int) -> bytes:
+    def tile(self, p, z: int, x: int, y: int, webp: bool = False) -> bytes:
+        """One map tile, as PNG, or as WebP (photo tiles about 7 times smaller: a map that fills in quickly
+        over a phone's connection)."""
         import numpy as np
         from PIL import Image
         r = self.raster(p)
@@ -396,6 +399,7 @@ class App:
                 if rgb is None:
                     return b""
                 a = np.where(rgb.max(axis=2) > 0, 255, 0).astype(np.uint8)
+                img = Image.fromarray(np.dstack([rgb, a]), "RGBA")
             else:
                 from ..core.surface import hillshade
                 g = r["src"].read(b, ts / TILE)
@@ -407,12 +411,11 @@ class App:
                 rgb = (np.clip(base * (0.45 + 0.55 * hs[..., None]), 0, 1) * 255).astype(np.uint8)
                 a = np.where(np.isnan(z_), 0, 255).astype(np.uint8)
                 img = Image.fromarray(np.dstack([rgb, a]), "RGBA").resize((TILE, TILE))
-                out = io.BytesIO()
-                img.save(out, "PNG")
-                return out.getvalue()
-        img = Image.fromarray(np.dstack([rgb, a]), "RGBA")
         out = io.BytesIO()
-        img.save(out, "PNG", optimize=False)
+        if webp:
+            img.save(out, "WEBP", quality=85, method=4)
+        else:
+            img.save(out, "PNG", optimize=False)
         return out.getvalue()
 
 
@@ -748,10 +751,20 @@ def _tile(h: Handler):
         raise HttpError(400, "Bad tile.")
     with h.app.survey_lock(path):
         p = h.app.project(path)
-    data = h.app.tile(p, z, x, y)
+    webp = "image/webp" in h.headers.get("Accept", "") and _has_webp()
+    data = h.app.tile(p, z, x, y, webp)
     if not data:
         return h._send(204, b"", "image/png", {"Cache-Control": "max-age=600"})
-    h._send(200, data, "image/png", {"Cache-Control": "private, max-age=600"})
+    h._send(200, data, "image/webp" if webp else "image/png", {"Cache-Control": "private, max-age=600", "Vary": "Accept"})
+
+
+@functools.lru_cache(maxsize=1)
+def _has_webp() -> bool:
+    try:
+        from PIL import features
+        return bool(features.check("webp"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 TERRAIN_CELLS = 320          # the 3D view's surface is at most this many cells a side (phones and tablets)

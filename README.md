@@ -278,6 +278,7 @@ ground (the outline is up on the pile), blue is below it (in a rut or hole). Tap
 The pile's card lists the counts, and **Move flagged points to the ground** moves them out (or in) to where the
 ground is and works out the volume again. The ground is judged from a plane fitted to the yard just outside the
 pile; points within 0.15 m (about half a foot) count as at ground level. Flagged points also show on the map.
+The check is kept until the survey changes, so opening 3D again is instant.
 
 ## Three pieces: Server app, laptop app, web portal
 
@@ -450,6 +451,8 @@ panel and the report say which was used. Piles measured before keep the base the
 the photo, before anything is added. For each one choose **Add** (A), **Skip** (S), or **Not a pile** (N),
 which also leaves that spot out of later searches. *Add all* / *Skip all* set them all at once. Nothing
 is added until you press **Add N piles**. The same window opens after a box search with 🎯 Detect.
+The search works on every core of the computer at once, and finds the same piles on any computer (the server
+and a laptop agree, however many cores each has).
 
 A pile's toe can be fixed in that window before it is added: **drag its white points**, **click the ground
 just outside the pile** to take the toe out to there, and **right-click a point** to remove it. Its volume

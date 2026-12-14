@@ -1092,8 +1092,7 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     # what is it? (the same tests as the whole-site detection)
     zr = seg.g.data[win]
     zr = np.where(np.isnan(zr), zw, zr)
-    k = max(3, int(round(1.5 / cm)) | 1)
-    zr = (zr - ndimage.median_filter(zr, size=k)) * seg.unit_m
+    zr = _minus_median(zr, max(3, int(round(1.5 / cm)) | 1), core) * seg.unit_m
     gy, gx = np.gradient(zw * seg.unit_m, cm)
     slope = np.degrees(np.arctan(np.hypot(gx, gy)))
     rgb = None
@@ -1120,6 +1119,21 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     met["off_survey"] = off
     return Candidate(coords, kind, why, area, met["height_m"], met["edge_height_m"], met["roughness_m"],
                      met["green"], met)
+
+
+def _minus_median(z: np.ndarray, k: int, where: np.ndarray) -> np.ndarray:
+    """z less its k x k median (how rough it is), worked out only around ``where`` (0 elsewhere): there,
+    the same as over the whole of z, in a fraction of the time."""
+    out = np.zeros_like(z)
+    box = ndimage.find_objects(where.astype(np.int8))
+    if not box or box[0] is None:
+        return out
+    m = k // 2
+    rs, cs = box[0]
+    sl = (slice(max(rs.start - m, 0), min(rs.stop + m, z.shape[0])),
+          slice(max(cs.start - m, 0), min(cs.stop + m, z.shape[1])))
+    out[sl] = z[sl] - ndimage.median_filter(z[sl], size=k)
+    return out
 
 
 def _seed(seg: _Seg, x, y, min_h_m: float, search_m: float = 3.0):

@@ -234,6 +234,17 @@ def test_pages_come_compressed_and_are_checked_not_sent_again(site):
     c = client(base)
     c("/api/login", {"name": "Sam", "password": "pw1234"})
     q = urllib.parse.quote(c("/api/surveys")[1]["surveys"][0]["id"])
+    # map tiles: WebP to a browser that takes it (several times smaller), PNG to anything else
+    st, png = c(f"/api/tile?id={q}&z=0&x=0&y=0")
+    assert st == 200 and png[:4] == b"\x89PNG"
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+    op.open(urllib.request.Request(base + "/api/login", data=json.dumps({"name": "Sam", "password": "pw1234"}).encode(),
+                                   headers={"Content-Type": "application/json", "X-TPM": "1"}), timeout=60)
+    r = op.open(urllib.request.Request(base + f"/api/tile?id={q}&z=0&x=0&y=0",
+                                       headers={"Accept": "image/webp,image/png,*/*"}), timeout=60)
+    webp = r.read()
+    assert r.headers["Content-Type"] == "image/webp" and webp[:4] == b"RIFF" and webp[8:12] == b"WEBP"
+    assert len(webp) < len(png)
     first = c("/api/groundcheck?id=" + q)[1]
     n = []
     real = GC.check_project
