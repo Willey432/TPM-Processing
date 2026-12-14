@@ -113,6 +113,8 @@ TEX_SHADE = 0.75           # darker than this share of the pile's own brightness
 TEX_SHADE_RED = 0.16       # ... where the red share may drop this much (sky light) and it is the same material
 TEX_SHADE_SMOOTH = 0.4     # ... but much smoother than the pile (under this share of its grain) is another material
 TEX_LEARN_M = 8.0          # ... and within this far of the point clicked
+TEX_LIT_PCT = 80           # the sunlit part of a pile: as bright as this percentile of it
+TEX_TWO_MIN = 0.1          # two looks (sun and shadow) when each is at least this share of what is learnt from
 TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
 
 
@@ -155,6 +157,42 @@ def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | 
     return out
 
 
+def _looks(f: np.ndarray) -> list:
+    """The pile's look (rows of _ortho_texture), split in two, sunlit and shaded, where a good part of it is
+    clearly darker than the rest and looks like the same material in shadow (not a darker material)."""
+    b = f[:, 2]
+    dark = b < TEX_SHADE * np.percentile(b, TEX_LIT_PCT)
+    least = max(25, TEX_TWO_MIN * len(b))
+    if dark.sum() >= least and (~dark).sum() >= least:
+        lit, shaded = f[~dark], f[dark]
+        if _look_score(np.median(shaded, axis=0)[None, None, :], lit, np.nan)[0, 0] <= TEX_SCORE / 2:
+            return [lit, shaded]
+    return [f]
+
+
+def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
+    """How far each cell is from one look of the pile (f, rows of _ortho_texture), in spreads."""
+    med = np.median(f, axis=0)
+    spread = np.maximum(1.4826 * np.median(np.abs(f - med), axis=0), TEX_FLOORS)
+    z = np.abs(tex - med) / spread
+    score = np.max(z, axis=-1)
+    # In shadow (a wall's, a neighbouring pile's, the pile's own) the same material is much darker and its red
+    # share drops (lit by the blue sky), while its green share and its grain stay much the same. Shadowed cells
+    # are judged on those; a darker, smoother or greener patch is still another material.
+    shade = np.isfinite(tex[..., 2]) & (tex[..., 2] < TEX_SHADE * med[2])
+    r_off = np.where(tex[..., 0] > med[0], tex[..., 0] - med[0], np.maximum(med[0] - tex[..., 0] - TEX_SHADE_RED, 0.0))
+    smoother = (tex[..., 3] < TEX_SHADE_SMOOTH * med[3]) & (med[3] - tex[..., 3] > TEX_FLOORS[3])
+    off_grain = np.where(smoother, TEX_SCORE + 1.0, 0.0)
+    score = np.where(shade, np.maximum.reduce([r_off / spread[0], z[..., 1], off_grain]), score)
+    if med[2] < TEX_SHADE * lit_b:
+        # ... and the other way, for a look in shadow (all that could be learnt was in it): the part of the pile in
+        # the sun is much brighter, with more red, the same green share and grain
+        lit = np.isfinite(tex[..., 2]) & (tex[..., 2] > med[2] / TEX_SHADE)
+        r_up = np.where(tex[..., 0] < med[0], med[0] - tex[..., 0], np.maximum(tex[..., 0] - med[0] - TEX_SHADE_RED, 0.0))
+        score = np.where(lit, np.maximum.reduce([r_up / spread[0], z[..., 1], off_grain]), score)
+    return score
+
+
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
                  keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
@@ -164,6 +202,8 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
         return out, 0.0
     inner = ndimage.distance_transform_edt(out) * cell_m >= TEX_INSET_M
     body = inner & core & np.isfinite(tex[..., 0])
+    # the sunlit part of the pile (what of it is lit), to tell whether its look below was learnt in shadow
+    lit_b = float(np.percentile(tex[body][:, 2], TEX_LIT_PCT)) if body.sum() >= 25 else np.nan
     if learn_from is not None and (body & learn_from).sum() >= 25 and body.sum() >= 25:
         # what was found may have run on onto something else (a ramp behind a wall): if the material around
         # the point clicked looks clearly different from the whole, the pile is what was clicked on
@@ -176,19 +216,12 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
         body = core & np.isfinite(tex[..., 0])
     if body.sum() < 25:
         return out, 0.0
-    f = tex[body]
-    med = np.median(f, axis=0)
-    spread = np.maximum(1.4826 * np.median(np.abs(f - med), axis=0), TEX_FLOORS)
-    z = np.abs(tex - med) / spread
-    score = np.max(z, axis=-1)
-    # In shadow (a wall's, a neighbouring pile's, the pile's own) the same material is much darker and its red
-    # share drops (lit by the blue sky), while its green share and its grain stay much the same. Shadowed cells
-    # are judged on those; a darker, smoother or greener patch is still another material.
-    shade = np.isfinite(tex[..., 2]) & (tex[..., 2] < TEX_SHADE * med[2])
-    r_off = np.where(tex[..., 0] > med[0], tex[..., 0] - med[0], np.maximum(med[0] - tex[..., 0] - TEX_SHADE_RED, 0.0))
-    smoother = (tex[..., 3] < TEX_SHADE_SMOOTH * med[3]) & (med[3] - tex[..., 3] > TEX_FLOORS[3])
-    shade_score = np.maximum.reduce([r_off / spread[0], z[..., 1], np.where(smoother, TEX_SCORE + 1.0, 0.0)])
-    score = np.where(shade, shade_score, score)
+    # One material, seen in the sun and (part of it) in shadow: up to two looks, and a cell is the pile's if it
+    # matches either.
+    score = None
+    for f in _looks(tex[body]):
+        sc = _look_score(tex, f, lit_b)
+        score = sc if score is None else np.fmin(score, sc)
     other = out & np.isfinite(score) & (score > TEX_SCORE)
     other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
     if not other.any():
