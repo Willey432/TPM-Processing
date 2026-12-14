@@ -190,3 +190,16 @@ def test_join_split_and_base_from_the_phone(site):
     st, sv4 = c("/api/pile", {"id": sid, "pile": p["id"], "base": "ground"})
     assert st == 200 and next(q for q in sv4["piles"] if q["id"] == p["id"])["base"] == "ground"
     assert c("/api/pile/split", {"id": sid, "pile": p["id"], "line": [[0, 0], [1, 1]]})[0] == 400
+
+
+def test_sample_zip_for_sending_in(site):
+    import io
+    import zipfile
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    sid = urllib.parse.quote(c("/api/surveys")[1]["surveys"][0]["id"])
+    for extra in ("", "&pile=1"):
+        st, data = c(f"/api/sample?id={sid}{extra}")
+        assert st == 200
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+        assert {"surface.tif", "piles.geojson", "about.txt", "photo.tif"} <= set(names)

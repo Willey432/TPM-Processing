@@ -787,6 +787,41 @@ def _terrain_png(h: Handler):
     h._send(200, out.getvalue(), "image/jpeg", {"Cache-Control": "private, max-age=600"})
 
 
+@route("GET", "/api/sample")
+def _sample(h: Handler):
+    """A survey's surface, photo map and pile outlines as one zip (core/exports.export_sample), to send in
+    as an example: the whole site, or around one pile."""
+    import tempfile
+    import urllib.parse as up
+    from ..core.exports import export_sample
+    h._who()
+    q = h._query()
+    path = h.app.path_of(q.get("id", ""))
+    pile = int(q["pile"]) if q.get("pile", "").lstrip("-").isdigit() else None
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        dsm, b = _terrain_box(p, pile)
+        piles = [p.pile(pile)] if pile is not None else list(p.stockpiles)
+        vols = "\n".join(f"Pile {x.id} {x.name}: {x.result.cut_m3:.1f} m3 ({x.base_method})"
+                          for x in p.stockpiles if x.result is not None)
+        note = (f"Survey: {p.report.customer} / {p.report.site} / {p.survey_date()}\n"
+                f"Units: {p.unit_system.label}\n\nVolumes:\n{vols}")
+        with tempfile.TemporaryDirectory() as tmp:
+            zp = os.path.join(tmp, "sample.zip")
+            try:
+                export_sample(dsm, b, zp, piles, note=note, ortho_path=p.ortho_path or None)
+            except ValueError as exc:
+                raise HttpError(400, str(exc)) from None
+            with open(zp, "rb") as f:
+                data = f.read()
+        name = " ".join(t for t in (p.report.site or p.name, p.survey_date(),
+                                    f"pile {pile}" if pile is not None else "", "sample") if t)
+    name = "".join(ch for ch in name if ch.isalnum() or ch in " -_.").strip() + ".zip"
+    h._send(200, data, "application/zip", {"Content-Disposition": f"attachment; filename=\"{name}\"; "
+                                                                  f"filename*=UTF-8''{up.quote(name)}",
+                                           "Cache-Control": "no-store"})
+
+
 @route("GET", "/api/groundcheck")
 def _groundcheck(h: Handler):
     """Each pile's toe points against the ground around them (core/groundcheck)."""

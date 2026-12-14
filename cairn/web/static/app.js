@@ -911,6 +911,11 @@ function renderPanel() {
       <span class="sw" style="background:${esc(p.color)}"></span><div style="min-width:0"><div><b>${esc(p.name)}</b></div><div class="muted small">${esc(p.material)}</div></div>
       <div class="v"><div>${esc(p.volume || "—")}</div><div class="muted small">${esc(p.mass)}</div></div></div>`).join("")}</div>`
       : `<div class="empty">No piles yet. Use <b>Find piles</b> and drag a box over them, or <b>Draw</b> one.</div>`}
+    ${sv.map ? `<h2>Send an example</h2><div class="card small">Save this survey's surface, photo map and pile outlines as one zip
+      file (to the Files app), then attach it where you were asked for it.
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+        <a class="btn" href="/api/sample?id=${encodeURIComponent(sv.id)}" download>Whole site</a>
+        ${q ? `<a class="btn" href="/api/sample?id=${encodeURIComponent(sv.id)}&pile=${q.id}" download>Around ${esc(q.name)}</a>` : ""}</div></div>` : ""}
     <div class="row" style="margin-top:14px"><button class="btn" id="preproc" style="flex:1" ${sv.reprocessing ? "disabled" : ""}>Point cloud doesn't look right? Process again…</button></div>
     ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a href="#" data-file="${esc(sv.id)}" data-name="${esc(f)}">${esc(f)}</a>`).join("")}
       <div class="row" style="margin-top:8px">${sv.sent.sent_on ? `<span class="muted small">Sent by ${esc(sv.sent.by || "?")}, ${esc(new Date(sv.sent.sent_on).toLocaleDateString())}</span>` : '<button class="btn" id="psent">Mark sent</button>'}</div></div>` : ""}
