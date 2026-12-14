@@ -36,7 +36,7 @@ import numpy as np
 from affine import Affine
 from rasterio import features
 from scipy import ndimage
-from shapely.geometry import Polygon, shape
+from shapely.geometry import Point, Polygon, shape
 
 from .surface import Surface
 
@@ -109,6 +109,9 @@ def _ortho_on_grid(ortho_path: str, g, crs) -> np.ndarray | None:
 TEX_SUB = 4                # the photo is read at this many pixels per grid cell, each way, for its texture
 TEX_SCORE = 4.0            # a cell this many spreads away from the pile's own colour/texture is not pile
 TEX_FLOORS = (0.012, 0.012, 10.0, 0.025)   # smallest spreads: chroma r, chroma g, brightness (0-255), texture
+TEX_SHADE = 0.75           # darker than this share of the pile's own brightness: in shadow
+TEX_SHADE_RED = 0.16       # ... where the red share may drop this much (sky light) and it is the same material
+TEX_SHADE_SMOOTH = 0.4     # ... but much smoother than the pile (under this share of its grain) is another material
 TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
 
 
@@ -152,7 +155,7 @@ def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | 
 
 
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
-                 keep_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+                 keep_from: np.ndarray | None = None, shade_ok: np.ndarray | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
     pile's own (learnt from well inside it) are left out, and so is anything only joined to the pile
     through them. Returns (outline mask, share of it left out)."""
@@ -167,7 +170,18 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
     f = tex[body]
     med = np.median(f, axis=0)
     spread = np.maximum(1.4826 * np.median(np.abs(f - med), axis=0), TEX_FLOORS)
-    score = np.max(np.abs(tex - med) / spread, axis=-1)
+    z = np.abs(tex - med) / spread
+    score = np.max(z, axis=-1)
+    # In shadow (a wall's, a neighbouring pile's, the pile's own) the same material is much darker and its red
+    # share drops (lit by the blue sky), while its green share and its grain stay much the same. Shadowed cells
+    # are judged on those; a darker, smoother or greener patch is still another material.
+    shade = np.isfinite(tex[..., 2]) & (tex[..., 2] < TEX_SHADE * med[2])
+    if shade_ok is not None:
+        shade &= shade_ok
+    r_off = np.where(tex[..., 0] > med[0], tex[..., 0] - med[0], np.maximum(med[0] - tex[..., 0] - TEX_SHADE_RED, 0.0))
+    smoother = (tex[..., 3] < TEX_SHADE_SMOOTH * med[3]) & (med[3] - tex[..., 3] > TEX_FLOORS[3])
+    shade_score = np.maximum.reduce([r_off / spread[0], z[..., 1], np.where(smoother, TEX_SCORE + 1.0, 0.0)])
+    score = np.where(shade, shade_score, score)
     other = out & np.isfinite(score) & (score > TEX_SCORE)
     other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
     if not other.any():
@@ -186,7 +200,7 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
     return trimmed, float(left)
 
 
-def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None) -> tuple[str, str, dict]:
+def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None, walls=None) -> tuple[str, str, dict]:
     """Decide whether one detected mound is a stockpile.
 
     h_m: height above floor (m) on the grid; zr_m: surface roughness residual
@@ -197,6 +211,11 @@ def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None) -> tuple[
     dist_m = ndimage.distance_transform_edt(mask) * cell_m
     band = mask & (dist_m <= EDGE_BAND_M + 1e-6)
     band2 = mask & (dist_m <= 2 * EDGE_BAND_M + 1e-6)
+    if walls is not None and walls.any():
+        # a pile's side against a bunker wall is as tall as the pile there: that is the wall, not the pile
+        by_wall = ndimage.distance_transform_edt(~walls) * cell_m <= SNAP_M + EDGE_BAND_M
+        if (band & ~by_wall).sum() >= 8:
+            band, band2 = band & ~by_wall, band2 & ~by_wall
     interior = mask & (dist_m > EDGE_BAND_M + 1e-6)
     edge_h = float(np.median(h_m[band])) if band.any() else 0.0
     steep = float(np.mean(slope_deg[band2] > STEEP_DEG)) if slope_deg is not None and band2.any() else 0.0
@@ -235,6 +254,7 @@ def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None) -> tuple[
 #   * it is not green in the orthomosaic.
 CHECK_CELL_M = 0.25
 CHECK_BAND_M = 3.0          # the band inside the outline where the sides are
+SIDE_MIN_WALLED_DEG = 20.0  # ... against walls, the open side alone, at least this
 SIDE_MIN_DEG = 12.0         # median slope of that band at least this
 VERT_DEG = 60.0             # slopes above this are faces, not a pile's side
 VERT_MAX = 0.06             # ... on no more than this share of the band,
@@ -284,6 +304,22 @@ def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tupl
     inner = m & valid & (dist > 1.0)
     if not band.any():
         return "pile", "", met
+    zmed = ndimage.median_filter(zf, size=3)
+    faces = _walls_above(_wall_faces(zmed, valid, cm), zf, m & valid, cm)
+    if faces.any():
+        # a pile's sides against walls are the walls' faces: judge it by its open sides -- if it is heaped
+        # up against them (a yard or a floor between buildings is not)
+        d_face = ndimage.distance_transform_edt(~faces) * cm
+        by_wall = d_face <= CHECK_BAND_M + WALL_INSET_M + 0.5
+        rim_open = (ndimage.binary_dilation(m, iterations=2) & ~m) & valid & (d_face > 2.0)
+        at_wall = m & valid & (d_face <= 1.0 + WALL_INSET_M)
+        heaped = rim_open.sum() >= 8 and at_wall.sum() >= 8 and \
+            float(np.median(zf[at_wall]) - np.median(zf[rim_open])) >= WALL_HEAPED_M
+        if heaped and (band & ~by_wall).sum() >= 16:
+            band = band & ~by_wall
+            met["walled"] = True
+        rim = ndimage.binary_dilation(m) & ~m
+        met["walled_share"] = float(np.mean((ndimage.distance_transform_edt(~faces) * cm <= 1.0 + WALL_INSET_M)[rim]))
     k = max(3, int(round(LUMP_M / cm)) | 1)
     lumps = zf - 0.5 * (ndimage.grey_opening(zf, size=k) + ndimage.grey_closing(zf, size=k))
     rough = float(np.median(np.abs(lumps[inner])) * 1.4826) if inner.sum() >= 10 else 0.0
@@ -317,6 +353,9 @@ def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tupl
         return "structure", f"near-vertical sides all round ({vert:.0%} of its edge steeper than {VERT_DEG:.0f}°)", met
     if rough > ROUGH_MAX_M or (colour and rough > ROUGH_COLOUR_M):
         return "rough", f"rough surface (bumps of {rough:.2f} m), like brush, trees or rubble", met
+    if met.get("walled") and side < SIDE_MIN_WALLED_DEG:
+        # judged by its open side alone: that must be a pile's face, at its angle of repose
+        return "ground", f"its open side is too gentle for a pile ({side:.0f}°)", met
     if side < SIDE_MIN_DEG:
         return "ground", f"its sides are too gentle for a pile ({side:.0f}° where a pile's are 20° or more)", met
     return "pile", "", met
@@ -464,6 +503,7 @@ RISE_LOW = 0.5              # ... from below this share of its height
 GROUND_RATIO = 0.05         # a rise less than this share of its radius tall (about 3 deg) ...
 GROUND_MAX_M = 1.5          # ... and lower than this is only uneven ground, not a pile
 TOE_REACH_M = 1.0           # the outline goes on past the toe points over the skirt, no further than this
+SEARCH_CLOSER_MIN_H_M = 2.5  # Find piles over an area: a pile found by looking closer is at least this tall
 GRID_CELLS = 500            # analysis grid: about this many cells across the window
 
 
@@ -551,6 +591,110 @@ def _ascent(hs: np.ndarray, land: np.ndarray) -> np.ndarray:
 
 
 OPEN_MAX_M = 150.0          # the floor's opening is never wider than this
+
+
+WALL_FACE_DEG = 62.0        # steeper than any pile's side: a wall's face (concrete bunker, retaining wall)
+WALL_FACE_M = 0.8           # ... dropping at least this much within a metre
+WALL_WINDOW_M = 4.0         # ... judged straight over this length around each point:
+WALL_MIN_LEN_M = 2.5        # ... running at least this far in it
+WALL_MAX_SPREAD_M = 0.35    # ... and this thin (spread across the line)
+
+
+SNAP_M = 1.5                # an outline this close to a wall's face is taken to run along it
+WALL_INSET_M = 0.3          # ... this far inside the face, on the pile
+WALL_ABOVE_M = 0.3          # a wall's face stands at least this far above the pile beside it
+WALL_HEAPED_M = 1.0         # ... and a pile against walls stands this far above its open side's ground there
+
+
+def wall_snap(out: np.ndarray, core: np.ndarray, faces: np.ndarray, cell_m: float,
+              land: np.ndarray | None = None, zm: np.ndarray | None = None) -> np.ndarray:
+    """Outline against walls: where a wall's face is within SNAP_M of the outline, the outline runs along it,
+    WALL_INSET_M inside the face so every point is on the pile (the gap is filled), and nothing past the face
+    belongs to it (cut off). The volume is measured straight down at the face (see volumes)."""
+    if not faces.any() or not out.any():
+        return out
+    if zm is not None:
+        faces = _walls_above(faces, zm, out, cell_m)
+        if not faces.any():
+            return out
+    near_face = ndimage.distance_transform_edt(~faces) * cell_m <= SNAP_M
+    near_out = ndimage.distance_transform_edt(~out) * cell_m <= SNAP_M
+    gap = near_out & near_face
+    if land is not None:
+        gap &= land                     # only material between the outline and the wall (not the yard round its end)
+    grown = (out | gap) & ~faces
+    lab, n = ndimage.label(grown)
+    keep = np.unique(lab[core & grown])
+    keep = keep[keep > 0]
+    if not keep.size:
+        return out
+    snapped = ndimage.binary_fill_holes(np.isin(lab, keep))
+    # the outline's points sit on the pile just inside the face, never on the wall's top or its edge
+    inset = ndimage.distance_transform_edt(~faces) * cell_m > WALL_INSET_M
+    snapped = snapped & inset
+    lab, n = ndimage.label(snapped)
+    if n > 1:
+        keep = np.unique(lab[core & snapped])
+        keep = keep[keep > 0]
+        snapped = np.isin(lab, keep) if keep.size else snapped
+    if snapped.sum() < 0.5 * out.sum():
+        return out
+    return snapped
+
+
+def _walls_above(faces: np.ndarray, zm: np.ndarray, region: np.ndarray, cell_m: float) -> np.ndarray:
+    """The faces that stand above the region beside them: walls the pile is pushed against (or with higher
+    ground behind). A steep face the region itself stands on top of (a loader's cut, a pile's own edge) is not."""
+    if not faces.any() or not region.any():
+        return np.zeros_like(faces)
+    dist, (ri, ci) = ndimage.distance_transform_edt(~region, return_indices=True)
+    near = faces & (dist * cell_m <= SNAP_M + 0.5)
+    k = max(1, int(round(0.6 / cell_m)))
+    top = ndimage.maximum_filter(np.where(faces, zm, -np.inf), size=2 * k + 1)
+    above = near & (top >= zm[ri, ci] + WALL_ABOVE_M)
+    if not above.any():
+        return above
+    # a whole stretch of face, not scattered cells
+    lab, n = ndimage.label(faces, structure=np.ones((3, 3)))
+    share = ndimage.mean(above, lab, index=np.arange(1, n + 1))
+    good = np.zeros(n + 1, bool)
+    good[1:] = np.asarray(share) >= 0.3
+    return faces & good[lab] & (ndimage.distance_transform_edt(~above) * cell_m <= 2.0)
+
+
+def _wall_faces(zm: np.ndarray, valid: np.ndarray, cell_m: float) -> np.ndarray:
+    """Cells on the vertical face of a wall. A pile pushed against a wall, with higher ground (a ramp, a
+    bench) behind it, must not run on over the wall: the face is a line nothing climbs across."""
+    gy, gx = np.gradient(zm, cell_m)
+    steep = np.hypot(gx, gy) > np.tan(np.radians(WALL_FACE_DEG))
+    k = max(1, int(round(0.5 / cell_m)))
+    drop = ndimage.maximum_filter(zm, size=2 * k + 1) - ndimage.minimum_filter(zm, size=2 * k + 1)
+    face = steep & (drop > WALL_FACE_M) & valid
+    if not face.any():
+        return face
+    # A wall is straight and thin, though walls meet at corners (a bunker's U): judge each stretch of face
+    # over a few metres around it. A loader's face on a pile is curved or short and is left out.
+    w = max(5, int(round(WALL_WINDOW_M / cell_m)) | 1)
+    F = face.astype(np.float64)
+    rows, cols = face.shape
+    Y, X = np.mgrid[0:rows, 0:cols].astype(np.float64)
+    n = ndimage.uniform_filter(F, w, mode="constant")
+    ok = face & (n * w * w >= 3)
+    nn = np.where(ok, n, 1.0)
+    mx = ndimage.uniform_filter(F * X, w, mode="constant") / nn
+    my = ndimage.uniform_filter(F * Y, w, mode="constant") / nn
+    a = ndimage.uniform_filter(F * X * X, w, mode="constant") / nn - mx * mx
+    c = ndimage.uniform_filter(F * Y * Y, w, mode="constant") / nn - my * my
+    b = ndimage.uniform_filter(F * X * Y, w, mode="constant") / nn - mx * my
+    half, root = (a + c) / 2, np.sqrt(np.maximum(((a - c) / 2) ** 2 + b * b, 0.0))
+    major = np.sqrt(np.maximum(half + root, 0.0)) * cell_m
+    minor = np.sqrt(np.maximum(half - root, 0.0)) * cell_m
+    line = ok & (major * 3.46 >= WALL_MIN_LEN_M) & (minor <= WALL_MAX_SPREAD_M)
+    if not line.any():
+        return line
+    # the corners between straight stretches belong to the walls too
+    near_line = ndimage.distance_transform_edt(~line) * cell_m <= 0.5 * WALL_WINDOW_M
+    return ndimage.binary_dilation(face & near_line)
 
 
 def _segment(surface: Surface, bounds, cell: float, toe_m: float, min_h_m: float,
@@ -843,6 +987,7 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     # one material: where the photo shows a different colour or texture, it is not this pile
     tr = seg.g.transform @ Affine.translation(c0, r0)
     tex_left = 0.0
+    faces = _wall_faces(zw * seg.unit_m, valid, cm)
     if ortho_path and os.path.exists(ortho_path):
         from .surface import Grid
         tex = _ortho_texture(ortho_path, Grid(seg.z[win], tr, crs), crs)
@@ -855,6 +1000,11 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     if no > 1:
         out = lab_o == 1 + int(np.argmax(ndimage.sum(out, lab_o, index=np.arange(1, no + 1))))
     out = ndimage.binary_fill_holes(out)
+    # heights for walls: unsmoothed (a thin wall's top is lost in a median filter)
+    raw = seg.g.data[win]
+    zraw = np.where(np.isnan(raw), zw, raw) * seg.unit_m
+    out = wall_snap(out, core, faces, cm, land=(h > CLICK_TOE_M) & valid, zm=zraw)
+    faces = _walls_above(faces, zraw, out, cm)
     core = core & out if (core & out).any() else core
     # does it run off the survey (into no data, or past the survey's own edge)?
     off = bool((ndimage.binary_dilation(out) & ~valid).any())
@@ -882,7 +1032,7 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     if ortho_path and os.path.exists(ortho_path):
         from .surface import Grid
         rgb = _ortho_on_grid(ortho_path, Grid(seg.z[win], tr, crs), crs)
-    kind, why, met = classify_region(h, zr, core, cm, rgb, slope)
+    kind, why, met = classify_region(h, zr, core, cm, rgb, slope, walls=faces)
     mrr = p.minimum_rotated_rectangle
     xx, yy = mrr.exterior.coords.xy
     sides = sorted([np.hypot(xx[i + 1] - xx[i], yy[i + 1] - yy[i]) for i in range(2)])
@@ -964,12 +1114,36 @@ def _group_area_m2(seg: _Seg, root: np.ndarray, gid: int) -> float:
     return float(members[seg.lab].sum()) * seg.cell_m ** 2
 
 
-def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = None, *a, **kw) -> Candidate:
+def _holds(c: Candidate, x: float, y: float) -> bool:
+    try:
+        return Polygon(c.polygon).buffer(2.0).contains(Point(x, y))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = None, *a,
+              closer_min_h_m: float = 0.0, **kw) -> Candidate:
     """The pile under a click (x, y in the surface's CRS), checked to be a pile (see pile_check).
-    Raises NoPileHere. The arguments are those of _detect_at."""
+    Raises NoPileHere. The other arguments are those of _detect_at. closer_min_h_m: a pile found by looking
+    closer (when the first outline missed the click) must be at least this tall (searches that click many
+    points of their own set it, so a closer look does not turn up every low thing they happen to click on)."""
     alts = kw.get("alts")
     n0 = len(alts) if alts is not None else 0
     c = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **kw), ortho_path)
+    if c is not None and not _holds(c, x, y):
+        # A wider look can join the pile to higher ground beside it (a ramp behind a bunker wall) and draw
+        # the outline round that instead. The answer must be the pile that was clicked: look closer.
+        # Windows a little wider each time, while the answer stays the clicked pile: the largest such one.
+        r0 = kw.get("radius_m", 20.0)
+        for r in (r0, 1.4 * r0, 2.0 * r0):
+            kw2 = dict(kw, radius_m=r, max_radius_m=r, look_wider=False, alts=None)
+            try:
+                near = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **kw2), ortho_path)
+            except NoPileHere:
+                continue
+            if near is not None and near.is_pile and _holds(near, x, y) and near.height_m >= closer_min_h_m and \
+                    (not (c.is_pile and _holds(c, x, y)) or near.area_m2 > c.area_m2):
+                c = near
     if alts is not None:
         alts[n0:] = [(k, _checked(surface, a_, ortho_path)) for k, a_ in alts[n0:]]
     return c
@@ -1078,7 +1252,7 @@ class _Measurer:
 
     def one(self, pt):
         try:
-            return detect_at(self._surface(), pt[0], pt[1], self.ortho_path, self.toe_m)
+            return detect_at(self._surface(), pt[0], pt[1], self.ortho_path, self.toe_m, closer_min_h_m=SEARCH_CLOSER_MIN_H_M)
         except NoPileHere:
             return None
 

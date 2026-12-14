@@ -227,7 +227,15 @@ below a back wall) are left out. Only the ground straight out of the opening cou
 outline on a wall, or behind one where the land rises (a ramp, a bank, another level), are treated purely as
 the pile's edge, and the floor under the whole pile is carried in from the open side. This works the same
 for a pile against one wall, two walls (a corner) or three (a bunker). An outline that sits above the
-ground all the way round has no opening; that is a toe drawn up the pile, not walls, so it is measured as usual. Toe points on a wall show brown ("on a wall or structure") and are not
+ground all the way round has no opening; that is a toe drawn up the pile, not walls, so it is measured as usual.
+
+Against a wall the outline's points sit **on the pile, just inside the wall's face** (about 0.3 m in), never
+on the wall's top or its edge; **Find piles** draws them there, and the toe check shows them brown ("on a
+wall"), not as points to move. The wall is used only as the pile's side: the volume is measured straight
+down at the face, from the pile's height at the outline to the floor carried in from the open front. A face
+only counts as a wall where it stands above the pile beside it; a steep face the pile itself stands on (a
+loader's cut) is the pile's own edge. Tapping a pile against a wall with a ramp or higher ground behind it
+finds the pile, not the ramp: an outline that misses the spot tapped is never the answer. Toe points on a wall show brown ("on a wall or structure") and are not
 flagged to move. (The outline on the wall tops still includes the walls' own concrete inside it: draw it
 along the walls' inner faces for the closest volume.)
 
@@ -237,6 +245,8 @@ A stockpile is one material, so **Find piles** also looks at the photo map: it l
 and texture from well inside it, and where the ground at its foot looks different (another material, a
 concrete pad, fill, grass), that part is left out of the outline, even where the shape alone runs on. The
 suggestion says how much it left out. Works when the survey has its photo map.
+Shadow is not another material: in a wall's or a pile's shadow the same material is darker and bluer but
+keeps its grain, so shadowed parts stay in the outline (a darker, smoother patch is still left out).
 
 ### Moving the outline in 3D on the phone
 

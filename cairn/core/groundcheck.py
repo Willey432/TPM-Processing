@@ -173,6 +173,34 @@ RAISED_M = 0.5        # a stretch of outline this far above the floor, past such
 WALL_STEP_M = 0.5     # the outline this far above the ground just outside it: a wall with lower ground behind
 
 
+WALL_NEAR_M = 1.5          # an outline point this close to a wall's face is on the wall's line
+
+
+def near_walls(g, P, um: float) -> np.ndarray:
+    """Per point (x, y rows of P): is it within WALL_NEAR_M of a wall's face (a straight vertical face, as
+    Find piles sees one)? Such a point sits on the pile against the wall: the wall is only its edge."""
+    from .detect import WALL_ABOVE_M, _wall_faces
+    P = np.asarray(P, float).reshape(-1, 2)
+    out = np.zeros(len(P), bool)
+    valid = ~np.isnan(g.data)
+    if valid.sum() < 50 or not len(P):
+        return out
+    cm = g.cell * um
+    zm = ndimage.median_filter(g.filled(), size=3) * um
+    faces = _wall_faces(zm, valid, cm)
+    if not faces.any():
+        return out
+    dist = ndimage.distance_transform_edt(~faces) * cm
+    k = max(1, int(round(WALL_NEAR_M / cm)))
+    zr = g.filled() * um                                         # (unsmoothed: a thin wall's top)
+    top = ndimage.maximum_filter(np.where(faces, zr, -np.inf), size=2 * k + 1)   # the wall's height near by
+    row, col = g.rowcol(P[:, 0], P[:, 1])
+    r = np.clip(np.floor(row).astype(int), 0, dist.shape[0] - 1)
+    c = np.clip(np.floor(col).astype(int), 0, dist.shape[1] - 1)
+    # a wall stands above the point (a pile's own steep edge, which the point is on top of, is not a wall)
+    return (dist[r, c] <= WALL_NEAR_M) & (top[r, c] >= zr[r, c] + WALL_ABOVE_M)
+
+
 def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     """The floor a pile stands on, read only where its outline is open to the yard.
 
@@ -182,7 +210,8 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
 
     * the outline is well above the ground just outside it (a wall with lower ground behind), or
     * the outline jumps up sharply onto it (at a wall's end) and stays well above the floor along it
-      (a wall with a ramp or higher ground behind, which looks like ground from outside).
+      (a wall with a ramp or higher ground behind, which looks like ground from outside), or
+    * the outline runs right along a wall's face (on the pile, just inside it).
 
     Returns {"xy", "z": floor heights at the open stretches, "walled": share of the outline on walls,
     "wall": per-sample flags, "all_xy"}."""
@@ -211,6 +240,7 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     wall = np.zeros(n, bool)
     ok = np.isfinite(t) & np.isfinite(gz)
     wall[ok] = (t[ok] - gz[ok]) > WALL_STEP_M * m
+    wall |= near_walls(g, P, um)                                 # right against a wall's face
     # the floor: the low ground where the outline is down on it
     on = ok & ~wall & (np.abs(t - gz) <= JUMP_M * m)
     floor = float(np.percentile(gz[on], 15)) if on.sum() >= 3 else (float(np.nanpercentile(gz, 15)) if ok.any() else None)
@@ -257,6 +287,7 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
     normals = _outward_normals(poly)
     zs = g.sample([p[0] for p in poly], [p[1] for p in poly])
     shared = _near_others(others, poly, TOUCH_M * m) if others else [False] * len(poly)
+    walls = near_walls(g, poly, um)
 
     points = []
     for i, ((px, py), (nx, ny), z) in enumerate(zip(poly, normals, zs)):
@@ -273,6 +304,10 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
                    status=OK if abs(dz) <= tol else (HIGH if dz > 0 else LOW))
         if shared[i] and rec["status"] != OK:
             rec["status"] = SHARED
+            points.append(rec)
+            continue
+        if walls[i] and rec["status"] == HIGH:
+            rec["status"] = WALL            # on the pile against a wall: meant to be up there, not moved
             points.append(rec)
             continue
         if rec["status"] != OK and (nx or ny):

@@ -159,3 +159,50 @@ def test_pile_against_walls_with_a_ramp_behind(tmp_path, walls):
     f = GC.floor_along(srf, poly)
     assert abs(f["floor"] - 10.3) < 0.3                                      # the floor out front, not the ramp
     srf.close()
+
+
+def _deep_bunker(tmp_path):
+    """Three walls 4 m tall; the pile is pushed against them 3 m deep, so the walls' inner faces show above it."""
+    cell = 0.1
+    n = 600
+    xs = (np.arange(n) + 0.5) * cell
+    X, Y = np.meshgrid(xs, 60 - xs)
+    floor = 10.0 + 0.01 * X
+    inside = (X > 20) & (X < 39.85) & (Y > 20.15) & (Y < 39.85)
+    pile = np.clip(np.minimum(3.0, 0.6 * (X - 20)), 0, None)
+    z = np.where(inside, floor + pile, floor)
+    wall = (((np.abs(Y - 40) < 0.15) | (np.abs(Y - 20) < 0.15)) & (X > 20) & (X < 40.15)) | \
+           ((np.abs(X - 40) < 0.15) & (Y > 19.85) & (Y < 40.15))
+    z = np.where(wall, floor + 4.0, z)
+    p = os.path.join(tmp_path, "dsm.tif")
+    write_geotiff(p, z, from_origin(0, 60, cell, cell), "EPSG:32615")
+    true_v = float(((z - floor)[inside]).sum() * cell * cell)
+    return Surface(p), true_v
+
+
+def test_outline_just_inside_the_walls_is_measured_straight_down(tmp_path):
+    """The outline's points sit on the pile a little inside the walls' faces; the volume still reaches the
+    walls (straight down at them), down to the floor at the open front."""
+    srf, true_v = _deep_bunker(tmp_path)
+    poly = [(20.0, 39.55), (39.55, 39.55), (39.55, 20.45), (20.0, 20.45)]
+    auto = compute_volume(srf, poly, "auto")
+    assert auto.method == "ground"
+    assert abs(auto.cut_m3 - true_v) < 0.05 * true_v, (auto.cut_m3, true_v)   # (the floor rises 1% inwards)
+    r = GC.check_pile(srf, poly)
+    assert r["wall"] == 2 and r["high"] == 0                     # the back corners: on the pile at the walls, not "move it"
+    srf.close()
+
+
+def test_find_piles_puts_the_points_on_the_pile_not_the_walls(tmp_path):
+    from cairn.core.detect import detect_at
+    srf, true_v = _deep_bunker(tmp_path)
+    c = detect_at(srf, 32.0, 30.0)
+    assert c.is_pile, c.reason
+    P = np.asarray(c.polygon)
+    z = srf.sample(P[:, 0], P[:, 1])
+    floor = 10.0 + 0.01 * P[:, 0]
+    assert np.all(z - floor < 3.3), (z - floor).max()            # never up on a wall (4 m)
+    assert P[:, 0].max() > 39.0 and P[:, 1].max() > 39.0 and P[:, 1].min() < 21.0   # but right up to them
+    v = compute_volume(srf, [tuple(p) for p in P], "auto")
+    assert abs(v.cut_m3 - true_v) < 0.06 * true_v, (v.cut_m3, true_v)
+    srf.close()

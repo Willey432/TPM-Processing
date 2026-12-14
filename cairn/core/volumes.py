@@ -36,6 +36,7 @@ import math
 from dataclasses import dataclass, field, asdict
 
 import numpy as np
+from scipy import ndimage
 from rasterio import features
 from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 from shapely.geometry import Polygon, mapping
@@ -269,12 +270,40 @@ def _bunker(walled: float) -> bool:
     return WALLED_SHARE <= walled < WALLED_MAX
 
 
+def _to_the_wall(mask, z, xs, ys, wall_xy, cell, unit_m):
+    """The outline runs just inside a wall's face (its points on the pile, not the wall). Between it and the
+    face, the pile is measured straight down: its height at the outline carried out to the wall. Only where
+    the surface beside the outline rises (the wall) -- never over a wall's top or down its far side."""
+    from scipy.spatial import cKDTree
+    from .detect import WALL_INSET_M
+    reach = (WALL_INSET_M + 0.1) / unit_m + 0.5 * cell
+    dist, (ri, ci) = ndimage.distance_transform_edt(~mask, return_indices=True)
+    cand = (~mask) & (dist * cell <= reach)
+    if not cand.any():
+        return mask, z
+    d_wall, _ = cKDTree(np.asarray(wall_xy, float)).query(np.c_[xs[cand], ys[cand]])
+    near = np.zeros_like(cand)
+    near[cand] = d_wall <= reach + 0.6 / unit_m              # (outline samples are a metre apart)
+    edge_z = z[ri, ci]
+    k = int(np.ceil(reach / cell)) + 1
+    top = ndimage.maximum_filter(np.where(np.isfinite(z), z, -np.inf), size=2 * k + 1)
+    # pile level (not up the wall itself), with a wall rising within reach
+    rises = np.isfinite(z) & (np.abs(z - edge_z) <= 0.2 / unit_m) & (top >= edge_z + 0.3 / unit_m)
+    ext = near & rises
+    if not ext.any():
+        return mask, z
+    z = z.copy()
+    z[ext] = edge_z[ext]
+    return mask | ext, z
+
+
 def _ground(surface, poly, others, unit_m):
-    """(xy, z) of the floor at the pile's open stretches (not along walls), and the share on walls."""
+    """(xy, z) of the floor at the pile's open stretches (not along walls), the share on walls, and the
+    outline's points along walls."""
     from .groundcheck import floor_along
     f = floor_along(surface, list(poly.exterior.coords), others or ())
     xy, z = steady_ground(f["xy"], f["z"], unit_m)
-    return xy, z, f["walled"]
+    return xy, z, f["walled"], f["all_xy"][f["wall"]]
 
 
 def walled_share(txy, tz, gxy, gz, unit_m: float = 1.0) -> float:
@@ -360,10 +389,14 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
             method = "ground" if _bunker(ground[2]) else choose_base(txy, tz, u)
         res.method, res.auto = method, True
     if method == "ground":
-        gxy, gz, walled = ground or _ground(surface, poly, others, u)
+        gxy, gz, walled, wall_xy = ground or _ground(surface, poly, others, u)
         if len(gz) < 3:
             raise ValueError("No ground around this pile to measure it from (pick another base)")
         txy, tz = gxy, gz
+
+    # ---- straight down at the walls ----------------------------------------------
+    if method == "ground" and _bunker(walled) and len(wall_xy):
+        mask, z = _to_the_wall(mask, z, xs, ys, wall_xy, grid.cell, u)
 
     # ---- base surface ---------------------------------------------------------
     base = np.full(z.shape, np.nan)
