@@ -10,13 +10,12 @@ Text is always drawn in neutral ink, never in a series color.
 """
 from __future__ import annotations
 
-import math
 from datetime import datetime
 
 import matplotlib
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.colors import LinearSegmentedColormap, ListedColormap, to_rgb
+from matplotlib.colors import LinearSegmentedColormap, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon as MplPolygon, Rectangle, FancyArrow
 from shapely.geometry import Polygon

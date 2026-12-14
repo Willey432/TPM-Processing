@@ -12,7 +12,7 @@ from ..core import workload as W
 from ..core.exif import list_images
 from ..engine import odm
 from .common import STATUS, T, ValueCombo, card, fit_wrapped, h1, muted, nav_icon, open_path, run_task, settings
-from .. import APP_NAME, PROJECT_EXT, documents_folder, project_filter
+from .. import APP_NAME, documents_folder
 
 def status_color(status: str) -> str:
     """Text colour for a job status (follows the light / dark theme)."""

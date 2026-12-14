@@ -125,7 +125,6 @@ def compute_cutfill(current: Surface, reference, mode: str = "design",
     if coverage < 95:
         res.warnings.append(f"Only {coverage:.1f}% of the area has data on both surfaces")
     if regions:
-        from shapely.geometry import Point  # noqa: F401
         cell_mask_index = np.flatnonzero(mask)
         for name, coords in regions:
             try:

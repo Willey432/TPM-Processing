@@ -8,7 +8,6 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import APP_NAME, project_filter
-from ..core.mapping import HEIGHT_CMAP
 from ..core.project import Stockpile, ink_on, valid_color
 from ..core.volumes import BASE_METHODS, METHOD_DESCRIPTIONS
 
@@ -1332,6 +1331,7 @@ class PilesPage(QtWidgets.QWidget):
             if self.p is not proj or not self.act_heights.isChecked():
                 return
             hmax = max((float(np.nanmax(dh)) for dh, _ in maps if np.isfinite(dh).any()), default=1.0)
+            from ..core.mapping import HEIGHT_CMAP
             for dh, b in maps:
                 v = np.where(dh > 0, dh, np.nan).astype(float)
                 c.add_overlay_image(rgba_from_cmap(v, HEIGHT_CMAP, 0, hmax, 0.9), b, z=10)
@@ -1778,7 +1778,6 @@ class PilesPage(QtWidgets.QWidget):
                 self._tell("That pile is already outlined.")
                 return
             pid = self.p.next_pile_id()
-            last = self.p.stockpiles[-1] if self.p.stockpiles else None
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
                              base_method="auto")
             self._forget_aside(poly)

@@ -38,7 +38,6 @@ from dataclasses import dataclass, field, asdict
 import numpy as np
 from scipy import ndimage
 from rasterio import features
-from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 from shapely.geometry import Polygon, mapping
 from shapely.validation import make_valid
 
@@ -261,8 +260,7 @@ def steady_ground(xy, z, unit_m: float = 1.0):
     return xy[keep], z[keep]
 
 
-WALL_ABOVE_M = 0.5      # a toe this far above the ground around it is on a wall, not at the pile's foot
-WALLED_SHARE = 0.15     # ... and this much of the outline like that: measure from the ground (Automatic)
+WALLED_SHARE = 0.15     # this much of the outline against a wall: measure from the ground (Automatic)
 WALLED_MAX = 0.85       # above all the way round there is no opening: the outline sits up the pile, not against walls
 
 
@@ -304,17 +302,6 @@ def _ground(surface, poly, others, unit_m):
     f = floor_along(surface, list(poly.exterior.coords), others or ())
     xy, z = steady_ground(f["xy"], f["z"], unit_m)
     return xy, z, f["walled"], f["all_xy"][f["wall"]]
-
-
-def walled_share(txy, tz, gxy, gz, unit_m: float = 1.0) -> float:
-    """How much of the outline sits well above the ground just outside it (on bunker walls or against a
-    structure), 0..1."""
-    if len(gz) < 3 or len(tz) == 0:
-        return 0.0
-    d2 = ((txy[:, None, :] - gxy[None, :, :]) ** 2).sum(-1)
-    w = 1.0 / (d2 + 1e-6)
-    g = (w * gz[None, :]).sum(1) / w.sum(1)
-    return float(np.mean((tz - g) * unit_m > WALL_ABOVE_M))
 
 
 def touches(poly, others, dist) -> bool:
@@ -411,6 +398,7 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
             b[i:i + 20000] = (w * tz[None, :]).sum(1) / w.sum(1)
         base[mask] = b
     elif method in ("tin", "ground"):
+        from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
         lin = LinearNDInterpolator(txy, tz)
         b = lin(px, py)
         bad = np.isnan(b)

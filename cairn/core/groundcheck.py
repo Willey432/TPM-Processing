@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from affine import Affine
 from scipy import ndimage
 
 TOL_M = 0.15          # a toe point this close to the ground (about 6 in) is on it
@@ -65,9 +66,19 @@ def _outward_normals(poly) -> list[tuple[float, float]]:
 
 
 def _inside_mask(poly, xs, ys) -> np.ndarray:
-    from matplotlib.path import Path
-    X, Y = np.meshgrid(xs, ys)
-    return Path(np.asarray(poly)).contains_points(np.c_[X.ravel(), Y.ravel()]).reshape(X.shape)
+    """Cells (centres xs, ys: evenly spaced) inside the outline."""
+    from affine import Affine
+    from rasterio import features
+    from shapely.geometry import Polygon
+    dx = float(xs[1] - xs[0]) if len(xs) > 1 else 1.0
+    dy = float(ys[1] - ys[0]) if len(ys) > 1 else -1.0
+    tr = Affine(dx, 0.0, float(xs[0]) - dx / 2, 0.0, dy, float(ys[0]) - dy / 2)
+    g = Polygon([(float(x), float(y)) for x, y in poly])
+    if not g.is_valid:
+        g = g.buffer(0)
+    if g.is_empty:
+        return np.zeros((len(ys), len(xs)), bool)
+    return features.rasterize([g], out_shape=(len(ys), len(xs)), transform=tr).astype(bool)
 
 
 def _ground_plane(px, py, gx, gy, gz, band):
@@ -76,14 +87,22 @@ def _ground_plane(px, py, gx, gy, gz, band):
     yard's surface, leaving out a pile's slope, a truck or the next pile, and ruts and ditches. Returns (a, b, c) or None."""
     if gz.size < MIN_CELLS:
         return None
-    keep = gz <= np.percentile(gz, 50)
+    dx, dy = gx - px, gy - py
+    keep = gz <= np.partition(gz, (gz.size - 1) // 2)[(gz.size - 1) // 2]
     coef = None
     for _ in range(8):
-        if keep.sum() < MIN_CELLS:
+        n = int(np.count_nonzero(keep))
+        if n < MIN_CELLS:
             break
-        A = np.c_[np.ones(keep.sum()), gx[keep] - px, gy[keep] - py]
-        new, *_ = np.linalg.lstsq(A, gz[keep], rcond=None)
-        res = gz - (new[0] + new[1] * (gx - px) + new[2] * (gy - py))
+        # least squares through the normal equations (3 x 3): the same plane, much quicker for many small fits
+        a, b, z = dx[keep], dy[keep], gz[keep]
+        sa, sb, sz = a.sum(), b.sum(), z.sum()
+        M = np.array([[n, sa, sb], [sa, a @ a, a @ b], [sb, a @ b, b @ b]])
+        try:
+            new = np.linalg.solve(M, np.array([sz, a @ z, b @ z]))
+        except np.linalg.LinAlgError:
+            new = np.array([z.mean(), 0.0, 0.0])
+        res = gz - (new[0] + new[1] * dx + new[2] * dy)
         nxt = (res <= band) & (res >= -4 * band)       # nor ruts and ditches below it
         coef = new
         if np.array_equal(nxt, keep):
@@ -104,17 +123,64 @@ def _others_mask(others, xs, ys, b):
     return out
 
 
-def _near_others(others, pts, dist):
+def _near_others(others, pts, dist) -> np.ndarray:
     """For each point: is it within ``dist`` of (or inside) another pile's outline."""
-    from shapely.geometry import Point, Polygon
+    import shapely
+    from shapely.geometry import Polygon
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    out = np.zeros(len(pts), bool)
+    if not len(pts):
+        return out
+    x0, y0 = pts.min(axis=0) - dist
+    x1, y1 = pts.max(axis=0) + dist
     polys = []
     for o in others or ():
-        try:
-            g = Polygon([(float(x), float(y)) for x, y in o])
-            polys.append(g if g.is_valid else g.buffer(0))
-        except Exception:  # noqa: BLE001
+        o = np.asarray(o, float).reshape(-1, 2)
+        if len(o) < 3 or o[:, 0].max() < x0 or o[:, 0].min() > x1 or o[:, 1].max() < y0 or o[:, 1].min() > y1:
             continue
-    return [any(g.distance(Point(x, y)) <= dist for g in polys) for x, y in pts]
+        g = Polygon(o)
+        polys.append(g if g.is_valid else g.buffer(0))
+    if polys:
+        P = shapely.points(pts)
+        out = np.any(shapely.dwithin(np.asarray(polys, dtype=object)[:, None], P[None, :], dist), axis=0)
+    return out
+
+
+def _outline_points(poly, step) -> np.ndarray:
+    """Points along the outline every ``step`` (each side divided evenly), starting at each corner."""
+    out = []
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / step))
+        f = np.arange(n) / n
+        out.append(np.c_[x0 + (x1 - x0) * f, y0 + (y1 - y0) * f])
+    return np.vstack(out) if out else np.zeros((0, 2))
+
+
+def _planes(P, rx, ry, rz, band, radii) -> list:
+    """The ground's plane (a, b, c) at each point of P, from the ground cells within the first of ``radii``
+    that has enough of them (None where none does)."""
+    from scipy.spatial import cKDTree
+    out = [None] * len(P)
+    if len(rx) < MIN_CELLS or not len(P):
+        return out
+    tree = cKDTree(np.c_[rx, ry])
+    todo = np.arange(len(P))
+    for r in radii:
+        if not todo.size:
+            break
+        near = tree.query_ball_point(P[todo], r)
+        left = []
+        for i, idx in zip(todo, near):
+            coef = None
+            if len(idx) >= MIN_CELLS:
+                idx = np.asarray(idx)
+                coef = _ground_plane(P[i, 0], P[i, 1], rx[idx], ry[idx], rz[idx], band)
+            if coef is None:
+                left.append(i)
+            else:
+                out[i] = coef
+        todo = np.asarray(left, int)
+    return out
 
 
 def _ground_cells(surface, poly, others, pad_m, m):
@@ -140,33 +206,6 @@ def _ground_cells(surface, poly, others, pad_m, m):
     return g, cell, X[ring], Y[ring], g.data[ring]
 
 
-def ground_along(surface, polygon, others=(), spacing_m: float = 2.0):
-    """The ground's height under the outline every ``spacing_m``: read from the yard just outside it, not
-    from the surface on the line (which is up on the material where two piles touch). Returns (xy, z) in
-    the surface's units, only where ground was found."""
-    poly = [(float(x), float(y)) for x, y in polygon]
-    if len(poly) >= 2 and poly[0] == poly[-1]:
-        poly = poly[:-1]
-    um = getattr(surface, "unit_m", 1.0) or 1.0
-    m = 1.0 / um
-    g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + 2 * RADIUS_M, m)
-    pts = []
-    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
-        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / (spacing_m * m)))
-        pts += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n)]
-    band = TOL_M * m / 2
-    xy, zs = [], []
-    for px, py in pts:
-        for r in (RADIUS_M, 2 * RADIUS_M):
-            near = (rx - px) ** 2 + (ry - py) ** 2 <= (r * m) ** 2
-            coef = _ground_plane(px, py, rx[near], ry[near], rz[near], band) if near.sum() >= MIN_CELLS else None
-            if coef is not None:
-                xy.append((px, py))
-                zs.append(float(coef[0]))
-                break
-    return np.asarray(xy, float).reshape(-1, 2), np.asarray(zs, float)
-
-
 JUMP_M = 0.4          # the outline climbing this much within about a metre: a wall starts there
 RAISED_M = 0.5        # a stretch of outline this far above the floor, past such a jump: a wall (whatever
                       # is behind it: a ramp, a road, higher ground)
@@ -178,26 +217,38 @@ WALL_NEAR_M = 1.5          # an outline point this close to a wall's face is on 
 
 def near_walls(g, P, um: float) -> np.ndarray:
     """Per point (x, y rows of P): is it within WALL_NEAR_M of a wall's face (a straight vertical face, as
-    Find piles sees one)? Such a point sits on the pile against the wall: the wall is only its edge."""
-    from .detect import WALL_ABOVE_M, _wall_faces
+    Find piles sees one) that stands above it? Such a point sits on the pile against the wall: the wall is
+    only its edge. (A pile's own steep edge, which the point is on top of, is not a wall.)"""
+    from .detect import WALL_ABOVE_M, WALL_WINDOW_M, _wall_faces
     P = np.asarray(P, float).reshape(-1, 2)
     out = np.zeros(len(P), bool)
-    valid = ~np.isnan(g.data)
-    if valid.sum() < 50 or not len(P):
+    if not len(P):
         return out
-    cm = g.cell * um
-    zm = ndimage.median_filter(g.filled(), size=3) * um
-    faces = _wall_faces(zm, valid, cm)
+    # only the part of the grid around the points (walls are judged over a few metres)
+    pad = (WALL_WINDOW_M + 2 * WALL_NEAR_M) / um
+    rows, cols = g.data.shape
+    r0, c0 = g.rowcol(P[:, 0].min() - pad, P[:, 1].max() + pad)
+    r1, c1 = g.rowcol(P[:, 0].max() + pad, P[:, 1].min() - pad)
+    r0, c0 = max(int(np.floor(min(r0, r1))), 0), max(int(np.floor(min(c0, c1))), 0)
+    r1, c1 = min(int(np.ceil(max(r0, r1))) + 1, rows), min(int(np.ceil(max(c0, c1))) + 1, cols)
+    if r1 - r0 < 3 or c1 - c0 < 3:
+        return out
+    from .surface import Grid
+    sub = Grid(g.data[r0:r1, c0:c1], g.transform * Affine.translation(c0, r0), g.crs)
+    valid = ~np.isnan(sub.data)
+    if valid.sum() < 50:
+        return out
+    cm = sub.cell * um
+    zr = sub.filled() * um                                       # (unsmoothed: a thin wall's top)
+    faces = _wall_faces(ndimage.median_filter(zr, size=3), valid, cm)
     if not faces.any():
         return out
     dist = ndimage.distance_transform_edt(~faces) * cm
     k = max(1, int(round(WALL_NEAR_M / cm)))
-    zr = g.filled() * um                                         # (unsmoothed: a thin wall's top)
     top = ndimage.maximum_filter(np.where(faces, zr, -np.inf), size=2 * k + 1)   # the wall's height near by
-    row, col = g.rowcol(P[:, 0], P[:, 1])
+    row, col = sub.rowcol(P[:, 0], P[:, 1])
     r = np.clip(np.floor(row).astype(int), 0, dist.shape[0] - 1)
     c = np.clip(np.floor(col).astype(int), 0, dist.shape[1] - 1)
-    # a wall stands above the point (a pile's own steep edge, which the point is on top of, is not a wall)
     return (dist[r, c] <= WALL_NEAR_M) & (top[r, c] >= zr[r, c] + WALL_ABOVE_M)
 
 
@@ -221,21 +272,10 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     um = getattr(surface, "unit_m", 1.0) or 1.0
     m = 1.0 / um
     g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + 2 * RADIUS_M, m)
-    pts = []
-    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
-        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / (spacing_m * m)))
-        pts += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n)]
-    P = np.asarray(pts, float)
+    P = _outline_points(poly, spacing_m * m)
     t = np.asarray(g.sample(P[:, 0], P[:, 1]), float)          # the surface on the outline
-    band = TOL_M * m / 2
-    gz = np.full(len(P), np.nan)
-    for k, (px, py) in enumerate(pts):
-        for r in (RADIUS_M, 2 * RADIUS_M):
-            near = (rx - px) ** 2 + (ry - py) ** 2 <= (r * m) ** 2
-            coef = _ground_plane(px, py, rx[near], ry[near], rz[near], band) if near.sum() >= MIN_CELLS else None
-            if coef is not None:
-                gz[k] = float(coef[0])
-                break
+    coefs = _planes(P, rx, ry, rz, TOL_M * m / 2, (RADIUS_M * m, 2 * RADIUS_M * m))
+    gz = np.array([np.nan if c is None else float(c[0]) for c in coefs])
     n = len(P)
     wall = np.zeros(n, bool)
     ok = np.isfinite(t) & np.isfinite(gz)
@@ -286,13 +326,12 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
     g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + RADIUS_M + MOVE_OUT_M, m)
     normals = _outward_normals(poly)
     zs = g.sample([p[0] for p in poly], [p[1] for p in poly])
-    shared = _near_others(others, poly, TOUCH_M * m) if others else [False] * len(poly)
+    shared = _near_others(others, poly, TOUCH_M * m)
     walls = near_walls(g, poly, um)
+    coefs = _planes(np.asarray(poly, float), rx, ry, rz, tol / 2, (RADIUS_M * m,))
 
     points = []
-    for i, ((px, py), (nx, ny), z) in enumerate(zip(poly, normals, zs)):
-        near = (rx - px) ** 2 + (ry - py) ** 2 <= (RADIUS_M * m) ** 2
-        coef = _ground_plane(px, py, rx[near], ry[near], rz[near], tol / 2) if near.sum() >= MIN_CELLS else None
+    for i, ((px, py), (nx, ny), z, coef) in enumerate(zip(poly, normals, zs, coefs)):
         rec = {"i": i, "x": px, "y": py, "z": None if np.isnan(z) else float(z), "ground": None, "dz": None,
                "dz_m": None, "status": UNKNOWN, "move": None}
         if coef is None or np.isnan(z):

@@ -13,7 +13,6 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from scipy import ndimage
 
-from . import units as U
 from .mapping import AXIS, HAIR, INK, INK2, PAGE, SURFACE, _fit_aspect, _north_arrow, _rc, _scale_bar
 from .surface import hillshade
 

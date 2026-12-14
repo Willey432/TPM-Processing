@@ -203,3 +203,47 @@ def test_sample_zip_for_sending_in(site):
         assert st == 200
         names = zipfile.ZipFile(io.BytesIO(data)).namelist()
         assert {"surface.tif", "piles.geojson", "about.txt", "photo.tif"} <= set(names)
+
+
+def test_pages_come_compressed_and_are_checked_not_sent_again(site):
+    """Scripts and JSON go compressed to a phone that asks; a page already held is only checked (304), and
+    opening 3D again gives the same toe check without working it out again."""
+    import gzip
+    from cairn.core import groundcheck as GC
+    base = site["url"]
+
+    def get(path, **headers):
+        req = urllib.request.Request(base + path, headers=headers)
+        try:
+            r = urllib.request.urlopen(req, timeout=60)
+            return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    st, hd, plain = get("/app.js")
+    assert st == 200 and hd.get("Content-Encoding") is None and hd["ETag"]
+    st, hd, packed = get("/app.js", **{"Accept-Encoding": "gzip"})
+    assert st == 200 and hd["Content-Encoding"] == "gzip" and len(packed) < len(plain) // 2
+    assert gzip.decompress(packed) == plain
+    st, hd2, body = get("/app.js", **{"If-None-Match": hd["ETag"]})
+    assert st == 304 and body == b""
+    from cairn.web.server import FONTS
+    st, hd, _ = get("/fonts/" + next(f for f in os.listdir(FONTS) if f.endswith(".otf")))
+    assert st == 200 and "immutable" in hd["Cache-Control"]
+
+    c = client(base)
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    q = urllib.parse.quote(c("/api/surveys")[1]["surveys"][0]["id"])
+    first = c("/api/groundcheck?id=" + q)[1]
+    n = []
+    real = GC.check_project
+    GC.check_project = lambda p, *a, **k: n.append(1) or real(p, *a, **k)
+    try:
+        assert c("/api/groundcheck?id=" + q)[1] == first and not n       # the same survey, unchanged: kept
+        os.utime(site["tpm"], None)
+        assert c("/api/groundcheck?id=" + q)[1] == first and n == [1]    # changed (saved again): checked again
+    finally:
+        GC.check_project = real
+    pts = [xy for p in c("/api/survey?id=" + q)[1]["piles"] for xy in p["polygon"]]
+    nd = 4 if any(abs(v) > 360 for xy in pts for v in xy) else 9        # map units: to a tenth of a mm
+    assert pts and all(len(repr(v).split(".")[-1]) <= nd for xy in pts for v in xy)

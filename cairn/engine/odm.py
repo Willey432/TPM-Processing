@@ -22,7 +22,7 @@ import shutil
 import sys
 import threading
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, asdict
 
 DOCKER_IMAGE = "opendronemap/odm"
 
@@ -859,7 +859,6 @@ def log_finished_ok(text: str) -> bool:
 
 
 def docker_available() -> tuple[bool, str]:
-    import subprocess
     exe = shutil.which("docker")
     if not exe:
         return False, "Docker is not installed (or not on PATH)."

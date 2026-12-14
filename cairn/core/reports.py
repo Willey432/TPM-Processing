@@ -7,7 +7,7 @@ import os
 import re
 from datetime import datetime
 
-from .. import APP_NAME, __version__
+from .. import APP_NAME
 from .surface import crs_label
 from .volumes import BASE_METHOD_SHORT, BASE_METHODS, METHOD_DESCRIPTIONS
 
@@ -340,7 +340,6 @@ def write_xlsx(project, path: str, map_png: str | None = None, changes=None) -> 
     ws = wb.active
     ws.title = "Stockpiles"
     ws.sheet_view.showGridLines = False
-    thin = Side(style="thin", color="C2C2C2")
     head_font = Font(bold=True, color="FFFFFF")
     head_fill = PatternFill("solid", fgColor=HEAD_BG.lstrip("#"))
     zebra = PatternFill("solid", fgColor=ZEBRA.lstrip("#"))

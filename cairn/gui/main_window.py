@@ -552,7 +552,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return self.save_project_as()
             # filed by itself: <library>/<Customer>/<Site>/<Section>/<date>/<Site> <date>.tpm
             from ..core import library as L
-            from .page_projects import library_roots, save_root
+            from .page_projects import save_root
             try:
                 L.add_site(save_root(), cust, site)
             except OSError:

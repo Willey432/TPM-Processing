@@ -7,7 +7,6 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from ..core.cutfill import MODES, compute_cutfill
-from ..core.mapping import CUTFILL_CMAP
 from .common import T, ValueCombo, fit_form, h1, hint, muted, nitem, open_path, run_task, scroll_column, titem
 from .mapview import MapCanvas, MapPanel, rgba_from_cmap
 
@@ -304,6 +303,7 @@ class CutFillPage(QtWidgets.QWidget):
         vals = res.grid.data
         nz = np.abs(vals[np.isfinite(vals) & (vals != 0)])
         lim = float(np.percentile(nz, 98)) if nz.size else 1.0
+        from ..core.mapping import CUTFILL_CMAP      # (matplotlib: only once a map is drawn, not at start-up)
         rgba = rgba_from_cmap(vals, CUTFILL_CMAP, -lim, lim, 0.85)
         c.add_overlay_image(rgba, res.grid.bounds, z=5)
         t = res.total

@@ -99,3 +99,21 @@ def test_new_survey_from_a_right_click_fills_in_the_photos_page(tmp_path):
     assert proc.place.values()["customer"] == "Granite Co" and proc.place.values()["site"] == "North Pit"
     assert proc.place.values()["section"] == "Site Maps"
     win.close()
+
+
+def test_get_results_from_server_button_works_without_a_server(tmp_path, monkeypatch):
+    """The Get results button (and the check that shows it) run with no server set up: a message, not an error."""
+    from types import SimpleNamespace
+
+    from cairn.gui import page_projects as PP
+    from cairn.gui.common import AppState
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    page = PP.ProjectsPage(AppState())
+    monkeypatch.setattr(page, "batch", lambda: None)
+    info = SimpleNamespace(path=str(tmp_path / "a.tpm"), dsm_path="")
+    assert page._can_get_results(info) is False
+    said = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a: said.append(a[-1]))
+    page.get_results(info.path)
+    assert said and "Processing queue" in said[0]

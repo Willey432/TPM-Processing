@@ -1080,8 +1080,8 @@ async function open3D(pileId) {
   const body = $(".v3body", v), info = $(".v3info", v);
   try {
     const [terrain, mod] = await Promise.all([
-      api(`/api/terrain?id=${encodeURIComponent(sv.id)}${q ? "&pile=" + q.id : ""}`), import("/view3d.js")]);
-    if (!MAP.gc) await loadGround();
+      api(`/api/terrain?id=${encodeURIComponent(sv.id)}${q ? "&pile=" + q.id : ""}`), import("/view3d.js"),
+      MAP.gc ? null : loadGround()]);
     if (V3.el !== v) return;
     body.innerHTML = "";
     let edited = null;

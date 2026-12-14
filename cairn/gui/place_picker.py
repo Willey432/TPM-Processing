@@ -5,7 +5,6 @@ from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 
 from ..core import library as L
-from .common import muted
 
 
 def find_library(widget) -> L.Library | None:

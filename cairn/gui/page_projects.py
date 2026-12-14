@@ -2027,11 +2027,13 @@ class ProjectsPage(QtWidgets.QWidget):
         """No surface here, and a server to ask."""
         if info is None or (info.dsm_path and _hub_exists(info.dsm_path)):
             return False
+        from .hub_link import hub_link
         return bool(self._servers()) or bool(hub_link().folder_of(info.path))
 
     def get_results(self, path: str):
         """Get results from server: the survey's finished run (sent from any computer) comes into it."""
         from ..core import collect as C
+        from .hub_link import hub_link
         link = hub_link()
         folder = link.folder_of(path)
         hub = link.client if folder else None

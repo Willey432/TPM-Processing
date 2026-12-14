@@ -10,6 +10,8 @@ Only plain Python is used (no extra packages), so it runs wherever the desktop p
 Reach it from the phone over the local network or Tailscale; do not open the port to the internet."""
 from __future__ import annotations
 
+import gzip
+import hashlib
 import io
 import json
 import math
@@ -61,6 +63,8 @@ class App:
         self._survey_locks: dict[str, threading.RLock] = {}
         self._projects: dict[str, tuple[float, object]] = {}
         self._rasters: dict[str, dict] = {}
+        self._checks: dict[str, tuple] = {}         # survey -> (file times, its toe check)
+        self._checks_lock = threading.Lock()
         from ..core.library import Library
         self.lib = Library([self.root], index_path=os.path.join(self.root, ".tpm-web-index.json"))
         self._scanned = 0.0
@@ -454,11 +458,18 @@ def _server_progress(app: App, s, row: dict):
         return
 
 
-def _pile_json(p, q) -> dict:
+def _xy_digits(polys) -> int:
+    """Decimals that keep coordinates exact to a tenth of a millimetre (or foot), and no more: map
+    coordinates (hundreds of thousands of units) need no 17 digits. (Degrees keep many more.)"""
+    big = any(abs(float(c)) > 360 for poly in polys for pt in poly[:1] for c in pt)
+    return 4 if big else 9
+
+
+def _pile_json(p, q, nd: int = 4) -> dict:
     u = p.unit_system
     r = q.result
     return {"id": q.id, "name": q.name, "material": q.material, "color": p.pile_color(q),
-            "polygon": [[float(x), float(y)] for x, y in q.polygon],
+            "polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in q.polygon],
             "stale": bool(q.stale or r is None),
             "volume": u.fmt_volume(r.cut_m3) if r else "", "mass": u.fmt_mass(p.tonnage_kg(q)) if r else "",
             "m3": r.cut_m3 if r else None, "base": q.base_method,
@@ -467,12 +478,13 @@ def _pile_json(p, q) -> dict:
 
 def _survey_json(app: App, p, who: str) -> dict:
     u = p.unit_system
+    nd = _xy_digits([q.polygon for q in p.stockpiles])
     out = {"id": app.sid(p.path), "name": p.name, "customer": p.report.customer, "site": p.report.site,
            "section": p.report.section or "Stockpiles", "date": p.survey_date(), "work": p.report.work,
            "piles_checked": p.report.piles_checked,
            "units": {"volume": u.volume, "mass": u.mass, "length": u.length, "m_per_length": u.m_per_length},
            "materials": [m.name for m in p.materials], "bases": BASES,
-           "piles": [_pile_json(p, q) for q in sorted(p.stockpiles, key=lambda q: q.id)],
+           "piles": [_pile_json(p, q, nd) for q in sorted(p.stockpiles, key=lambda q: q.id)],
            "history": list(reversed(p.history[-40:])), "reports": [os.path.basename(f) for f in G.report_files(p.path)],
            "sent": G.sent_info(p.path), "map": None}
     tot = sum(q.result.cut_m3 for q in p.stockpiles if q.result)
@@ -505,7 +517,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---- plumbing
-    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None, gz: bytes | None = None):
+        extra = dict(extra or {})
+        if ctype.startswith(_PACKABLE) and len(body) >= 1024:
+            # text, scripts and JSON go over the phone's connection compressed (a few times smaller)
+            extra["Vary"] = "Accept-Encoding"
+            if "gzip" in self.headers.get("Accept-Encoding", ""):
+                body = gz if gz is not None else gzip.compress(body, 5, mtime=0)
+                extra["Content-Encoding"] = "gzip"
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -574,27 +593,48 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _static(self, path: str):
+        if path == "/theme.css":
+            data = theme_css().encode("utf-8")
+            return self._send_static(data, "text/css; charset=utf-8", '"%s"' % hashlib.sha1(data).hexdigest()[:16],
+                                     "no-cache")
         if path in ("/", "/index.html") or not os.path.splitext(path)[1]:
             f = os.path.join(STATIC, "index.html")
-        elif path == "/theme.css":
-            return self._send(200, theme_css().encode("utf-8"), "text/css; charset=utf-8",
-                              {"Cache-Control": "no-cache"})
         elif path.startswith("/fonts/"):
             f = os.path.join(FONTS, os.path.basename(path))
         else:
             f = os.path.join(STATIC, os.path.basename(path))
-        if not os.path.isfile(f):
-            raise HttpError(404, "Not found.")
-        with open(f, "rb") as fh:
-            data = fh.read()
-        ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
-        if f.endswith(".otf"):
-            ctype = "font/otf"
-        if ctype.startswith("text/") or ctype.endswith("javascript"):
-            ctype += "; charset=utf-8"
+        try:
+            st = os.stat(f)
+        except OSError:
+            raise HttpError(404, "Not found.") from None
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = _STATIC.get(f)
+        if not hit or hit[0] != stamp:
+            with open(f, "rb") as fh:
+                data = fh.read()
+            ctype = "font/otf" if f.endswith(".otf") else (mimetypes.guess_type(f)[0] or "application/octet-stream")
+            if ctype.startswith("text/") or ctype.endswith("javascript"):
+                ctype += "; charset=utf-8"
+            gz = gzip.compress(data, 9, mtime=0) if ctype.startswith(_PACKABLE) and len(data) >= 1024 else None
+            hit = _STATIC[f] = (stamp, data, ctype, gz, '"%x-%x"' % stamp)
+        _, data, ctype, gz, etag = hit
         # Fonts never change between versions: keep them, so text never blanks out while they are fetched again.
+        # The rest is checked each time, and only sent again when it has changed (an update).
         cache = "public, max-age=31536000, immutable" if f.endswith(".otf") else "no-cache"
-        self._send(200, data, ctype, {"Cache-Control": cache})
+        self._send_static(data, ctype, etag, cache, gz)
+
+    def _send_static(self, data: bytes, ctype: str, etag: str, cache: str, gz: bytes | None = None):
+        if etag in self.headers.get("If-None-Match", ""):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            return
+        self._send(200, data, ctype, {"Cache-Control": cache, "ETag": etag}, gz)
+
+
+_PACKABLE = ("text/", "application/json", "application/javascript", "image/svg+xml")
+_STATIC: dict = {}              # file -> (stamp, bytes, content type, gzipped bytes, ETag)
 
 
 def theme_css() -> str:
@@ -833,11 +873,45 @@ def _groundcheck(h: Handler):
     path = h.app.path_of(q.get("id", ""))
     with h.app.survey_lock(path):
         p = h.app.project(path)
-        try:
-            res = GC.check_project(p)
-        except ValueError as exc:
-            raise HttpError(404, str(exc)) from None
-    h._json({"tol_m": GC.TOL_M, "piles": {str(k): v for k, v in res.items()}})
+        # the same survey, unchanged since it was last checked: the same answer (opening 3D again is instant)
+        stamp = tuple(_stamp(f) for f in (path, p.dsm_path))
+        key = os.path.normcase(path)
+        with h.app._checks_lock:
+            hit = h.app._checks.get(key)
+        if hit and hit[0] == stamp:
+            out = hit[1]
+        else:
+            try:
+                res = GC.check_project(p)
+            except ValueError as exc:
+                raise HttpError(404, str(exc)) from None
+            nd = _xy_digits([q.polygon for q in p.stockpiles])
+            out = {"tol_m": GC.TOL_M, "piles": {str(k): _rounded(v, nd) for k, v in res.items()}}
+            with h.app._checks_lock:
+                h.app._checks.pop(key, None)
+                while len(h.app._checks) >= 6:      # a few surveys' worth, the oldest dropped first
+                    h.app._checks.pop(next(iter(h.app._checks)))
+                h.app._checks[key] = (stamp, out)
+    h._json(out)
+
+
+def _stamp(f) -> tuple:
+    try:
+        st = os.stat(f)
+    except (OSError, TypeError):
+        return (0, 0)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _rounded(v, nd: int):
+    """Floats in a result rounded for sending (coordinates and heights to a tenth of a mm or foot)."""
+    if isinstance(v, float):
+        return round(v, nd)
+    if isinstance(v, dict):
+        return {k: _rounded(x, nd) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_rounded(x, nd) for x in v]
+    return v
 
 
 @route("POST", "/api/pile/snap-toes")
@@ -1007,7 +1081,6 @@ def _piles_add(h: Handler):
     polys = b.get("polygons") or []
     with h.app.survey_lock(path):
         p = h.app.project(path)
-        last = p.stockpiles[-1] if p.stockpiles else None
         base = "auto"
         added = []
         for pts in polys:
@@ -1033,6 +1106,7 @@ def _detect(h: Handler):
     b = h._body()
     path = h.app.path_of(b.get("id", ""))
     area = _poly({"polygon": b.get("area")})
+    nd = _xy_digits([area])
     with h.app.survey_lock(path):
         p = h.app.project(path)
         dsm_path, ortho = p.dsm_path, p.ortho_path or None
@@ -1053,7 +1127,8 @@ def _detect(h: Handler):
         g = Polygon(c.polygon).buffer(0)
         if any(g.intersection(e).area > 0.3 * min(g.area, e.area) for e in outlined if not e.is_empty):
             continue
-        out.append({"polygon": [[float(x), float(y)] for x, y in c.polygon], "area": u.fmt_area(c.area_m2),
+        out.append({"polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in c.polygon],
+                    "area": u.fmt_area(c.area_m2),
                     "note": c.metrics.get("note", "")})
     _ = who
     h._json({"found": out})

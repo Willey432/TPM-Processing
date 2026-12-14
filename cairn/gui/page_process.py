@@ -487,7 +487,6 @@ class ProcessPage(QtWidgets.QWidget):
             extra_args=self.extra.text().strip() + (" --rerun-all" if self.rerun.isChecked() else ""))
 
     def _sync_work(self):
-        from ..core import stages as G
         p = self.state.project
         ready = bool(p.dsm_path and os.path.exists(p.dsm_path))
         self.next_box.setVisible(ready)
