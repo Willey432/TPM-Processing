@@ -376,8 +376,21 @@ function viewSend() {
   sc.onchange = fillSites; ss.onchange = fillSecs;
   fillSites();
   const ready = () => { $("#sgo").disabled = SEND.busy || !SEND.files.length; };
-  $("#spick").onclick = () => $("#sf").click();
+  $("#spick").onclick = () => {
+    // iPhone and iPad copy every picked photo into the browser before handing them over: hundreds of drone
+    // photos take minutes, with nothing on screen. Say so when the picker closes.
+    const waiting = () => {
+      window.removeEventListener("focus", waiting);
+      setTimeout(() => { if (!SEND.picked) $("#sinfo").innerHTML = `<span class="spin"></span> <b>Getting the photos ready…</b> Your phone copies each photo
+        before the page can see them: for a whole flight this can take several minutes. Keep this page open.`; }, 400);
+    };
+    SEND.picked = false;
+    window.addEventListener("focus", waiting);
+    $("#sf").value = "";
+    $("#sf").click();
+  };
   $("#sf").onchange = (e) => {
+    SEND.picked = true;
     SEND.files = [...e.target.files].filter((f) => /\.(jpe?g|tiff?)$/i.test(f.name));
     const size = SEND.files.reduce((a, f) => a + f.size, 0);
     $("#sinfo").innerHTML = SEND.files.length ? `<b>${SEND.files.length} photos</b> · ${gb(size)}` +
