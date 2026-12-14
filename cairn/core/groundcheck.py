@@ -167,6 +167,79 @@ def ground_along(surface, polygon, others=(), spacing_m: float = 2.0):
     return np.asarray(xy, float).reshape(-1, 2), np.asarray(zs, float)
 
 
+JUMP_M = 0.4          # the outline climbing this much within about a metre: a wall starts there
+RAISED_M = 0.5        # a stretch of outline this far above the floor, past such a jump: a wall (whatever
+                      # is behind it: a ramp, a road, higher ground)
+WALL_STEP_M = 0.5     # the outline this far above the ground just outside it: a wall with lower ground behind
+
+
+def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
+    """The floor a pile stands on, read only where its outline is open to the yard.
+
+    Walls (a bunker's sides and back, or one wall) are only the pile's edge: where the outline runs along
+    a wall, the ground just outside it is not the floor (it may be a ramp, a road or higher ground behind
+    the wall). A stretch of outline is a wall where
+
+    * the outline is well above the ground just outside it (a wall with lower ground behind), or
+    * the outline jumps up sharply onto it (at a wall's end) and stays well above the floor along it
+      (a wall with a ramp or higher ground behind, which looks like ground from outside).
+
+    Returns {"xy", "z": floor heights at the open stretches, "walled": share of the outline on walls,
+    "wall": per-sample flags, "all_xy"}."""
+    poly = [(float(x), float(y)) for x, y in polygon]
+    if len(poly) >= 2 and poly[0] == poly[-1]:
+        poly = poly[:-1]
+    um = getattr(surface, "unit_m", 1.0) or 1.0
+    m = 1.0 / um
+    g, cell, rx, ry, rz = _ground_cells(surface, poly, others, RING_OUT_M + 2 * RADIUS_M, m)
+    pts = []
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / (spacing_m * m)))
+        pts += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n)]
+    P = np.asarray(pts, float)
+    t = np.asarray(g.sample(P[:, 0], P[:, 1]), float)          # the surface on the outline
+    band = TOL_M * m / 2
+    gz = np.full(len(P), np.nan)
+    for k, (px, py) in enumerate(pts):
+        for r in (RADIUS_M, 2 * RADIUS_M):
+            near = (rx - px) ** 2 + (ry - py) ** 2 <= (r * m) ** 2
+            coef = _ground_plane(px, py, rx[near], ry[near], rz[near], band) if near.sum() >= MIN_CELLS else None
+            if coef is not None:
+                gz[k] = float(coef[0])
+                break
+    n = len(P)
+    wall = np.zeros(n, bool)
+    ok = np.isfinite(t) & np.isfinite(gz)
+    wall[ok] = (t[ok] - gz[ok]) > WALL_STEP_M * m
+    # the floor: the low ground where the outline is down on it
+    on = ok & ~wall & (np.abs(t - gz) <= JUMP_M * m)
+    floor = float(np.percentile(gz[on], 15)) if on.sum() >= 3 else (float(np.nanpercentile(gz, 15)) if ok.any() else None)
+    if floor is not None and n >= 6 and np.isfinite(t).all():
+        # sharp climbs along the outline (over about a metre) mark where walls start and end
+        k = max(1, int(round(1.0 / spacing_m)))
+        jump = np.abs(np.roll(t, -k) - t) > JUMP_M * m
+        if jump.any():
+            # stretches between jumps that stay well above the floor are walls
+            idx = np.nonzero(jump)[0]
+            start = (idx[0] + k) % n
+            seg = np.zeros(n, int)
+            cur, sid = start, 0
+            for _ in range(n):
+                if jump[(cur - k) % n] and cur != start:
+                    sid += 1
+                seg[cur] = sid
+                cur = (cur + 1) % n
+            for s_ in np.unique(seg):
+                mem = seg == s_
+                if np.median(t[mem]) > floor + RAISED_M * m:
+                    wall |= mem
+    walled = float(wall.mean()) if n else 0.0
+    keep = ok & ~wall
+    if keep.sum() < 3:                                          # (walls all round: nothing better to go on)
+        keep = ok
+    return {"xy": P[keep], "z": gz[keep], "walled": walled, "wall": wall, "all_xy": P, "floor": floor}
+
+
 def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
     """{"points": [{i, x, y, z, ground, dz, dz_m, status, move}], "ok", "high", "low", "unknown", "shared",
     "worst_m"} for one pile's outline on ``surface`` (core.surface.Surface). ``others``: the other piles'

@@ -262,12 +262,19 @@ def steady_ground(xy, z, unit_m: float = 1.0):
 
 WALL_ABOVE_M = 0.5      # a toe this far above the ground around it is on a wall, not at the pile's foot
 WALLED_SHARE = 0.15     # ... and this much of the outline like that: measure from the ground (Automatic)
+WALLED_MAX = 0.85       # above all the way round there is no opening: the outline sits up the pile, not against walls
+
+
+def _bunker(walled: float) -> bool:
+    return WALLED_SHARE <= walled < WALLED_MAX
 
 
 def _ground(surface, poly, others, unit_m):
-    from .groundcheck import ground_along
-    gxy, gz = ground_along(surface, list(poly.exterior.coords), others or ())
-    return steady_ground(gxy, gz, unit_m)
+    """(xy, z) of the floor at the pile's open stretches (not along walls), and the share on walls."""
+    from .groundcheck import floor_along
+    f = floor_along(surface, list(poly.exterior.coords), others or ())
+    xy, z = steady_ground(f["xy"], f["z"], unit_m)
+    return xy, z, f["walled"]
 
 
 def walled_share(txy, tz, gxy, gz, unit_m: float = 1.0) -> float:
@@ -350,10 +357,10 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
         else:
             # up against walls (a bunker) or a structure: the outline runs along their tops, not the ground
             ground = _ground(surface, poly, others, u)
-            method = "ground" if walled_share(toe_xy, toe_z, *ground, u) >= WALLED_SHARE else choose_base(txy, tz, u)
+            method = "ground" if _bunker(ground[2]) else choose_base(txy, tz, u)
         res.method, res.auto = method, True
     if method == "ground":
-        gxy, gz = ground or _ground(surface, poly, others, u)
+        gxy, gz, walled = ground or _ground(surface, poly, others, u)
         if len(gz) < 3:
             raise ValueError("No ground around this pile to measure it from (pick another base)")
         txy, tz = gxy, gz
@@ -362,7 +369,15 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     base = np.full(z.shape, np.nan)
     px, py = xs[mask], ys[mask]
     sys_sigma_m = 0.0
-    if method in ("tin", "ground"):
+    if method == "ground" and _bunker(walled):
+        # walls: the floor is only seen across the opening; carry it back under the pile from there
+        b = np.empty(len(px))
+        for i in range(0, len(px), 20000):
+            d2 = (px[i:i + 20000, None] - txy[None, :, 0]) ** 2 + (py[i:i + 20000, None] - txy[None, :, 1]) ** 2
+            w = 1.0 / (d2 + (cell * 0.5) ** 2) ** 1.5
+            b[i:i + 20000] = (w * tz[None, :]).sum(1) / w.sum(1)
+        base[mask] = b
+    elif method in ("tin", "ground"):
         lin = LinearNDInterpolator(txy, tz)
         b = lin(px, py)
         bad = np.isnan(b)

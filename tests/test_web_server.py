@@ -152,7 +152,7 @@ def test_3d_terrain_and_toe_check(site):
     st, g = c("/api/groundcheck?id=" + q)
     assert st == 200 and str(pid) in g["piles"]
     r = g["piles"][str(pid)]
-    assert r["ok"] + r["high"] + r["low"] + r["unknown"] == len(r["points"])
+    assert r["ok"] + r["high"] + r["low"] + r["unknown"] + r.get("shared", 0) + r.get("wall", 0) == len(r["points"])
     st, sv2 = c("/api/pile/snap-toes", {"id": sid, "pile": pid})
     assert st == 200 and "moved" in sv2
     st, js = c("/view3d.js")

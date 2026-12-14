@@ -120,3 +120,42 @@ def test_bunker_walls_are_not_the_ground(tmp_path):
     r = GC.check_pile(srf, poly)
     assert r["wall"] + r["high"] >= 1
     srf.close()
+
+
+def _walled_pile(tmp_path, walls):
+    """A pile heaped against `walls` (any of "north", "east"); behind the east wall a ramp climbs away
+    from the floor, which must not be taken for the ground."""
+    cell = 0.1
+    n = 600
+    xs = (np.arange(n) + 0.5) * cell
+    X, Y = np.meshgrid(xs, 60 - xs)
+    floor = 10.0 + 0.01 * X
+    z = floor.copy()
+    ramp = (X > 40.15) & (Y > 10) & (Y < 50)
+    z = np.where(ramp, floor + 2.0 + 0.15 * (X - 40), z)                    # ramp up behind the east wall
+    inside = (X > 20) & (X < 40) & (Y > 20) & (Y < 40)
+    hx = 0.6 * (X - 20) if "east" in walls else 0.6 * np.minimum(X - 20, 40 - X)
+    hy = 0.6 * (40 - Y) if "north" not in walls else 0.6 * (Y - 20)
+    pile = np.clip(np.minimum(3.0, np.minimum(hx, hy)), 0, None)
+    z = np.where(inside, floor + pile, z)
+    wall = np.zeros_like(z, bool)
+    if "north" in walls:
+        wall |= (np.abs(Y - 40) < 0.15) & (X > 19.85) & (X < 40.15)
+    if "east" in walls:
+        wall |= (np.abs(X - 40) < 0.15) & (Y > 19.85) & (Y < 40.15)
+    z = np.where(wall, floor + 3.2, z)
+    p = os.path.join(tmp_path, "dsm.tif")
+    write_geotiff(p, z, from_origin(0, 60, cell, cell), "EPSG:32615")
+    true_v = float(((z - floor)[inside]).sum() * cell * cell)
+    return Surface(p), [(20.0, 40.0), (40.0, 40.0), (40.0, 20.0), (20.0, 20.0)], true_v
+
+
+@pytest.mark.parametrize("walls", [("east",), ("north", "east")])
+def test_pile_against_walls_with_a_ramp_behind(tmp_path, walls):
+    srf, poly, true_v = _walled_pile(tmp_path, walls)
+    auto = compute_volume(srf, poly, "auto")
+    assert auto.method == "ground"
+    assert abs(auto.cut_m3 - true_v) < 0.05 * true_v, (walls, auto.cut_m3, true_v)
+    f = GC.floor_along(srf, poly)
+    assert abs(f["floor"] - 10.3) < 0.3                                      # the floor out front, not the ramp
+    srf.close()

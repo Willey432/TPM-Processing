@@ -223,7 +223,11 @@ on, so a base made from the outline loses a large part of the volume. **Automati
 an outline (15% or more) sits well above the ground just outside it (on bunker walls, or against a
 structure) and measures that pile down to **the ground around it** instead: the yard level at the bunker's
 open front. Ground readings well off the yard's general level (a ditch or drain beside the bunkers, a road
-below a back wall) are left out. Toe points on a wall show brown ("on a wall or structure") and are not
+below a back wall) are left out. Only the ground straight out of the opening counts: stretches of the
+outline on a wall, or behind one where the land rises (a ramp, a bank, another level), are treated purely as
+the pile's edge, and the floor under the whole pile is carried in from the open side. This works the same
+for a pile against one wall, two walls (a corner) or three (a bunker). An outline that sits above the
+ground all the way round has no opening; that is a toe drawn up the pile, not walls, so it is measured as usual. Toe points on a wall show brown ("on a wall or structure") and are not
 flagged to move. (The outline on the wall tops still includes the walls' own concrete inside it: draw it
 along the walls' inner faces for the closest volume.)
 
