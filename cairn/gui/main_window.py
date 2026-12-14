@@ -143,6 +143,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.proj_label.setObjectName("projlabel")
         self.proj_label.setWordWrap(True)
         sl.addWidget(self.proj_label)
+        # the version, and updates: always in view (also Help › Check for updates)
+        self.update_btn = QtWidgets.QToolButton()
+        self.update_btn.setObjectName("updatebtn")
+        self.update_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        self.update_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.update_btn.setText(f"Check for updates\nVersion {__version__}")
+        self.update_btn.setToolTip("Check GitHub for a newer version of " + APP_NAME)
+        self.update_btn.clicked.connect(lambda: self.check_updates())
+        sl.addWidget(self.update_btn)
         hl.addWidget(side)
         self.stack = QtWidgets.QStackedWidget()
         hl.addWidget(self.stack, 1)
@@ -299,8 +308,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _offer_update(self, info, path):
         """Downloaded in the background: it installs by itself when TPM Processing is closed (nothing to
-        click, no browser download). Help › Check for updates installs it straight away."""
+        click, no browser download). The sidebar's button (or Help › Check for updates) installs it now."""
         self._pending_update = (info, path)
+        self.update_btn.setText(f"⬆  Install version {info['version']}")
+        self.update_btn.setToolTip(f"Version {info['version']} is downloaded: install it now, or it installs by "
+                                   f"itself when you close {APP_NAME}.")
+        self.update_btn.setProperty("ready", True)
+        self.update_btn.style().unpolish(self.update_btn)
+        self.update_btn.style().polish(self.update_btn)
         self.state.status.emit(f"Version {info['version']} is downloaded: it installs by itself when you close "
                                f"{APP_NAME}.")
 
@@ -313,29 +328,26 @@ class MainWindow(QtWidgets.QMainWindow):
         return False
 
     def check_updates(self):
+        """Check GitHub for a newer version now, show it coming down, and offer to install it."""
         from ..core import releases
+        from .updates import UpdateDialog
         if not releases.installed():
             QtWidgets.QMessageBox.information(
-                self, APP_NAME, "This copy runs from its program folder: update it with the update zip. "
-                                "Installed copies (the Windows setup or the Mac app) update themselves from GitHub.")
+                self, APP_NAME, f"This copy ({__version__}) runs from its program folder: update it with the update "
+                                "zip. Installed copies (the Windows setup or the Mac app) update themselves from "
+                                "GitHub.")
             return
         if not releases.get_token():
             self.set_update_token()
             if not releases.get_token():
                 return
-        msg = self.updater.check()
-        if getattr(self, "_pending_update", None):
-            if QtWidgets.QMessageBox.question(
-                    self, APP_NAME, f"Version {self._pending_update[0]['version']} is ready.\n\nInstall it now? "
-                                    f"{APP_NAME} closes and opens again in about a minute (your survey is "
-                                    "saved first). Otherwise it installs when you close it.") \
-                    == QtWidgets.QMessageBox.Yes:
-                self._relaunch_after_update = True
-                if not self.close():
-                    self._relaunch_after_update = False
-            return
-        if not self.updater.ready:
-            QtWidgets.QMessageBox.information(self, APP_NAME, msg)
+        dlg = UpdateDialog(self.updater, self, pending=getattr(self, "_pending_update", None))
+        self._update_dlg = dlg                    # (kept: a download carries on if the window is closed)
+        dlg.exec()
+        if dlg.install_now and getattr(self, "_pending_update", None):
+            self._relaunch_after_update = True
+            if not self.close():
+                self._relaunch_after_update = False
 
     def set_update_token(self):
         from ..core import releases

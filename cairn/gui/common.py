@@ -216,6 +216,9 @@ QLabel#projlabel {{ color: {c['nav_muted']}; padding: 10px 16px; font-size: {fs 
 QToolButton#userbtn {{ text-align: left; color: {c['nav_text']}; background: transparent; border: none; border-radius: 8px; padding: 6px 12px; margin: 0 6px; font-weight: 600; }}
 QToolButton#userbtn:hover {{ background: {c['nav_hover']}; }}
 QToolButton#userbtn::menu-indicator {{ image: none; }}
+QToolButton#updatebtn {{ text-align: left; color: {c['nav_muted']}; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; margin: 0 6px; font-size: {fs - 1}pt; }}
+QToolButton#updatebtn:hover {{ background: {c['nav_hover']}; color: {c['nav_text']}; }}
+QToolButton#updatebtn[ready="true"] {{ background: {c['accent']}; color: {c['accent_ink']}; font-weight: 600; }}
 QListWidget#nav {{ background: transparent; border: none; color: {c['nav_text']}; font-size: {fs + 0.5}pt; outline: 0; padding: 0 8px; }}
 QListWidget#nav::item {{ padding: 7px 8px; border-radius: 8px; margin: 1px 0; border: none; }}
 QListWidget#nav::item:selected {{ background: {c['nav_selected']}; color: #ffffff; }}

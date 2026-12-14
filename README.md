@@ -316,6 +316,14 @@ give each one a read-only GitHub token once (github.com > Settings > Developer s
 *GitHub access token…*. The Server app installs an update by itself when it isn't busy; the laptop app asks
 first. *Update server…* (laptop) and *Update the server* (phone) then just make the server check now.
 
+**Checking for updates on the laptop:** click **Check for updates** at the bottom of the sidebar, under your
+name; it shows the version you have. (It is also in *Help > Check for updates*.) A window shows the check
+and the download as it comes down, and the rest of TPM Processing keeps working meanwhile. If there is a
+newer version, choose **Install now** (it saves your survey, closes, and opens again in about a minute) or
+**Later** (it installs by itself the next time you close TPM Processing). A version found by the check every
+few hours turns the sidebar button into **Install version …**. On a Mac, if a newer version is out but
+GitHub hasn't built its Mac app yet, the window says so rather than calling your copy up to date.
+
 **Moving the server from processing_server.bat to the Server app:** run the Server setup on the server PC
 (it asks for administrator rights once, for the firewall). It takes over port 8765 from the old background
 copy and stops it starting at sign-in; NodeODM keeps its token and tasks.

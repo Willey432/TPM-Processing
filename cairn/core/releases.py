@@ -94,7 +94,9 @@ def _session(token: str):
 
 
 def latest(kind: str = "app", token: str | None = None, repo: str = REPO, mac: bool | None = None) -> dict:
-    """The newest release's installer for ``kind`` ("app" or "server"): {version, name, url, size}."""
+    """The newest release's installer for ``kind`` ("app" or "server"): {version, name, url, size, newest}.
+    ``newest`` is the newest release's own version: newer than ``version`` when its installer for this
+    computer isn't built yet (an earlier release's is given then)."""
     token = get_token() if token is None else token
     if not token:
         raise UpdateError("Add a GitHub access token first (Updates > GitHub access token…).")
@@ -120,6 +122,7 @@ def latest(kind: str = "app", token: str | None = None, repo: str = REPO, mac: b
                         "url": a["url"], "size": int(a.get("size") or 0)}
         return None
 
+    newest = str(r.json().get("tag_name") or "").lstrip("v")
     got = pick(r.json())
     if got is None:          # the newest release has no installer for this computer (yet): an earlier one
         try:
@@ -134,6 +137,7 @@ def latest(kind: str = "app", token: str | None = None, repo: str = REPO, mac: b
             got = None
     if got is None:
         raise UpdateError(f"No release has a {prefix}…{arch}{ext} yet (GitHub may still be building it).")
+    got["newest"] = newest or got["version"]
     return got
 
 
@@ -234,8 +238,10 @@ class AutoUpdater:
         self.every_s = every_s
         self.ready: tuple | None = None
         self.last = ""
+        self.state = ""            # after a check: current, waiting, ready, no_token or error
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._lock = threading.Lock()          # (the check now and then, and one asked for, never at once)
 
     def start(self, first_delay: float = 60.0):
         threading.Thread(target=self._loop, args=(first_delay,), daemon=True, name="tpm-autoupdate").start()
@@ -250,22 +256,37 @@ class AutoUpdater:
             self.check()
             self._wake.wait(self.every_s)
 
-    def check(self) -> str:
-        """One check. Returns a sentence for the person."""
+    def check(self, progress=None) -> str:
+        """One check (``progress(got, total)`` while a new version downloads). Returns a sentence for the
+        person; ``state`` says what came of it."""
+        with self._lock:
+            return self._check(progress)
+
+    def _check(self, progress) -> str:
+        where = "Mac" if IS_MAC and self.kind != "server" else "computer"
         if not get_token():
+            self.state = "no_token"
             self.last = "Automatic updates are off: add a GitHub access token."
         else:
             try:
                 info = latest(self.kind)
-                if not newer(info["version"], self.current):
-                    self.last = f"Up to date ({self.current})."
-                else:
+                if newer(info["version"], self.current):
                     self.on_status(f"Downloading version {info['version']}…")
-                    path = download(info)
+                    path = download(info, progress=progress)
                     self.ready = (info, path)
+                    self.state = "ready"
                     self.last = f"Version {info['version']} is ready to install."
                     self.on_ready(info, path)
+                elif newer(info.get("newest", ""), self.current):
+                    self.state = "waiting"
+                    self.last = (f"Version {info['newest']} is out, but its installer for this {where} isn't ready "
+                                 f"yet (GitHub builds it after the release; it tries again by itself). You have "
+                                 f"{self.current}, the newest one for this {where} so far.")
+                else:
+                    self.state = "current"
+                    self.last = f"You have the newest version ({self.current})."
             except Exception as exc:  # noqa: BLE001
+                self.state = "error"
                 self.last = f"Couldn't check for updates: {exc}"
         self.last += f" (checked {time.strftime('%H:%M')})"
         self.on_status(self.last)
