@@ -828,6 +828,13 @@ class ProjectsPage(QtWidgets.QWidget):
         return tuple(v) if v is not None else None
 
     def _fill_tree(self):
+        self.tree.setUpdatesEnabled(False)        # the new list appears in one go, not cleared then filled
+        try:
+            self._fill_tree_now()
+        finally:
+            self.tree.setUpdatesEnabled(True)
+
+    def _fill_tree_now(self):
         u = display_units()
         t = self.tree
         expanded = set()

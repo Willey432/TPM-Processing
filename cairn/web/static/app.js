@@ -232,15 +232,30 @@ async function route() {
   const main = $("#main");
   main.classList.toggle("full", view === "survey");
   if (view === "survey") return openSurvey(rest.join("/"));
-  main.innerHTML = `<div class="muted">Loading…</div>`;
-  try {
-    if (!S.surveys.length || view !== "projects" || !rest.length) await loadSurveys();
+  const show = () => {
     if (view === "projects") viewProjects(rest);
     else if (view === "reports") viewReports();
     else if (view === "send") viewSend();
     else viewStatus();
-  } catch (e) { if (e.code !== 401) main.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  };
+  const at = location.hash;
+  if (S.surveys.length) {
+    // Show what we already have straight away, then quietly bring it up to date: no blank "Loading…" between
+    // pages. Only redrawn if something actually changed (and the person hasn't moved on).
+    show();
+    const was = JSON.stringify(S.surveys);
+    try {
+      await loadSurveys();
+      if (location.hash === at && !MAP.on && JSON.stringify(S.surveys) !== was) keepScroll(show);
+    } catch (e) { /* the page shown is still right enough; tries again next time */ }
+    return;
+  }
+  if (!main.children.length) main.innerHTML = `<div class="muted">Loading…</div>`;
+  try { await loadSurveys(); if (location.hash === at) show(); }
+  catch (e) { if (e.code !== 401) main.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
+
+function keepScroll(fn) { const y = window.scrollY, m = $("#main").scrollTop; fn(); window.scrollTo(0, y); $("#main").scrollTop = m; }
 
 async function loadSurveys(fresh) { S.surveys = (await api("/api/surveys" + (fresh ? "?fresh=1" : ""))).surveys; }
 const place = (s) => [s.customer, s.site].filter(Boolean).join(" · ") || s.name;
@@ -282,7 +297,7 @@ function viewStatus() {
   if (S.surveys.some((s) => s.live)) S.statusTimer = setTimeout(async () => {
     if (location.hash.replace("#", "") !== "status" && location.hash !== "") return;
     if (document.hidden || MAP.on) return;
-    try { await loadSurveys(); if (!MAP.on) viewStatus(); } catch (e) { /* tries again next time */ }
+    try { const was = JSON.stringify(S.surveys); await loadSurveys(); if (!MAP.on && JSON.stringify(S.surveys) !== was) keepScroll(viewStatus); } catch (e) { /* tries again next time */ }
   }, 20000);
 }
 
@@ -914,8 +929,8 @@ function renderPanel() {
     ${sv.map ? `<h2>Send an example</h2><div class="card small">Save this survey's surface, photo map and pile outlines as one zip
       file (to the Files app), then attach it where you were asked for it.
       <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
-        <a class="btn" href="/api/sample?id=${encodeURIComponent(sv.id)}" download>Whole site</a>
-        ${q ? `<a class="btn" href="/api/sample?id=${encodeURIComponent(sv.id)}&pile=${q.id}" download>Around ${esc(q.name)}</a>` : ""}</div></div>` : ""}
+        <button class="btn" data-sample="/api/sample?id=${encodeURIComponent(sv.id)}">Whole site</button>
+        ${q ? `<button class="btn" data-sample="/api/sample?id=${encodeURIComponent(sv.id)}&pile=${q.id}">Around ${esc(q.name)}</button>` : ""}</div></div>` : ""}
     <div class="row" style="margin-top:14px"><button class="btn" id="preproc" style="flex:1" ${sv.reprocessing ? "disabled" : ""}>Point cloud doesn't look right? Process again…</button></div>
     ${sv.reports.length ? `<h2>Report files</h2><div class="card files">${sv.reports.map((f) => `<a href="#" data-file="${esc(sv.id)}" data-name="${esc(f)}">${esc(f)}</a>`).join("")}
       <div class="row" style="margin-top:8px">${sv.sent.sent_on ? `<span class="muted small">Sent by ${esc(sv.sent.by || "?")}, ${esc(new Date(sv.sent.sent_on).toLocaleDateString())}</span>` : '<button class="btn" id="psent">Mark sent</button>'}</div></div>` : ""}
@@ -923,6 +938,7 @@ function renderPanel() {
     ${sv.history.length ? `<table class="t hist small"><tbody>${sv.history.slice(0, 15).map((e) => `<tr><td>${esc(whenText(e.when))}</td><td><b>${esc(e.who)}</b> · ${esc(LABELS[e.what] || e.what)}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Nothing yet.</div>'}`;
   void st;
   $("#pdone").onclick = () => change("/api/done", { on: !done }, done ? "Reopening…" : "Saving…");
+  document.querySelectorAll("[data-sample]").forEach((b) => b.onclick = () => saveSample(b.dataset.sample));
   $("#preproc").onclick = async () => {
     const r = await sheet("Process again", `<p>The server makes the point cloud, surface and map again from this survey's photos.
       The ones you see now stay until the new ones are ready (a while: like the first time, or longer).</p>
@@ -1157,6 +1173,37 @@ async function openFile(id, name) {
   } catch (err) {
     body.innerHTML = `<div class="err" style="padding:24px">${esc(err.message || String(err))}</div>`;
   }
+}
+
+// The example zip goes to the phone's share sheet (Save to Files, Mail…) so the portal stays open behind it.
+// Opening the zip's address directly leaves an iPhone home-screen app stuck on a file preview with no way back.
+async function saveSample(url) {
+  const d = busy("Making the zip…");
+  let blob, name = "sample.zip";
+  try {
+    const r = await fetch(url, { credentials: "same-origin" });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Couldn't make the zip.");
+    const m = /filename="?([^";]+)"?/.exec(r.headers.get("Content-Disposition") || "");
+    if (m) name = m[1];
+    blob = await r.blob();
+  } catch (e) { d(); return toast(e.message); }
+  d();
+  const file = new File([blob], name, { type: "application/zip" });
+  const plain = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
+  // iPhones only open the share sheet straight from a tap, so the zip waits here for one
+  const share = () => {
+    if (navigator.canShare && navigator.canShare({ files: [file] }))
+      navigator.share({ files: [file], title: name }).catch((e) => { if (e.name !== "AbortError") plain(); });
+    else plain();
+  };
+  sheet("The zip is ready", `<p>${esc(name)} · ${(blob.size / 1e6).toFixed(1)} MB</p>
+    <p class="muted small">Choose <b>Save to Files</b>, then attach it where you were asked for it.</p>`,
+    [["Close", null], ["Save or send…", share, "primary"]]);
 }
 
 // back on the Status page after the phone was locked or another app was used: show where things are now

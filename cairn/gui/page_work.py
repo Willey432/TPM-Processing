@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from datetime import datetime
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -61,6 +62,17 @@ def _note_survey(note: dict):
     return SurveyInfo(path=note.get("path", ""), name=name,
                       customer=note.get("customer") or (parts[0] if len(parts) > 2 else ""),
                       site=site, date=day[:10])
+
+
+@contextmanager
+def frozen(w):
+    """Rebuild a page without it being painted half-done: the new contents appear in one go."""
+    top = w.window()
+    top.setUpdatesEnabled(False)
+    try:
+        yield
+    finally:
+        top.setUpdatesEnabled(True)
 
 
 class _WorkBase(QtWidgets.QWidget):
@@ -288,6 +300,10 @@ class StatusPage(_WorkBase):
         if sig == self._sig:
             return
         self._sig = sig
+        with frozen(self):
+            self._rebuild(groups)
+
+    def _rebuild(self, groups):
         for key, _t, _sts, page, _tip in self.COLUMNS:
             fr, n, bl = self.cols[key]
             fr.setStyleSheet(f"QFrame#boardcol {{ background:{T['surface']}; border:1px solid {T['border']}; "
@@ -468,6 +484,14 @@ class ReportsPage(_WorkBase):
                 continue
             rows.append((G.report_time(s.path), st, s, G.report_files(s.path)))
         rows.sort(key=lambda r: r[0], reverse=True)
+        sig = (T.get("surface"), sel_path, tuple((t, st, s.path, s.mtime, tuple(f), repr(G.sent_info(s.path))) for t, st, s, f in rows))
+        if sig == getattr(self, "_rsig", None):
+            return                       # nothing changed: leave the table as it is (no flicker)
+        self._rsig = sig
+        with frozen(self):
+            self._fill(rows, sel_path)
+
+    def _fill(self, rows, sel_path):
         self.rows = rows
         self.table.setRowCount(len(rows))
         for r, (t, st, s, files) in enumerate(rows):

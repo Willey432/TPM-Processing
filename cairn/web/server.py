@@ -592,7 +592,9 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "font/otf"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
-        self._send(200, data, ctype, {"Cache-Control": "no-cache"})
+        # Fonts never change between versions: keep them, so text never blanks out while they are fetched again.
+        cache = "public, max-age=31536000, immutable" if f.endswith(".otf") else "no-cache"
+        self._send(200, data, ctype, {"Cache-Control": cache})
 
 
 def theme_css() -> str:
