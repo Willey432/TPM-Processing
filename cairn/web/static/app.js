@@ -1045,9 +1045,10 @@ async function open3D(pileId) {
   const q = sv.piles.find((p) => p.id === pileId);
   const v = h(`<div class="viewer v3d"><div class="vhead">
       <button class="btn" id="v3close">‹ Close</button><div class="vname">${esc(q ? q.name : place(sv))} · 3D</div>
-      ${q ? '<button class="btn" id="v3all">Whole site</button>' : ""}</div>
+      ${q ? '<button class="btn hidden" id="v3undo">Undo</button><button class="btn primary hidden" id="v3save">Save outline</button><button class="btn" id="v3all">Whole site</button>' : ""}</div>
     <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div></div>
     <div class="v3legend small">${["ok", "high", "low", "shared"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
+    ${q && !readOnly() ? '<div class="v3tip small">Drag the outline\'s points over the surface to move them; one finger elsewhere turns the view.</div>' : ""}
     <div class="v3info hidden"></div></div>`);
   document.body.appendChild(v);
   V3.el = v;
@@ -1061,11 +1062,26 @@ async function open3D(pileId) {
     if (!MAP.gc) await loadGround();
     if (V3.el !== v) return;
     body.innerHTML = "";
-    V3.view = await mod.open3d(body, { terrain, check: MAP.gc, piles: sv.piles, sel: pileId,
+    let edited = null;
+    if (q) {
+      $("#v3undo", v).onclick = () => open3D(pileId);
+      $("#v3save", v).onclick = async () => {
+        if (!edited) return;
+        const poly = edited;
+        close3D();
+        if (await change("/api/pile", { pile: q.id, polygon: poly }, "Working out the volume…")) {
+          MAP.gc = null;
+          toast("Outline saved");
+          open3D(q.id);
+        }
+      };
+    }
+    V3.view = await mod.open3d(body, { terrain, check: MAP.gc, piles: sv.piles, sel: pileId, editable: !!q && !readOnly(),
+      onEdit: (poly) => { edited = poly; $("#v3save", v).classList.remove("hidden"); $("#v3undo", v).classList.remove("hidden"); $("#v3all", v).classList.add("hidden"); },
       onPick: (d) => {
         if (!d) { info.classList.add("hidden"); return; }
         const t = d.point;
-        info.innerHTML = `<b>${esc(d.pile.name)}</b>, point ${t.i + 1}: <span style="color:${TOE_CSS[t.status]}">●</span> ${esc(offText(t))}`
+        info.innerHTML = `<b>${esc(d.pile.name)}</b>, point ${t.i + 1}: <span style="color:${TOE_CSS[t.status] || "#9a9a9a"}">●</span> ${esc(t.status === "moved" ? "moved: save the outline to check it against the ground" : offText(t))}`
           + (t.move && (t.status === "high" || t.status === "low") ? ` <button class="btn small" id="v3snap">Move flagged points</button>` : "");
         info.classList.remove("hidden");
         const b = $("#v3snap", info);

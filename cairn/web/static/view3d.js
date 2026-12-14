@@ -12,7 +12,7 @@ function decode(b64) {
   return new Float32Array(u.buffer);
 }
 
-export async function open3d(host, { terrain, check, piles, sel, lengthName, mPerLength, onPick }) {
+export async function open3d(host, { terrain, check, piles, sel, editable, lengthName, mPerLength, onPick, onEdit }) {
   let raf = 0;
   const [x0, y0, x1, y1] = terrain.bounds, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   const z = decode(terrain.z), base = terrain.zmin;
@@ -43,7 +43,8 @@ export async function open3d(host, { terrain, check, piles, sel, lengthName, mPe
       t.colorSpace = THREE.SRGBColorSpace; mat.map = t; mat.color.set(0xffffff); mat.needsUpdate = true; draw();
     });
   }
-  scene.add(new THREE.Mesh(geo, mat));
+  const surface = new THREE.Mesh(geo, mat);
+  scene.add(surface);
 
   // height of the surface under a point (for outlines)
   const cell = [(x1 - x0) / (terrain.cols - 1), (y1 - y0) / (terrain.rows - 1)];
@@ -57,6 +58,8 @@ export async function open3d(host, { terrain, check, piles, sel, lengthName, mPe
   const dots = [];
   const r = Math.max(span / 160, 0.15 / (terrain.unit_m || 1));
   const ball = new THREE.SphereGeometry(r, 16, 12);
+  const W2 = (v) => [v.x + cx, cy - v.z];                       // a point in the scene -> map coordinates
+  let edit = null;                                               // the selected pile's outline, to move
   for (const p of piles) {
     const inBox = p.polygon.some(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
     if (!inBox) continue;
@@ -66,19 +69,100 @@ export async function open3d(host, { terrain, check, piles, sel, lengthName, mPe
       new THREE.LineBasicMaterial({ color: p.id === sel ? 0xffffff : new THREE.Color(p.color), depthTest: false }));
     line.renderOrder = 2; scene.add(line);
     const res = check && check.piles[String(p.id)];
-    if (!res) continue;
-    for (const t of res.points) {
+    const byI = {};
+    for (const t of (res ? res.points : [])) byI[t.i] = t;
+    if (p.id === sel && editable) {
+      // every corner of the selected pile's outline can be dragged over the surface
+      edit = { pile: p, line, handles: [], changed: false };
+      p.polygon.forEach(([x, y], i) => {
+        const t = byI[i];
+        const m = new THREE.Mesh(ball, new THREE.MeshLambertMaterial({ color: COLORS[t ? t.status : "unknown"] || COLORS.unknown }));
+        m.position.copy(P(x, y, zAt(x, y)));
+        m.userData = { pile: p, point: t || { i, x, y, status: "unknown", dz_m: null }, i };
+        scene.add(m); dots.push(m); edit.handles.push(m);
+      });
+      continue;
+    }
+    for (const t of (res ? res.points : [])) {
       const m = new THREE.Mesh(ball, new THREE.MeshLambertMaterial({ color: COLORS[t.status] || COLORS.unknown }));
       m.position.copy(P(t.x, t.y, t.z));
       m.userData = { pile: p, point: t };
       scene.add(m); dots.push(m);
     }
   }
+  const redrawLine = () => {
+    const pts = edit.handles.map((h) => h.position.clone().add(new THREE.Vector3(0, lift, 0)));
+    pts.push(pts[0].clone());
+    edit.line.geometry.dispose();
+    edit.line.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  };
 
   // camera: looking down at an angle on the selected pile, or the whole area
   const target = new THREE.Vector3(0, ((terrain.zmax + base) / 2 - base) * ex * 0.5, 0);
   camera.position.set(target.x - span * 0.15, target.y + span * 0.75, target.z + span * 0.85);
-  const controls = new OrbitControls(camera, renderer.domElement);
+
+  function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; renderer.render(scene, camera); }); }
+
+  // which dot is under a finger: the nearest on screen, within reach of a fingertip
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  const cv = renderer.domElement;
+  const near = (e, list) => {
+    const b = cv.getBoundingClientRect();
+    let best = null, bd = 30;
+    for (const d of list) {
+      const q = d.position.clone().project(camera);
+      if (q.z > 1) continue;
+      const dist = Math.hypot(b.left + (q.x + 1) / 2 * b.width - e.clientX, b.top + (1 - q.y) / 2 * b.height - e.clientY);
+      if (dist < bd) { bd = dist; best = d; }
+    }
+    return best;
+  };
+  const onSurface = (e) => {
+    const b = cv.getBoundingClientRect();
+    ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObject(surface, false)[0];
+    return hit ? hit.point : null;
+  };
+
+  // dragging a corner of the outline (listened to before the camera's controls, which it then holds off)
+  let drag = null, fingers = 0;
+  cv.addEventListener("pointerdown", (e) => {
+    fingers++;
+    if (!edit || fingers > 1) { if (drag) { drag = null; controls.enabled = true; } return; }
+    const h = near(e, edit.handles);
+    if (!h) return;
+    drag = { h, id: e.pointerId, moved: false };
+    controls.enabled = false;
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const pt = onSurface(e);
+    if (!pt) return;
+    drag.h.position.copy(pt);
+    drag.moved = true;
+    redrawLine();
+    draw();
+  });
+  const up = (e) => {
+    fingers = Math.max(0, fingers - 1);
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    controls.enabled = true;
+    if (d.moved) {
+      edit.changed = true;
+      d.h.material.color.set(COLORS.unknown);                      // (judged again once saved)
+      d.h.userData.point = { i: d.h.userData.i, x: W2(d.h.position)[0], y: W2(d.h.position)[1], status: "moved", dz_m: null };
+      draw();
+      onEdit && onEdit(edit.handles.map((h) => W2(h.position)));
+    }
+  };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+
+  const controls = new OrbitControls(camera, cv);
   controls.target.copy(target);
   controls.enableDamping = false;
   controls.maxPolarAngle = Math.PI * 0.495;
@@ -86,23 +170,12 @@ export async function open3d(host, { terrain, check, piles, sel, lengthName, mPe
   controls.addEventListener("change", () => draw());
   controls.update();
 
-  function draw() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; renderer.render(scene, camera); }); }
-
-  // tapping a point (a tap, not a turn)
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  // tapping a point (a tap, not a turn or a drag)
   let down = null, picked = null;
-  renderer.domElement.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
-  renderer.domElement.addEventListener("pointerup", (e) => {
+  cv.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
+  cv.addEventListener("pointerup", (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 8) return;
-    const b = renderer.domElement.getBoundingClientRect();
-    ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1);
-    ray.setFromCamera(ndc, camera);
-    // easy to hit with a finger: take the dot nearest the ray within a few dot sizes
-    let best = null, bd = Infinity;
-    for (const d of dots) {
-      const dist = ray.ray.distanceToPoint(d.position);
-      if (dist < r * 4 && dist < bd) { bd = dist; best = d; }
-    }
+    const best = near(e, dots);
     if (picked) picked.scale.setScalar(1);
     picked = best;
     if (best) best.scale.setScalar(1.8);
@@ -120,6 +193,7 @@ export async function open3d(host, { terrain, check, piles, sel, lengthName, mPe
   void lengthName; void mPerLength;
   return {
     renderer, dots, camera,
+    outline() { return edit ? edit.handles.map((h) => W2(h.position)) : null; },
     close() { ro.disconnect(); controls.dispose(); renderer.dispose(); geo.dispose(); renderer.domElement.remove(); },
   };
 }

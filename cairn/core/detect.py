@@ -106,6 +106,86 @@ def _ortho_on_grid(ortho_path: str, g, crs) -> np.ndarray | None:
     return rgb
 
 
+TEX_SUB = 4                # the photo is read at this many pixels per grid cell, each way, for its texture
+TEX_SCORE = 4.0            # a cell this many spreads away from the pile's own colour/texture is not pile
+TEX_FLOORS = (0.012, 0.012, 10.0, 0.025)   # smallest spreads: chroma r, chroma g, brightness (0-255), texture
+TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
+
+
+def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | None:
+    """Per grid cell: colour (red and green share of the total), brightness and texture (how much the
+    brightness varies inside the cell, relative to it), from the orthomosaic read ``sub`` times finer.
+    (rows, cols, 4), NaN where there is no photo."""
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import from_bounds
+    rows, cols = g.data.shape
+    try:
+        with rasterio.open(ortho_path) as src:
+            if src.count < 3:
+                return None
+            ds = src if (crs is None or src.crs == crs) else WarpedVRT(src, crs=crs, resampling=Resampling.bilinear)
+            try:
+                x0, y0, x1, y1 = g.bounds
+                win = from_bounds(x0, y0, x1, y1, ds.transform)
+                arr = ds.read([1, 2, 3], window=win, out_shape=(3, rows * sub, cols * sub),
+                              resampling=Resampling.bilinear, boundless=True, fill_value=0).astype(np.float32)
+            finally:
+                if ds is not src:
+                    ds.close()
+    except Exception:  # noqa: BLE001
+        return None
+    a = arr.reshape(3, rows, sub, cols, sub)
+    tot = a.sum(axis=0)                                    # (rows, sub, cols, sub)
+    bright = tot / 3.0
+    empty = (tot <= 0).mean(axis=(1, 3)) > 0.5
+    s = tot.sum(axis=(1, 3)) + 1e-6
+    out = np.empty((rows, cols, 4), np.float32)
+    out[..., 0] = a[0].sum(axis=(1, 3)) / s
+    out[..., 1] = a[1].sum(axis=(1, 3)) / s
+    mb = bright.mean(axis=(1, 3))
+    out[..., 2] = mb
+    out[..., 3] = bright.std(axis=(1, 3)) / (mb + 10.0)
+    out[empty] = np.nan
+    return out
+
+
+def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
+                 keep_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+    """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
+    pile's own (learnt from well inside it) are left out, and so is anything only joined to the pile
+    through them. Returns (outline mask, share of it left out)."""
+    if tex is None or out.sum() < 20:
+        return out, 0.0
+    inner = ndimage.distance_transform_edt(out) * cell_m >= TEX_INSET_M
+    body = inner & core & np.isfinite(tex[..., 0])
+    if body.sum() < 25:
+        body = core & np.isfinite(tex[..., 0])
+    if body.sum() < 25:
+        return out, 0.0
+    f = tex[body]
+    med = np.median(f, axis=0)
+    spread = np.maximum(1.4826 * np.median(np.abs(f - med), axis=0), TEX_FLOORS)
+    score = np.max(np.abs(tex - med) / spread, axis=-1)
+    other = out & np.isfinite(score) & (score > TEX_SCORE)
+    other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
+    if not other.any():
+        return out, 0.0
+    trimmed = out & ~other
+    lab, n = ndimage.label(trimmed)
+    seed = (keep_from if keep_from is not None else body) & trimmed
+    keep = np.unique(lab[seed])
+    keep = keep[keep > 0]
+    if not keep.size:
+        return out, 0.0
+    trimmed = np.isin(lab, keep)
+    left = 1.0 - trimmed.sum() / max(out.sum(), 1)
+    if left > 0.6:                     # (most of it "different": the photo is no help here)
+        return out, 0.0
+    return trimmed, float(left)
+
+
 def classify_region(h_m, zr_m, mask, cell_m, rgb=None, slope_deg=None) -> tuple[str, str, dict]:
     """Decide whether one detected mound is a stockpile.
 
@@ -760,6 +840,13 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
             h = np.clip(h2, 0, None)
     if out is None:
         out = _ring_toe(seg, win, core, valid, others, h, zw, cm)
+    # one material: where the photo shows a different colour or texture, it is not this pile
+    tr = seg.g.transform @ Affine.translation(c0, r0)
+    tex_left = 0.0
+    if ortho_path and os.path.exists(ortho_path):
+        from .surface import Grid
+        tex = _ortho_texture(ortho_path, Grid(seg.z[win], tr, crs), crs)
+        out, tex_left = texture_trim(out, core, tex, cm)
     out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
     grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
     if grow > 0:
@@ -808,6 +895,9 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
             raise NoPileHere("Only uneven ground there: nothing stands up from it like a pile.")
     if off:
         note = "; ".join(t for t in (note, "it runs off the edge of the survey, so only part of it is measured") if t)
+    if tex_left >= 0.03:
+        note = "; ".join(t for t in (note, f"left out {round(100 * tex_left)}% that looked like a different material") if t)
+    met["texture_left_pct"] = round(100 * tex_left, 1)
     met["note"] = note
     met["off_survey"] = off
     return Candidate(coords, kind, why, area, met["height_m"], met["edge_height_m"], met["roughness_m"],

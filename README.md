@@ -216,6 +216,19 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+### One material: the outline stops where the material changes
+
+A stockpile is one material, so **Find piles** also looks at the photo map: it learns the pile's own colour
+and texture from well inside it, and where the ground at its foot looks different (another material, a
+concrete pad, fill, grass), that part is left out of the outline, even where the shape alone runs on. The
+suggestion says how much it left out. Works when the survey has its photo map.
+
+### Moving the outline in 3D on the phone
+
+In a pile's 3D view, drag the outline's points over the surface (one finger elsewhere turns the view, two
+pinch and move). **Save outline** keeps the change and works out the volume and the toe check again;
+**Undo** puts it back.
+
 ### Piles touching each other: one pile or two, and measured from the ground
 
 Where two piles run into each other, the outline between them sits up on the material, and a base made from
