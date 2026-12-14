@@ -417,7 +417,7 @@ def _survey_row(app: App, s, jobs) -> dict:
     from ..core import livestatus as LS
     note = app.live().get(os.path.normcase(os.path.abspath(s.path)))
     st = G.stage(s, G.job_status_for(jobs, s.path, app.live()))
-    return {"id": app.sid(s.path), "name": s.name, "customer": s.customer, "site": s.site,
+    row = {"id": app.sid(s.path), "name": s.name, "customer": s.customer, "site": s.site,
             "section": s.section_label, "date": s.date, "stage": st, "stage_label": G.LABEL.get(st, st),
             "tone": G.TONE.get(st, "muted"), "work": G.work_of(s), "work_label": G.WORKS.get(G.work_of(s), ""),
             "n_piles": len(s.piles), "n_images": s.n_images, "last": G.last_line(s),
@@ -425,6 +425,33 @@ def _survey_row(app: App, s, jobs) -> dict:
             "sent": G.sent_info(s.path),
             "live": LS.describe(note) if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING) else "",
             "live_progress": note.get("progress") if note and note.get("status") in LS.ACTIVE else None}
+    if not row["live"]:
+        _server_progress(app, s, row)
+    return row
+
+
+def _server_progress(app: App, s, row: dict):
+    """No device has said how this survey's run is going: ask this computer's own NodeODM (runs sent
+    from phones, or ones whose sender is switched off)."""
+    from ..core import collect as C
+    key = C.survey_key(s.path, [app.root] + list(getattr(app, "extra_roots", [])))
+    if not key:
+        return
+    for t in app.server_tasks():
+        if t.get("key") != key:
+            continue
+        if t["status"] == "processing":
+            mins = int(t.get("run_s") or 0) // 60
+            took = f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
+            row["live"] = f"Processing on {t.get('where') or 'the server'}: {t['progress']}% ({took} so far)"
+            row["live_progress"] = t["progress"]
+        else:
+            row["live"] = f"Waiting its turn on {t.get('where') or 'the server'}"
+        if row["stage"] == G.NEEDS_PROCESSING:
+            row["stage"] = G.PROCESSING if t["status"] == "processing" else G.QUEUED
+            row["stage_label"] = G.LABEL.get(row["stage"], row["stage"])
+            row["tone"] = G.TONE.get(row["stage"], "muted")
+        return
 
 
 def _pile_json(p, q) -> dict:

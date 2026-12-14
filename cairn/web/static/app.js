@@ -277,6 +277,13 @@ function viewStatus() {
     }
     board.appendChild(col);
   }
+  // keep the progress moving while something is being processed and this page is showing
+  clearTimeout(S.statusTimer);
+  if (S.surveys.some((s) => s.live)) S.statusTimer = setTimeout(async () => {
+    if (location.hash.replace("#", "") !== "status" && location.hash !== "") return;
+    if (document.hidden || MAP.on) return;
+    try { await loadSurveys(); if (!MAP.on) viewStatus(); } catch (e) { /* tries again next time */ }
+  }, 20000);
 }
 
 // ------------------------------------------------------------------ Projects (Customer › Site › Section › date)
@@ -1096,3 +1103,9 @@ async function openFile(id, name) {
     body.innerHTML = `<div class="err" style="padding:24px">${esc(err.message || String(err))}</div>`;
   }
 }
+
+// back on the Status page after the phone was locked or another app was used: show where things are now
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !MAP.on && (location.hash === "" || location.hash === "#status") && S.me)
+    loadSurveys().then(() => { if (!MAP.on) viewStatus(); }).catch(() => {});
+});

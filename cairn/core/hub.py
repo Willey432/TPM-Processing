@@ -332,7 +332,8 @@ def task_notes(jobs, server: str) -> list[dict]:
                     "status": "processing" if j.status == "running" else "queued",
                     "progress": round(overall_progress(j.progress)) if j.status == "running" else 0,
                     "device": j.sender or server, "where": server,
-                    "images": j.images, "from_server": True,
+                    "images": j.images, "from_server": True, "key": getattr(j, "key", ""),
+                    "run_s": getattr(j, "run_s", 0.0),
                     "updated": datetime.now().isoformat(timespec="seconds")})
     return out
 

@@ -157,3 +157,15 @@ def test_3d_terrain_and_toe_check(site):
     assert st == 200 and "moved" in sv2
     st, js = c("/view3d.js")
     assert st == 200
+
+
+def test_status_shows_progress_of_runs_on_the_server(site, monkeypatch):
+    from cairn.core import collect as C
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    app = site["srv"].app
+    key = C.survey_key(site["tpm"], [app.root])
+    monkeypatch.setattr(type(app), "server_tasks", lambda self: [
+        {"key": key, "status": "processing", "progress": 46, "run_s": 4500, "where": "SERVER"}])
+    s = c("/api/surveys")[1]["surveys"][0]
+    assert s["live_progress"] == 46 and "46%" in s["live"] and "1 h 15 min" in s["live"]
