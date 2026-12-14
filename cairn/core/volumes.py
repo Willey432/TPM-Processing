@@ -46,7 +46,7 @@ from .surface import Grid, Surface
 BASE_METHODS = {
     "auto": "Automatic (best fit for each pile)",
     "tin": "Toe TIN (triangulated toe)",
-    "ground": "Ground around the pile (for piles touching each other)",
+    "ground": "Ground around the pile (for bunkers and piles touching each other)",
     "plane": "Best-fit plane through toe",
     "median": "Level at the median of the toe's ground points",
     "mode": "Level at the mode of the toe's ground points",
@@ -237,6 +237,50 @@ def toe_mode(z, unit_m: float = 1.0, bin_m: float = MODE_BIN_M) -> float:
 TOUCH_M = 1.0          # piles closer than this (metres) touch: the line between them is up on the material
 
 
+GROUND_OFF_M = 0.5      # ground readings this far off the yard's general level around a pile are a ditch,
+                        # a drain or a road behind a wall, not the floor the pile stands on
+
+
+def steady_ground(xy, z, unit_m: float = 1.0):
+    """Leave out ground readings well off the yard's general level around the pile (a plane fitted to
+    them, ignoring the odd ones): a ditch or drain beside a bunker, or a road below a back wall."""
+    if len(z) < 8:
+        return xy, z
+    A = np.c_[np.ones(len(z)), xy[:, 0] - xy[:, 0].mean(), xy[:, 1] - xy[:, 1].mean()]
+    keep = np.ones(len(z), bool)
+    lim = GROUND_OFF_M / unit_m
+    for _ in range(6):
+        coef, *_ = np.linalg.lstsq(A[keep], z[keep], rcond=None)
+        res = z - A @ coef
+        mad = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
+        nk = np.abs(res) <= max(lim, 3 * mad)
+        if nk.sum() < max(4, 0.4 * len(z)) or np.array_equal(nk, keep):
+            break
+        keep = nk
+    return xy[keep], z[keep]
+
+
+WALL_ABOVE_M = 0.5      # a toe this far above the ground around it is on a wall, not at the pile's foot
+WALLED_SHARE = 0.15     # ... and this much of the outline like that: measure from the ground (Automatic)
+
+
+def _ground(surface, poly, others, unit_m):
+    from .groundcheck import ground_along
+    gxy, gz = ground_along(surface, list(poly.exterior.coords), others or ())
+    return steady_ground(gxy, gz, unit_m)
+
+
+def walled_share(txy, tz, gxy, gz, unit_m: float = 1.0) -> float:
+    """How much of the outline sits well above the ground just outside it (on bunker walls or against a
+    structure), 0..1."""
+    if len(gz) < 3 or len(tz) == 0:
+        return 0.0
+    d2 = ((txy[:, None, :] - gxy[None, :, :]) ** 2).sum(-1)
+    w = 1.0 / (d2 + 1e-6)
+    g = (w * gz[None, :]).sum(1) / w.sum(1)
+    return float(np.mean((tz - g) * unit_m > WALL_ABOVE_M))
+
+
 def touches(poly, others, dist) -> bool:
     """The outline is within ``dist`` of (or overlaps) another pile's outline."""
     for o in others or ():
@@ -299,12 +343,17 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.toe_rejected = int((~keep).sum())
     res.toe_roughness_m = rough_m
     txy, tz = toe_xy[keep], toe_z[keep]
+    ground = None
     if method == "auto":
-        method = "ground" if touches(poly, others, TOUCH_M / u) else choose_base(txy, tz, u)
+        if touches(poly, others, TOUCH_M / u):
+            method = "ground"
+        else:
+            # up against walls (a bunker) or a structure: the outline runs along their tops, not the ground
+            ground = _ground(surface, poly, others, u)
+            method = "ground" if walled_share(toe_xy, toe_z, *ground, u) >= WALLED_SHARE else choose_base(txy, tz, u)
         res.method, res.auto = method, True
     if method == "ground":
-        from .groundcheck import ground_along
-        gxy, gz = ground_along(surface, list(poly.exterior.coords), others or ())
+        gxy, gz = ground or _ground(surface, poly, others, u)
         if len(gz) < 3:
             raise ValueError("No ground around this pile to measure it from (pick another base)")
         txy, tz = gxy, gz

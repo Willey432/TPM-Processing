@@ -34,6 +34,7 @@ MAX_CELLS = 1600      # the grid read for one pile is at most this many cells a 
 
 OK, HIGH, LOW, UNKNOWN = "ok", "high", "low", "unknown"
 SHARED = "shared"     # on the line between two touching piles: it is meant to be up on the material
+WALL = "wall"         # up on a wall or against a structure: no ground just outside it to move it to
 TOUCH_M = 1.0         # a toe point this close to another pile's outline is on the line between them
 
 
@@ -212,11 +213,13 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
             if hit.size:
                 k = int(hit[0])
                 rec["move"] = [float(qx[k]), float(qy[k])]
+        if rec["status"] == HIGH and rec["move"] is None and rec["dz_m"] is not None and rec["dz_m"] > 0.5:
+            rec["status"] = WALL
         points.append(rec)
     out = {"points": points}
-    for s in (OK, HIGH, LOW, UNKNOWN, SHARED):
+    for s in (OK, HIGH, LOW, UNKNOWN, SHARED, WALL):
         out[s] = sum(1 for p in points if p["status"] == s)
-    judged = [abs(p["dz_m"]) for p in points if p["dz_m"] is not None and p["status"] != SHARED]
+    judged = [abs(p["dz_m"]) for p in points if p["dz_m"] is not None and p["status"] not in (SHARED, WALL)]
     out["worst_m"] = max(judged) if judged else None
     out["tol_m"] = tol_m
     return out

@@ -71,7 +71,7 @@ def test_toe_points_on_the_shared_line_are_not_flagged(tmp_path):
     assert r["high"] == 0 and r["low"] == 0, [p for p in r["points"] if p["status"] in ("high", "low")]
     assert r["shared"] >= 3
     alone = GC.check_pile(srf, a)
-    assert alone["high"] >= 3                                  # without knowing about the neighbour
+    assert alone["high"] + alone["wall"] >= 3                                  # without knowing about the neighbour
     srf.close()
 
 
@@ -90,4 +90,33 @@ def test_join_and_split(tmp_path):
     assert max(x for x, _ in one.polygon) <= 48.01 or min(x for x, _ in one.polygon) >= 47.99
     with pytest.raises(ValueError):
         p.split_pile(1, [(0.0, 0.0), (1.0, 1.0)])               # a line nowhere near it
+    srf.close()
+
+
+def test_bunker_walls_are_not_the_ground(tmp_path):
+    """A pile pushed into a three-sided concrete bunker: the outline runs along the wall tops, but the
+    pile stands on the bunker floor, level with its open front."""
+    cell = 0.1
+    n = 600
+    xs = (np.arange(n) + 0.5) * cell
+    X, Y = np.meshgrid(xs, 60 - xs)
+    floor = 10.0 + 0.01 * X
+    z = floor.copy()
+    inside = (X > 20) & (X < 40) & (Y > 20) & (Y < 40)
+    pile = np.clip(np.minimum(3.0, 0.6 * (X - 20)), 0, None)               # ramps up from the open west front
+    z = np.where(inside, floor + pile, z)
+    wall = (((np.abs(Y - 40) < 0.15) | (np.abs(Y - 20) < 0.15)) & (X > 20) & (X < 40.15)) | \
+           ((np.abs(X - 40) < 0.15) & (Y > 19.85) & (Y < 40.15))
+    z = np.where(wall, floor + 3.0, z)
+    p = os.path.join(tmp_path, "dsm.tif")
+    write_geotiff(p, z, from_origin(0, 60, cell, cell), "EPSG:32615")
+    srf = Surface(p)
+    poly = [(20.0, 40.0), (40.0, 40.0), (40.0, 20.0), (20.0, 20.0)]
+    true_v = float(((z - floor)[(X > 20) & (X < 40) & (Y > 20) & (Y < 40)]).sum() * cell * cell)
+    auto = compute_volume(srf, poly, "auto")
+    assert auto.method == "ground"
+    assert abs(auto.cut_m3 - true_v) < 0.05 * true_v, (auto.cut_m3, true_v)
+    assert compute_volume(srf, poly, "tin").cut_m3 < 0.85 * true_v       # from the wall tops: far too little
+    r = GC.check_pile(srf, poly)
+    assert r["wall"] + r["high"] >= 1
     srf.close()

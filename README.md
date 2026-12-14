@@ -216,6 +216,17 @@ The server has to have been started by processing_server.bat (or at sign-in), no
 TPM Processing window. Version 0.39 itself has to be installed on the server by hand once; every
 update after that can be sent this way.
 
+### Bunkers and walls
+
+A pile pushed into a concrete bunker has its outline along the wall tops, metres above the floor it stands
+on, so a base made from the outline loses a large part of the volume. **Automatic** now notices when much of
+an outline (15% or more) sits well above the ground just outside it (on bunker walls, or against a
+structure) and measures that pile down to **the ground around it** instead: the yard level at the bunker's
+open front. Ground readings well off the yard's general level (a ditch or drain beside the bunkers, a road
+below a back wall) are left out. Toe points on a wall show brown ("on a wall or structure") and are not
+flagged to move. (The outline on the wall tops still includes the walls' own concrete inside it: draw it
+along the walls' inner faces for the closest volume.)
+
 ### One material: the outline stops where the material changes
 
 A stockpile is one material, so **Find piles** also looks at the photo map: it learns the pile's own colour

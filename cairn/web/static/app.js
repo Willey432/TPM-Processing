@@ -986,14 +986,15 @@ document.addEventListener("click", (e) => {
   openFile(a.dataset.file, a.dataset.name);
 });
 window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); if (V3.el) close3D(true); });
-const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", shared: "#b07cf2", unknown: "#9a9a9a" };
-const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", shared: "on the line to the next pile", unknown: "no ground to compare" };
+const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", shared: "#b07cf2", wall: "#8a6d5a", unknown: "#9a9a9a" };
+const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", shared: "on the line to the next pile", wall: "on a wall or structure", unknown: "no ground to compare" };
 
 // how far a toe point is off the ground, in the survey's length unit (feet or metres)
 function offText(t) {
   if (t.dz_m == null) return "no ground nearby to compare";
   const u = MAP.sv.units || {}, k = u.m_per_length || 1, name = u.length || "m";
   const v = Math.abs(t.dz_m) / k;
+  if (t.status === "wall") return `on a wall or structure, ${(t.dz_m / k).toFixed(2)} ${name} above the ground (the volume is measured down to the ground, not from here)`;
   if (t.status === "shared") return `on the line to the next pile (${(t.dz_m / k).toFixed(2)} ${name} up on the material: the volume is measured down to the ground, not from here)`;
   return t.status === "ok" ? `within ${(MAP.gc.tol_m / k).toFixed(2)} ${name} of the ground`
     : `${v.toFixed(2)} ${name} ${t.dz_m > 0 ? "above" : "below"} the ground`;
@@ -1025,7 +1026,7 @@ function toeCard(q) {
   const off = r.high + r.low;
   const dot = (s, n) => n ? `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${n} ${TOE_WORDS[s]}</span>` : "";
   return `<div class="toes"><div class="muted small">Toe points</div>
-    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("shared", r.shared)}${dot("unknown", r.unknown)}</div>
+    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("shared", r.shared)}${dot("wall", r.wall)}${dot("unknown", r.unknown)}</div>
     ${off ? `<button class="btn primary" id="qsnap" style="margin-top:8px;width:100%">Move ${off} flagged point${off > 1 ? "s" : ""} to the ground</button>` : ""}</div>`;
 }
 
@@ -1052,7 +1053,7 @@ async function open3D(pileId) {
       <button class="btn" id="v3close">‹ Close</button><div class="vname">${esc(q ? q.name : place(sv))} · 3D</div>
       ${q ? '<button class="btn hidden" id="v3undo">Undo</button><button class="btn primary hidden" id="v3save">Save outline</button><button class="btn" id="v3all">Whole site</button>' : ""}</div>
     <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div></div>
-    <div class="v3legend small">${["ok", "high", "low", "shared"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
+    <div class="v3legend small">${["ok", "high", "low", "shared", "wall"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
     ${q && !readOnly() ? '<div class="v3tip small">Drag the outline\'s points over the surface to move them; one finger elsewhere turns the view.</div>' : ""}
     <div class="v3info hidden"></div></div>`);
   document.body.appendChild(v);
