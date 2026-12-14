@@ -112,6 +112,7 @@ TEX_FLOORS = (0.012, 0.012, 10.0, 0.025)   # smallest spreads: chroma r, chroma 
 TEX_SHADE = 0.75           # darker than this share of the pile's own brightness: in shadow
 TEX_SHADE_RED = 0.16       # ... where the red share may drop this much (sky light) and it is the same material
 TEX_SHADE_SMOOTH = 0.4     # ... but much smoother than the pile (under this share of its grain) is another material
+TEX_LEARN_M = 8.0          # ... and within this far of the point clicked
 TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
 
 
@@ -155,7 +156,8 @@ def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | 
 
 
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
-                 keep_from: np.ndarray | None = None, shade_ok: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+                 keep_from: np.ndarray | None = None, shade_ok: np.ndarray | None = None,
+                 learn_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
     pile's own (learnt from well inside it) are left out, and so is anything only joined to the pile
     through them. Returns (outline mask, share of it left out)."""
@@ -163,6 +165,14 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
         return out, 0.0
     inner = ndimage.distance_transform_edt(out) * cell_m >= TEX_INSET_M
     body = inner & core & np.isfinite(tex[..., 0])
+    if learn_from is not None and (body & learn_from).sum() >= 25 and body.sum() >= 25:
+        # what was found may have run on onto something else (a ramp behind a wall): if the material around
+        # the point clicked looks clearly different from the whole, the pile is what was clicked on
+        loc, whole = tex[body & learn_from], tex[body]
+        m_loc, m_all = np.median(loc, axis=0), np.median(whole, axis=0)
+        sp = np.maximum(1.4826 * np.median(np.abs(loc - m_loc), axis=0), TEX_FLOORS)
+        if np.max(np.abs(m_all - m_loc) / sp) > TEX_SCORE / 2:
+            body = body & learn_from
     if body.sum() < 25:
         body = core & np.isfinite(tex[..., 0])
     if body.sum() < 25:
@@ -503,6 +513,7 @@ RISE_LOW = 0.5              # ... from below this share of its height
 GROUND_RATIO = 0.05         # a rise less than this share of its radius tall (about 3 deg) ...
 GROUND_MAX_M = 1.5          # ... and lower than this is only uneven ground, not a pile
 TOE_REACH_M = 1.0           # the outline goes on past the toe points over the skirt, no further than this
+CLOSER_GROW = 1.4           # looking closer: a wider window's answer is taken if at most this much bigger
 SEARCH_CLOSER_MIN_H_M = 2.5  # Find piles over an area: a pile found by looking closer is at least this tall
 GRID_CELLS = 500            # analysis grid: about this many cells across the window
 
@@ -603,11 +614,13 @@ WALL_MAX_SPREAD_M = 0.35    # ... and this thin (spread across the line)
 SNAP_M = 1.5                # an outline this close to a wall's face is taken to run along it
 WALL_INSET_M = 0.3          # ... this far inside the face, on the pile
 WALL_ABOVE_M = 0.3          # a wall's face stands at least this far above the pile beside it
+SPUR_M = 1.0                # against walls, strips narrower than twice this are not part of the pile
 WALL_HEAPED_M = 1.0         # ... and a pile against walls stands this far above its open side's ground there
 
 
 def wall_snap(out: np.ndarray, core: np.ndarray, faces: np.ndarray, cell_m: float,
-              land: np.ndarray | None = None, zm: np.ndarray | None = None) -> np.ndarray:
+              land: np.ndarray | None = None, zm: np.ndarray | None = None,
+              seed_near: np.ndarray | None = None) -> np.ndarray:
     """Outline against walls: where a wall's face is within SNAP_M of the outline, the outline runs along it,
     WALL_INSET_M inside the face so every point is on the pile (the gap is filled), and nothing past the face
     belongs to it (cut off). The volume is measured straight down at the face (see volumes)."""
@@ -625,6 +638,12 @@ def wall_snap(out: np.ndarray, core: np.ndarray, faces: np.ndarray, cell_m: floa
     grown = (out | gap) & ~faces
     lab, n = ndimage.label(grown)
     keep = np.unique(lab[core & grown])
+    if seed_near is not None and len(keep[keep > 0]) > 1:
+        # it ran on over a wall: the pile is the side that was clicked
+        mine = np.unique(lab[seed_near & grown])
+        mine = mine[mine > 0]
+        if mine.size:
+            keep = mine
     keep = keep[keep > 0]
     if not keep.size:
         return out
@@ -991,7 +1010,11 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     if ortho_path and os.path.exists(ortho_path):
         from .surface import Grid
         tex = _ortho_texture(ortho_path, Grid(seg.z[win], tr, crs), crs)
-        out, tex_left = texture_trim(out, core, tex, cm)
+        # the pile's own look is learnt around the point clicked (on the pile), not over all that was found
+        # (which may have run on onto something else: a ramp behind a wall)
+        yy, xx = np.ogrid[:out.shape[0], :out.shape[1]]
+        around = (yy - sr) ** 2 + (xx - sc) ** 2 <= (TEX_LEARN_M / cm) ** 2
+        out, tex_left = texture_trim(out, core, tex, cm, learn_from=around)
     out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
     grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
     if grow > 0:
@@ -1003,8 +1026,18 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     # heights for walls: unsmoothed (a thin wall's top is lost in a median filter)
     raw = seg.g.data[win]
     zraw = np.where(np.isnan(raw), zw, raw) * seg.unit_m
-    out = wall_snap(out, core, faces, cm, land=(h > CLICK_TOE_M) & valid, zm=zraw)
+    yy, xx = np.ogrid[:out.shape[0], :out.shape[1]]
+    out = wall_snap(out, core, faces, cm, land=(h > CLICK_TOE_M) & valid, zm=zraw,
+                    seed_near=(yy - sr) ** 2 + (xx - sc) ** 2 <= (2.0 / cm) ** 2)
     faces = _walls_above(faces, zraw, out, cm)
+    if faces.any():
+        # no thin strips along a wall's top or its foot outside: a pile is wider than that
+        opened = ndimage.binary_opening(out, structure=_disk(SPUR_M / cm))
+        lab_s, ns = ndimage.label(opened)
+        keep_s = np.unique(lab_s[core & opened])
+        keep_s = keep_s[keep_s > 0]
+        if keep_s.size and opened.sum() >= 0.8 * out.sum():
+            out = np.isin(lab_s, keep_s)
     core = core & out if (core & out).any() else core
     # does it run off the survey (into no data, or past the survey's own edge)?
     off = bool((ndimage.binary_dilation(out) & ~valid).any())
@@ -1135,15 +1168,28 @@ def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = Non
         # the outline round that instead. The answer must be the pile that was clicked: look closer.
         # Windows a little wider each time, while the answer stays the clicked pile: the largest such one.
         r0 = kw.get("radius_m", 20.0)
-        for r in (r0, 1.4 * r0, 2.0 * r0):
+        tries = [(x, y, r) for r in (r0, 1.4 * r0, 2.0 * r0)]
+        k = 0
+        while k < len(tries):
+            cx, cy, r = tries[k]
+            k += 1
             kw2 = dict(kw, radius_m=r, max_radius_m=r, look_wider=False, alts=None)
             try:
-                near = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **kw2), ortho_path)
+                near = _checked(surface, _detect_at(surface, cx, cy, ortho_path, *a, **kw2), ortho_path)
             except NoPileHere:
                 continue
-            if near is not None and near.is_pile and _holds(near, x, y) and near.height_m >= closer_min_h_m and \
-                    (not (c.is_pile and _holds(c, x, y)) or near.area_m2 > c.area_m2):
+            if k == 1 and near is not None and near.is_pile and _holds(near, x, y):
+                # the window may have cut it off: look again from the middle of what was found, a little wider
+                qb = Polygon(near.polygon).bounds
+                if min(qb[0] - (x - r), qb[1] - (y - r), (x + r) - qb[2], (y + r) - qb[3]) < 1.0 / surface.unit_m:
+                    mid = Polygon(near.polygon).representative_point()
+                    tries.insert(1, (mid.x, mid.y, 1.2 * r0))
+            if near is None or not near.is_pile or not _holds(near, x, y) or near.height_m < closer_min_h_m:
+                continue
+            if not (c.is_pile and _holds(c, x, y)):
                 c = near
+            elif c.area_m2 < near.area_m2 <= CLOSER_GROW * c.area_m2:
+                c = near            # a little more of the same pile (a much bigger one has run on onto something)
     if alts is not None:
         alts[n0:] = [(k, _checked(surface, a_, ortho_path)) for k, a_ in alts[n0:]]
     return c
