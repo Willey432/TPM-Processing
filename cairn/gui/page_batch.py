@@ -466,7 +466,24 @@ class BatchPage(QtWidgets.QWidget):
             board().clear(path)
         self._live_sent = now_sent
 
+    def _apply_holds(self):
+        """Pause or resume the jobs someone asked for on the web portal (core/livestatus.ask_hold). Each
+        request is done once: a later change made here is not undone by it."""
+        from .liveboard import board
+        done = getattr(self, "_holds_done", set())
+        self._holds_done = done
+        for jid, r in list(board().holds.items()):
+            sig = (jid, r.get("want"), r.get("at"))
+            if sig in done:
+                continue
+            done.add(sig)
+            who = r.get("by") or ""
+            if self.q.hold_job(jid, r["want"] == "held", f"paused from the web portal by {who}" if who else
+                               "paused from the web portal"):
+                self._dirty = True
+
     def _tick(self):
+        self._apply_holds()
         if self.isVisible() and self._own_local_note() is not None:
             self._dirty = True           # this computer's own run: follow it live (redrawn only when it moves)
         self._publish_live(force=self._dirty)
@@ -1478,12 +1495,7 @@ class BatchPage(QtWidgets.QWidget):
         j = self.selected()
         if j is None:
             return
-        with self.q.lock:
-            if j.status == "queued":
-                j.status, j.message = "held", "On hold"
-            elif j.status == "held":
-                j.status, j.message = "queued", ""
-            self.q.save()
+        self.q.hold_job(j.id, j.status == "queued")
         self._dirty = True
 
     def retry(self):

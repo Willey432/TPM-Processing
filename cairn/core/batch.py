@@ -314,6 +314,22 @@ class BatchQueue:
                 j.node_pref = node_url
                 self.save()
 
+    def hold_job(self, job_id: str, on: bool, why: str = "") -> bool:
+        """Put a waiting job on hold (on) or back in line. Only a job that is waiting or held moves: one that
+        has started can only be cancelled. True when it moved."""
+        with self.lock:
+            j = self.job(job_id)
+            if j is None:
+                return False
+            if on and j.status == "queued":
+                j.status, j.message = "held", "On hold" + (f" ({why})" if why else "")
+            elif not on and j.status == "held":
+                j.status, j.message = "queued", ""
+            else:
+                return False
+            self.save()
+            return True
+
     def retry_job(self, job_id: str):
         with self.lock:
             j = self.job(job_id)

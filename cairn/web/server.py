@@ -61,6 +61,8 @@ class App:
         self.sessions: dict[str, tuple[str, float]] = self._load_sessions()
         self._fails: dict[str, tuple[int, float]] = {}
         self.lock = threading.RLock()
+        self._holds: dict[str, dict] = {}
+        self._holds_lock = threading.Lock()
         self._survey_locks: dict[str, threading.RLock] = {}
         self._projects: dict[str, tuple[float, object]] = {}
         self._rasters: dict[str, dict] = {}
@@ -246,11 +248,30 @@ class App:
         return out
 
     # ---- every device's runs (core/livestatus), read at most every 10 s
-    def live(self) -> dict:
+    def live(self, fresh: bool = False) -> dict:
         from ..core import livestatus as LS
-        if time.time() - getattr(self, "_live_t", 0) > 10:
-            self._live, self._live_t = LS.read_all([self.root]), time.time()
+        if fresh or time.time() - getattr(self, "_live_t", 0) > 10:
+            live = LS.read_all([self.root])
+            with self._holds_lock:
+                self._holds = LS.settle_holds(self.root, live)
+            self._live, self._live_t = live, time.time()
         return self._live
+
+    def holds(self) -> dict:
+        """The pauses and resumes asked for from the portal that the computers haven't picked up yet."""
+        self.live()
+        return self._holds
+
+    def ask_hold(self, path: str, hold: bool, who: str = "") -> dict:
+        """Pause (hold) or resume a survey waiting in some computer's queue: returns its note."""
+        from ..core import livestatus as LS
+        note = self.live(fresh=True).get(os.path.normcase(os.path.abspath(path)))
+        if note is None:
+            raise ValueError("This survey isn't waiting in any computer's queue.")
+        with self._holds_lock:
+            self._holds = LS.ask_hold(self.root, note, hold, who)
+        self._live_t = 0
+        return note
 
     # ---- library
     def surveys(self, fresh: bool = False):
@@ -431,10 +452,24 @@ def _survey_row(app: App, s, jobs) -> dict:
             "report_time": G.report_time(s.path), "reports": [os.path.basename(f) for f in G.report_files(s.path)],
             "sent": G.sent_info(s.path),
             "live": LS.describe(note) if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING) else "",
-            "live_progress": note.get("progress") if note and note.get("status") in LS.ACTIVE else None}
+            "live_progress": note.get("progress") if note and note.get("status") in LS.ACTIVE else None,
+            "queue": _queue_info(app, note)}
+    if row["queue"] and row["queue"]["status"] == "held":
+        row["stage_label"] = "On hold"
     if not row["live"]:
         _server_progress(app, s, row)
     return row
+
+
+def _queue_info(app: App, note: dict | None) -> dict | None:
+    """A survey waiting in a computer's queue: whether it is on hold, and a pause/resume asked for here
+    that the computer hasn't picked up yet (the portal can pause and resume it: /api/queue/hold)."""
+    from ..core import livestatus as LS
+    if not note or note.get("status") not in LS.WAITING or not note.get("job"):
+        return None
+    req = app.holds().get(note.get("rel", ""))
+    want = req["want"] if req and req.get("job") == str(note["job"]) and req["want"] != note["status"] else ""
+    return {"status": note["status"], "device": note.get("device") or "", "want": want}
 
 
 def _server_progress(app: App, s, row: dict):
@@ -1217,6 +1252,22 @@ def _file(h: Handler):
 
 
 # ---------------------------------------------------------------------- send photos from a phone
+@route("POST", "/api/queue/hold")
+def _queue_hold(h: Handler):
+    """Pause a survey waiting in a computer's queue (hold: true), or let it go again (hold: false). The
+    computer whose queue it is does it the next time it looks, within a few seconds."""
+    who = h._who()
+    b = h._body()
+    path = h.app.path_of(b.get("id", ""))
+    try:
+        h.app.ask_hold(path, bool(b.get("hold")), who)
+    except (ValueError, OSError) as exc:
+        raise HttpError(400, str(exc)) from None
+    h.app.hub_changed(files=False)
+    s = next((x for x in h.app.surveys() if os.path.normcase(x.path) == os.path.normcase(path)), None)
+    h._json({"ok": True, "survey": _survey_row(h.app, s, _jobs(h.app)) if s else None})
+
+
 @route("POST", "/api/reprocess")
 def _reprocess(h: Handler):
     """Process a survey again on the server (the point cloud doesn't look right)."""
@@ -1312,7 +1363,8 @@ def _hub_live(h: Handler):
         n = dict(n)
         n.pop("path", None)
         notes.append(n)
-    h._json({"notes": notes, "tasks": h.app.server_tasks(), "server": socket.gethostname()})
+    h._json({"notes": notes, "tasks": h.app.server_tasks(), "server": socket.gethostname(),
+             "holds": h.app.holds()})
 
 
 @route("POST", "/api/hub/note")

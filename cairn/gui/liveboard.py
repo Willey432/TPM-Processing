@@ -54,12 +54,15 @@ def _node_jobs(url: str, token: str):
     return SH.list_jobs(odm.NodeOdmClient(url, token, retries=0))
 
 
-def remote_notes(hubs, servers=(), local_server: bool = False, me: str = "", node_jobs=_node_jobs) -> dict:
+def remote_notes(hubs, servers=(), local_server: bool = False, me: str = "", node_jobs=_node_jobs,
+                 holds: dict | None = None) -> dict:
     """{key: note} of the runs other computers are doing, from the hubs ([(client, server name, copy
     folder)]), and the tasks running on the processing servers ([(name, url, token)]: asked directly only
     when their hub doesn't answer), or on this computer's own server (``local_server``).
     A note's path is where its survey is in this computer's copy of the server's library; a task's key is
-    'task:<uuid>'."""
+    'task:<uuid>'.
+    holds: filled with the pauses and resumes the hubs were asked for (from the portal) for this computer's
+    queue: {job id: request}."""
     me = me or LS.device()
     out: dict[str, dict] = {}
     tasks: list[dict] = []
@@ -70,6 +73,8 @@ def remote_notes(hubs, servers=(), local_server: bool = False, me: str = "", nod
         except Exception:  # noqa: BLE001
             continue
         reached.add(client.base)
+        if holds is not None:
+            holds.update(mine_of((live.get("holds") or {}).values(), me))
         for n in live.get("notes") or []:
             if not isinstance(n, dict) or not n.get("rel") or n.get("device") == me:
                 continue
@@ -101,6 +106,13 @@ def remote_notes(hubs, servers=(), local_server: bool = False, me: str = "", nod
     return out
 
 
+def mine_of(requests, me: str = "") -> dict:
+    """{job id: request} of the pause/resume requests (core/livestatus.ask_hold) for this computer's jobs."""
+    me = me or LS.device()
+    return {str(r["job"]): r for r in requests
+            if isinstance(r, dict) and r.get("job") and r.get("device") == me and r.get("want") in LS.WAITING}
+
+
 def merge(local: dict, remote: dict) -> dict:
     """This computer's notes win over the hub's for the same survey; a server task is shown only when no
     note already says which survey it is."""
@@ -120,6 +132,9 @@ class LiveBoard(QtCore.QObject):
         self.notes: dict[str, dict] = {}
         self.local: dict[str, dict] = {}
         self.remote: dict[str, dict] = {}
+        self.holds: dict[str, dict] = {}       # job id -> pause/resume asked from the portal (this computer's)
+        self._lholds: dict[str, dict] = {}
+        self._rholds: dict[str, dict] = {}
         self.dismissed: dict[str, str] = {}   # path key -> 'updated' of a note cleared here (hidden till it changes)
         self._busy = False
         self._rbusy = False
@@ -147,9 +162,12 @@ class LiveBoard(QtCore.QObject):
             def run():
                 try:
                     notes = LS.read_all(roots)
+                    holds = {}
+                    for r in roots:
+                        holds.update(mine_of(LS.read_holds(r).values()))
                 except Exception:  # noqa: BLE001
-                    notes = None
-                self._done.emit(notes)
+                    notes = holds = None
+                self._done.emit((notes, holds))
             threading.Thread(target=run, daemon=True).start()
         hubs = _hubs()
         if not self._rbusy and time.time() - self._rt >= (2.5 if hubs else 8.0):
@@ -158,26 +176,30 @@ class LiveBoard(QtCore.QObject):
             servers, local = _servers(), _server_mode()
 
             def rrun():
+                holds: dict = {}
                 try:
-                    notes = remote_notes(hubs, servers, local) if (hubs or servers or local) else {}
+                    notes = remote_notes(hubs, servers, local, holds=holds) if (hubs or servers or local) else {}
                 except Exception:  # noqa: BLE001
-                    notes = None
-                self._rdone.emit(notes)
+                    notes, holds = None, None
+                self._rdone.emit((notes, holds))
             threading.Thread(target=rrun, daemon=True).start()
 
-    def _take(self, notes):
+    def _take(self, got):
         self._busy = False
+        notes, holds = got
         if notes is not None:
-            self.local = notes
+            self.local, self._lholds = notes, holds
             self._merge()
 
-    def _rtake(self, notes):
+    def _rtake(self, got):
         self._rbusy = False
+        notes, holds = got
         if notes is not None:
-            self.remote = notes
+            self.remote, self._rholds = notes, holds
             self._merge()
 
     def _merge(self):
+        self.holds = {**self._rholds, **self._lholds}
         notes = merge(self.local, self.remote)
         notes = {k: v for k, v in notes.items()
                  if self.dismissed.get(k) is None or self.dismissed[k] != str(v.get("updated"))}

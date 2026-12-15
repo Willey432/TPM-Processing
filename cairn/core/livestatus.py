@@ -220,3 +220,84 @@ def describe(note: dict) -> str:
         except Exception:  # noqa: BLE001
             pass
     return " · ".join(parts)
+
+
+# ---------------------------------------------------------------- pause / resume from another device
+# The web portal can pause a survey waiting in a computer's queue, or let it go again. The queue is that
+# computer's own, so the portal only asks: the request is kept in the projects folder (and sent out with
+# the hub's live notes), and the computer holding the job moves it to "On hold" or back to waiting the next
+# time it looks (a few seconds). A request is dropped once the job's note shows it done.
+HOLDS = "_holds.json"     # in DIR; it has no "rel", so read_all passes it by
+HOLD_KEEP_S = 7 * 24 * 3600   # a computer that is switched off picks the request up when it is back
+HOLD_GONE_S = 10 * 60         # the job's note is gone (run started, removed…): forget the request
+
+
+def holds_path(root: str) -> str:
+    return os.path.join(root, DIR, HOLDS)
+
+
+def read_holds(root: str) -> dict[str, dict]:
+    """{survey rel: {"job", "device", "want": "held" | "queued", "by", "at"}} asked for in this folder."""
+    try:
+        with open(holds_path(root), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    d = d.get("holds") if isinstance(d, dict) else None
+    return {k: v for k, v in (d or {}).items()
+            if isinstance(v, dict) and v.get("job") and v.get("want") in WAITING}
+
+
+def _write_holds(root: str, holds: dict):
+    from .fileio import write_json
+    write_json(holds_path(root), {"holds": holds}, wait_s=1.0)
+
+
+def _age(iso: str) -> float:
+    try:
+        return max(0.0, time.time() - datetime.fromisoformat(iso).timestamp())
+    except (TypeError, ValueError):
+        return HOLD_KEEP_S + 1
+
+
+def ask_hold(root: str, note: dict, hold: bool, who: str = "") -> dict:
+    """Ask the computer whose queue holds ``note``'s job to pause it (hold) or let it go again."""
+    if note.get("status") not in WAITING or not note.get("job") or not note.get("rel"):
+        raise ValueError("Only a survey waiting in a queue can be paused. One that has started can only be "
+                         "cancelled, on the computer that sent it.")
+    req = {"job": str(note["job"]), "device": str(note.get("device") or ""), "want": "held" if hold else "queued",
+           "by": who, "at": datetime.now().isoformat(timespec="seconds")}
+    holds = read_holds(root)
+    if note.get("status") == req["want"]:
+        holds.pop(note["rel"], None)          # already so (or the earlier request is undone)
+    else:
+        holds[note["rel"]] = req
+    _write_holds(root, holds)
+    return holds
+
+
+def settle_holds(root: str, notes: dict[str, dict]) -> dict[str, dict]:
+    """Drop the requests that are done (the job's note shows it), stale or for a job that has moved on.
+    ``notes``: read_all's notes for this folder. Returns the requests still waiting."""
+    holds = read_holds(root)
+    if not holds:
+        return {}
+    by_rel = {n.get("rel"): n for n in notes.values()}
+    keep = {}
+    for rel, r in holds.items():
+        n = by_rel.get(rel)
+        age = _age(r.get("at", ""))
+        if age > HOLD_KEEP_S:
+            continue
+        if n is None or str(n.get("job") or "") != r["job"] or n.get("status") not in WAITING:
+            if age > HOLD_GONE_S:
+                continue
+        elif n.get("status") == r["want"]:
+            continue
+        keep[rel] = r
+    if keep != holds:
+        try:
+            _write_holds(root, keep)
+        except OSError:
+            pass
+    return keep

@@ -324,6 +324,14 @@ newer version, choose **Install now** (it saves your survey, closes, and opens a
 few hours turns the sidebar button into **Install version …**. On a Mac, if a newer version is out but
 GitHub hasn't built its Mac app yet, the window says so rather than calling your copy up to date.
 
+**Pausing and resuming from the web portal:** on *Status*, each survey waiting in a computer's processing
+queue has a **Pause** button. A paused survey shows **On hold** and won't start until you press **Resume**,
+which puts it back in line where it was. The queue belongs to the computer the survey was sent from (the
+laptop, or the server PC's own program), so the portal asks that computer: the button says *Pausing…* until
+it does it, within a few seconds while it is on. If it is switched off, it does it when it is next opened.
+Only a survey that is still waiting can be paused. One that has started processing can only be cancelled,
+on the computer that sent it, because the server would have to start it over.
+
 **Moving the server from processing_server.bat to the Server app:** run the Server setup on the server PC
 (it asks for administrator rights once, for the firewall). It takes over port 8765 from the old background
 copy and stops it starting at sign-in; NodeODM keeps its token and tasks.

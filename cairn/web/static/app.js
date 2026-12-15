@@ -263,6 +263,29 @@ const pill = (s) => `<span class="pill ${esc(s.tone)}">${esc(s.stage_label)}</sp
 const openS = (id) => go("survey/" + id);
 
 // ------------------------------------------------------------------ Status
+// A survey waiting in a computer's queue can be paused (put on hold) and let go again. The computer whose
+// queue it is does it the next time it looks, so until then the button says what was asked.
+function holdRow(s) {
+  const q = s.queue;
+  if (!q) return "";
+  const who = q.device ? esc(q.device) : "its computer";
+  if (q.want) return `<div class="row small" style="margin-top:6px"><button class="btn hold${q.want === "held" ? "" : " on"}" disabled>${q.want === "held" ? "Pausing…" : "Resuming…"}</button>
+    <span class="muted" style="margin-left:8px">Waiting for ${who} to pick it up</span></div>`;
+  const held = q.status === "held";
+  return `<div class="row small" style="margin-top:6px"><button class="btn hold${held ? " on" : ""}" aria-pressed="${held}"
+    title="${held ? "Put it back in line on " + who : "Keep it out of the queue on " + who + " until you resume it"}">${held ? "▶ Resume" : "⏸ Pause"}</button>
+    ${held ? `<span class="muted" style="margin-left:8px">Paused: it won't start until you resume it</span>` : ""}</div>`;
+}
+
+async function holdSurvey(s, hold) {
+  try {
+    const r = await api("/api/queue/hold", { id: s.id, hold });
+    if (r.survey) Object.assign(s, r.survey);
+    toast(hold ? "Pausing: it will stay out of the queue until you resume it" : "Resuming: it goes back in line");
+  } catch (e) { toast(e.message, 4000); try { await loadSurveys(); } catch (e2) { /* shown below */ } }
+  keepScroll(viewStatus);
+}
+
 function viewStatus() {
   const COLS = [
     ["In the queue", ["needs_processing", "queued", "processing"], "Photos waiting to be made into point clouds (start them on a computer)"],
@@ -286,15 +309,17 @@ function viewStatus() {
         ${s.work_label && s.stage !== "needs_processing" ? `<span class="pill">${esc(s.work_label)}</span>` : ""}${pill(s)}</div>
         ${s.live ? `<div class="l" style="color:var(--accent-text)">${esc(s.live)}</div>` : ""}
         ${s.live_progress != null ? `<div style="height:4px;border-radius:2px;background:var(--surface2);margin-top:5px"><div style="height:4px;border-radius:2px;background:var(--accent);width:${Number(s.live_progress)}%"></div></div>` : ""}
-        ${s.last ? `<div class="l">${esc(s.last)}</div>` : ""}</div>`);
+        ${s.last ? `<div class="l">${esc(s.last)}</div>` : ""}${holdRow(s)}</div>`);
       c.onclick = () => openS(s.id);
+      const hb = $(".hold", c);
+      if (hb) hb.onclick = (e) => { e.stopPropagation(); holdSurvey(s, !hb.classList.contains("on")); };
       col.appendChild(c);
     }
     board.appendChild(col);
   }
   // keep the progress moving while something is being processed and this page is showing
   clearTimeout(S.statusTimer);
-  if (S.surveys.some((s) => s.live)) S.statusTimer = setTimeout(async () => {
+  if (S.surveys.some((s) => s.live || (s.queue && s.queue.want))) S.statusTimer = setTimeout(async () => {
     if (location.hash.replace("#", "") !== "status" && location.hash !== "") return;
     if (document.hidden || MAP.on) return;
     try { const was = JSON.stringify(S.surveys); await loadSurveys(); if (!MAP.on && JSON.stringify(S.surveys) !== was) keepScroll(viewStatus); } catch (e) { /* tries again next time */ }

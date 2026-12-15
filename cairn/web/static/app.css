@@ -58,6 +58,10 @@ h2 { font-size: 17px; font-weight: 600; margin: 18px 0 8px; }
 .btn.danger { color: var(--status-critical); }
 .btn:disabled { color: var(--disabled); background: var(--bg); border-color: var(--grid); }
 .btn.big { padding: 11px 24px; border-radius: 16px; font-size: 16px; }
+.btn.hold { padding: 5px 12px; min-height: 32px; border-radius: 11px; font-size: 13px; }
+.btn.hold.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.hold.on:hover { background: var(--accent-dark); }
+.btn.hold.on:disabled { opacity: .6; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }
 input[type=text], input[type=password], input[type=search], select {
