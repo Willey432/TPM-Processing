@@ -158,3 +158,43 @@ def last_line(s) -> str:
         return ""
     e = h[-1]
     return f"{_A.LABEL.get(e.get('what'), e.get('what', ''))} · {e.get('who', '')} · {_A.when_text(e.get('when', ''))}"
+
+
+# ---------------------------------------------------------------- the processing step, in plain words
+# The run's stage as its notes give it (engine/odm.STAGES labels, from the processing log) -> what the
+# Status board says it is doing.
+STEPS = {
+    "Loading images": "Reading the photos",
+    "Planning": "Splitting the job into parts",
+    "Aligning cameras": "Aligning the photos",
+    "Densifying point cloud": "Generating points",
+    "Filtering points": "Cleaning up the points",
+    "Meshing": "Building the 3D mesh",
+    "Texturing": "Colouring the 3D mesh",
+    "Georeferencing": "Placing it on the map",
+    "Building DSM / DTM": "Making the elevation surface",
+    "Building orthomosaic": "Making the photo map",
+    "Writing processing report": "Writing the processing report",
+    "Finishing": "Finishing up",
+}
+
+
+def step_text(stage: str) -> str:
+    """'Aligning the photos' for a run's stage ("" when it doesn't say one: 'Processing', 'Queued…')."""
+    s = (stage or "").strip()
+    if s in STEPS:
+        return STEPS[s]
+    for k, v in STEPS.items():          # ('Densifying point cloud 40%' and the like)
+        if s.startswith(k):
+            return v
+    return ""
+
+
+def stage_of_log(lines, last: str = "") -> str:
+    """The stage the newest of these processing-log lines started ('' kept as ``last``)."""
+    from ..engine.odm import stage_from_line
+    for ln in lines:
+        sl = stage_from_line(ln)
+        if sl:
+            last = sl[1]
+    return last

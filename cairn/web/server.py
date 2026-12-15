@@ -239,13 +239,35 @@ class App:
         try:
             from ..engine.odm import NodeOdmClient
             tok = self.hub_token()
-            jobs = SH.list_jobs(NodeOdmClient(SH.LOCAL_URL, tok, retries=0)) if tok else []
+            client = NodeOdmClient(SH.LOCAL_URL, tok, retries=0) if tok else None
+            jobs = SH.list_jobs(client) if client else []
             out = H.task_notes(jobs, socket.gethostname())
+            self._task_stages(client, out)
         except Exception:  # noqa: BLE001  (NodeODM not running)
             out = []
         with self.lock:
             self._tasks = (time.time(), out)
         return out
+
+    def _task_stages(self, client, notes: list):
+        """Which step each running task is on (its "stage"), from its processing log: only the lines
+        written since the last look are fetched."""
+        seen = getattr(self, "_logs", {})
+        keep = {}
+        for n in notes:
+            if n.get("status") != "processing":
+                continue
+            uuid = n["task"]
+            line, stage = seen.get(uuid, (0, ""))
+            try:
+                lines = client.output(uuid, line)
+            except Exception:  # noqa: BLE001  (try again next time)
+                lines = []
+            stage = G.stage_of_log(lines, stage)
+            keep[uuid] = (line + len(lines), stage)
+            if stage:
+                n["stage"] = stage
+        self._logs = keep
 
     # ---- every device's runs (core/livestatus), read at most every 10 s
     def live(self, fresh: bool = False) -> dict:
@@ -453,7 +475,11 @@ def _survey_row(app: App, s, jobs) -> dict:
             "sent": G.sent_info(s.path),
             "live": LS.describe(note) if note and st in (G.QUEUED, G.PROCESSING, G.NEEDS_PROCESSING) else "",
             "live_progress": note.get("progress") if note and note.get("status") in LS.ACTIVE else None,
-            "queue": _queue_info(app, note)}
+            "queue": _queue_info(app, note),
+            "step": G.step_text(note.get("stage", "")) if note and note.get("status") == "processing" else ""}
+    if row["step"] == "" and note and note.get("status") == "processing" and note.get("task"):
+        t = next((t for t in app.server_tasks() if t.get("task") == note["task"]), None)
+        row["step"] = G.step_text(t.get("stage", "")) if t else ""
     if row["queue"] and row["queue"]["status"] == "held":
         row["stage_label"] = "On hold"
     if not row["live"]:
@@ -487,6 +513,7 @@ def _server_progress(app: App, s, row: dict):
             took = f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
             row["live"] = f"Processing on {t.get('where') or 'the server'}: {t['progress']}% ({took} so far)"
             row["live_progress"] = t["progress"]
+            row["step"] = G.step_text(t.get("stage", ""))
         else:
             row["live"] = f"Waiting its turn on {t.get('where') or 'the server'}"
         if row["stage"] == G.NEEDS_PROCESSING:

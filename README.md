@@ -324,6 +324,12 @@ newer version, choose **Install now** (it saves your survey, closes, and opens a
 few hours turns the sidebar button into **Install version …**. On a Mac, if a newer version is out but
 GitHub hasn't built its Mac app yet, the window says so rather than calling your copy up to date.
 
+**What a survey is doing now:** on the portal's *Status* page, a survey that is processing says which part
+it is on, under its progress: *Reading the photos*, *Aligning the photos*, *Generating points*, *Cleaning up
+the points*, *Building the 3D mesh*, *Placing it on the map*, *Making the elevation surface*, *Making the
+photo map*, then *Finishing up*. Steps the run's settings skip are not shown. It comes from the processing
+log, so it works for surveys sent from a laptop and for photos sent from a phone.
+
 **Pausing and resuming from the web portal:** on *Status*, each survey waiting in a computer's processing
 queue has a **Pause** button. A paused survey shows **On hold** and won't start until you press **Resume**,
 which puts it back in line where it was. The queue belongs to the computer the survey was sent from (the
