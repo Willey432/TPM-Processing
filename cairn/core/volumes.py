@@ -104,6 +104,8 @@ class VolumeResult:
     n_cells: int = 0
     perimeter_m: float = 0.0
     warnings: list[str] = field(default_factory=list)
+    assumed_m3: float = 0.0       # of cut_m3: under cover (a tree), assumed down to a hidden toe
+    assumed_area_m2: float = 0.0
     auto: bool = False            # the base was chosen automatically (``method`` is the one chosen)
 
     @property
@@ -304,6 +306,84 @@ def _ground(surface, poly, others, unit_m):
     return xy, z, f["walled"], f["all_xy"][f["wall"]]
 
 
+# ---------------------------------------------------------------- hidden toe (under a tree)
+HIDDEN_TOL_M = 0.30      # toe samples this close to a hidden-toe line are under the cover
+COVER_GREEN = 0.12       # excess green (2G-R-B)/(R+G+B) above this: leaves
+REPOSE = 1.0             # a pile can't rise faster than this (45°) from its toe: steeper is the cover
+COVER_REACH_M = 0.5      # the cover found has to start this close to the hidden toe
+
+
+def _lines(hidden):
+    from shapely.geometry import LineString, MultiLineString
+    ls = [LineString(h) for h in hidden or () if len(h) >= 2]
+    return MultiLineString(ls) if ls else None
+
+
+def _dist(lines, x, y) -> np.ndarray:
+    import shapely
+    return shapely.distance(shapely.points(np.c_[np.ravel(x), np.ravel(y)]), lines).reshape(np.shape(x))
+
+
+def assume_hidden_toe(xy, z, hidden_mask):
+    """Toe heights where the toe can't be seen: carried along the outline from the real toe either side."""
+    z = z.copy()
+    if hidden_mask.all() or not hidden_mask.any():
+        return z
+    seg = np.hypot(*np.diff(np.vstack([xy, xy[:1]]), axis=0).T)
+    s = np.r_[0.0, np.cumsum(seg)[:-1]]
+    real = ~hidden_mask
+    z[hidden_mask] = np.interp(s[hidden_mask], s[real], z[real], period=float(seg.sum()))
+    return z
+
+
+def cover_mask(mask, dh, xs, ys, lines, cell, unit_m, rgb=None):
+    """Cells inside the pile under cover (a tree) that starts at the hidden toe: leaves in the photo, or
+    rising more steeply from the hidden toe than a pile can."""
+    d = np.full(mask.shape, np.inf)
+    d[mask] = _dist(lines, xs[mask], ys[mask])
+    cand = mask & (dh > d * REPOSE + 0.3 / unit_m)
+    if rgb is not None:
+        f = rgb.astype(float)
+        exg = (2 * f[..., 1] - f[..., 0] - f[..., 2]) / np.maximum(f.sum(-1), 1)
+        cand |= mask & (ndimage.uniform_filter(exg, 3) > COVER_GREEN)
+    cand |= mask & (d <= HIDDEN_TOL_M / unit_m)
+    lab, n = ndimage.label(cand)
+    if not n:
+        return cand
+    near = np.unique(lab[cand & (d <= COVER_REACH_M / unit_m + cell)])
+    cov = np.isin(lab, near[near > 0])
+    grow = max(1, int(round(0.3 / unit_m / cell)))
+    return ndimage.binary_dilation(cov, iterations=grow) & mask
+
+
+def harmonic_fill(known, unknown):
+    """``known`` with the ``unknown`` cells filled smoothly from what is around them (Laplace: each one the
+    mean of its four neighbours); cells outside both count as 0 (the toe, where the pile meets the ground)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import spsolve
+    out = np.where(unknown, 0.0, np.nan_to_num(known))
+    idx = -np.ones(unknown.shape, int)
+    rr, cc = np.nonzero(unknown)
+    n = len(rr)
+    if not n:
+        return out
+    idx[rr, cc] = np.arange(n)
+    R, C, V = [np.arange(n)], [np.arange(n)], [np.full(n, 4.0)]
+    rhs = np.zeros(n)
+    H, W = unknown.shape
+    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        r2, c2 = rr + dr, cc + dc
+        inside = (r2 >= 0) & (r2 < H) & (c2 >= 0) & (c2 < W)
+        r2c, c2c = np.clip(r2, 0, H - 1), np.clip(c2, 0, W - 1)
+        j = np.where(inside, idx[r2c, c2c], -1)
+        unk = j >= 0
+        R.append(np.arange(n)[unk]); C.append(j[unk]); V.append(-np.ones(unk.sum()))
+        rhs += np.where(inside & ~unk, out[r2c, c2c], 0.0)
+    A = coo_matrix((np.concatenate(V), (np.concatenate(R), np.concatenate(C))), shape=(n, n)).tocsr()
+    out[rr, cc] = spsolve(A, rhs)
+    return out
+
+
 def touches(poly, others, dist) -> bool:
     """The outline is within ``dist`` of (or overlaps) another pile's outline."""
     for o in others or ():
@@ -321,7 +401,7 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
                    reference: Surface | None = None,
                    cell: float | None = None,
                    vertical_accuracy_m: float = 0.03,
-                   keep_grids: bool = False, others=None):
+                   keep_grids: bool = False, others=None, hidden=None, ortho=None):
     """Compute the volume of one pile.
 
     ``polygon``          sequence of (x, y) in the surface CRS.
@@ -330,6 +410,10 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     ``cell``             optional resampling cell (CRS units); default native.
     ``others``           the other piles' outlines: method 'ground' leaves their material out of the
                          ground, and 'auto' uses 'ground' for a pile touching one of them.
+    ``hidden``           stretches of the outline where the toe is hidden (under a tree): lists of (x, y).
+                         The toe there is assumed from the real toe either side, and the pile under the
+                         cover from what can be seen of it, down to that toe.
+    ``ortho``            the orthophoto (core/surface.Ortho), to find the leaves over a hidden toe.
     Returns VolumeResult (and VolumeGrids when keep_grids=True).
     """
     if method not in BASE_METHODS:
@@ -365,6 +449,15 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     res.toe_samples = int(len(toe_z))
     res.toe_rejected = int((~keep).sum())
     res.toe_roughness_m = rough_m
+    lines = _lines(hidden)
+    hid = np.zeros(len(toe_z), bool)
+    if lines is not None:
+        hid = _dist(lines, toe_xy[:, 0], toe_xy[:, 1]) <= HIDDEN_TOL_M / u
+        if hid.all() or (~hid & keep).sum() < 3:
+            raise ValueError("Too little of the toe can be seen: mark less of it as hidden")
+        toe_z = assume_hidden_toe(toe_xy[keep | hid], toe_z[keep | hid], hid[keep | hid])
+        toe_xy, hid = toe_xy[keep | hid], hid[keep | hid]
+        keep = np.ones(len(toe_z), bool)
     txy, tz = toe_xy[keep], toe_z[keep]
     ground = None
     if method == "auto":
@@ -380,6 +473,9 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
         if len(gz) < 3:
             raise ValueError("No ground around this pile to measure it from (pick another base)")
         txy, tz = gxy, gz
+        if lines is not None and hid.any():      # (the ground under the tree is its leaves: the assumed toe)
+            far = _dist(lines, txy[:, 0], txy[:, 1]) > (HIDDEN_TOL_M + 1.5) / u
+            txy, tz = np.vstack([txy[far], toe_xy[hid]]), np.r_[tz[far], toe_z[hid]]
 
     # ---- straight down at the walls ----------------------------------------------
     if method == "ground" and _bunker(walled) and len(wall_xy):
@@ -439,6 +535,18 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
             b = b[keep_cells]
         base[mask] = b
         sys_sigma_m = vertical_accuracy_m * math.sqrt(2.0)
+
+    # ---- under cover at a hidden toe: the pile assumed from what can be seen of it ------------------
+    if lines is not None and hid.any():
+        dh0 = np.where(mask, z - base, np.nan)
+        rgb = ortho.read_rgb(grid.bounds, z.shape) if ortho is not None else None
+        cov = cover_mask(mask, np.nan_to_num(dh0, nan=-1e9), xs, ys, lines, grid.cell, u, rgb)
+        if cov.any():
+            fill = harmonic_fill(np.where(mask & ~cov, dh0, 0.0), cov)
+            z = z.copy()
+            z[cov] = base[cov] + fill[cov]
+            res.assumed_m3 = float(np.clip(fill[cov], 0, None).sum() * grid.cell_area * u ** 3)
+            res.assumed_area_m2 = float(cov.sum() * grid.cell_area * u * u)
 
     dh = np.full(z.shape, np.nan)
     dh[mask] = z[mask] - base[mask]
@@ -553,3 +661,40 @@ def extend_outline(coords, pt, reach: float | None = None):
         if cand.is_valid and cand.area > poly.area:
             return out
     return None
+
+
+def outline_stretch(coords, a, b) -> list[tuple[float, float]]:
+    """The stretch of the outline between the points nearest ``a`` and ``b`` (the shorter way round, the way a
+    person marks the part of a toe a tree hides), as a line along it."""
+    from shapely.geometry import LineString, Point
+    poly = clean_polygon(coords)
+    ring = LineString(poly.exterior.coords)
+    L = ring.length
+    sa, sb = ring.project(Point(a)), ring.project(Point(b))
+    lo, hi = min(sa, sb), max(sa, sb)
+    if hi - lo <= L / 2:
+        ss = [lo] + [s for s in _vertex_s(ring) if lo < s < hi] + [hi]
+    else:
+        ss = [hi] + [s for s in _vertex_s(ring) if s > hi] + [L] + [s for s in _vertex_s(ring) if s < lo] + [lo]
+    pts = [ring.interpolate(s % L if s != L else 0.0) for s in ss]
+    out = [(float(p.x), float(p.y)) for p in pts]
+    return [p for i, p in enumerate(out) if i == 0 or p != out[i - 1]]
+
+
+def _vertex_s(ring) -> list[float]:
+    cs = list(ring.coords)
+    s, acc = [0.0], 0.0
+    for p, q in zip(cs[:-1], cs[1:-1]):
+        acc += math.hypot(q[0] - p[0], q[1] - p[1])
+        s.append(acc)
+    return s
+
+
+def hidden_toe_after(old_hidden, coords, tol: float) -> list:
+    """The hidden-toe stretches still on the outline once it has changed (both ends within ``tol`` of it)."""
+    from shapely.geometry import LineString, Point
+    if not old_hidden:
+        return []
+    ring = LineString(list(clean_polygon(coords).exterior.coords))
+    return [h for h in old_hidden
+            if len(h) >= 2 and all(ring.distance(Point(p)) <= tol for p in (h[0], h[-1]))]

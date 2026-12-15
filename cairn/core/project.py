@@ -101,6 +101,9 @@ class Stockpile:
     # (matched by position when comparing), [] = new since the previous survey,
     # [3] = continues pile 3, [3, 5] = piles 3 and 5 merged into this one.
     prev_ids: list | None = None
+    # Stretches of the outline where the toe is hidden (a tree over it): [[(x, y), ...], ...]. The toe there
+    # is assumed from the real toe either side, and the pile under the cover from what can be seen of it.
+    hidden_toe: list = field(default_factory=list)
 
     @property
     def own_name(self) -> str:
@@ -121,6 +124,7 @@ class Stockpile:
             "base_elevation": self.base_elevation, "reference_path": rel(self.reference_path),
             "notes": self.notes, "result": self.result.to_dict() if self.result else None,
             "stale": self.stale, "prev_ids": self.prev_ids,
+            "hidden_toe": [[list(p) for p in h] for h in self.hidden_toe],
         }
 
     @classmethod
@@ -133,6 +137,7 @@ class Stockpile:
             result=VolumeResult.from_dict(d["result"]) if d.get("result") else None,
             stale=d.get("stale", True), color=valid_color(d.get("color", "")),
             prev_ids=[int(i) for i in d["prev_ids"]] if isinstance(d.get("prev_ids"), list) else None,
+            hidden_toe=[[(float(x), float(y)) for x, y in h] for h in d.get("hidden_toe") or [] if len(h) >= 2],
         )
 
 
@@ -411,6 +416,12 @@ class Project:
         self.stockpiles.insert(self.stockpiles.index(p) + 1, q)
         return p, q
 
+    def _ortho_or_none(self):
+        try:
+            return self.ortho() if self.ortho_path and os.path.exists(self.ortho_path) else None
+        except Exception:  # noqa: BLE001
+            return None
+
     def compute_pile(self, p: Stockpile):
         """Compute one pile on the calling thread (uses the cached surfaces)."""
         from .volumes import compute_volume
@@ -422,7 +433,8 @@ class Project:
         if ref is None and p.base_method == "surface":
             ref = self.dtm()
         res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell, self.vertical_accuracy_m,
-                             others=self.others_of(p))
+                             others=self.others_of(p), hidden=p.hidden_toe,
+                             ortho=self._ortho_or_none() if p.hidden_toe else None)
         p.result = res
         p.stale = False
         self._cache.pop(f"hm:{p.id}", None)
@@ -439,12 +451,20 @@ class Project:
         dsm = Surface(self.dsm_path, "DSM")
         refs: dict = {}
         out = []
+        ortho = None
+        if any(p.hidden_toe for p in piles) and self.ortho_path and os.path.exists(self.ortho_path):
+            try:
+                from .surface import Ortho
+                ortho = Ortho(self.ortho_path)
+            except Exception:  # noqa: BLE001  (no photo: the cover is found from the heights alone)
+                ortho = None
         try:
             for i, p in enumerate(piles):
                 try:
                     ref, cell = self._volume_args(p, dsm, refs)
                     res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
-                                         self.vertical_accuracy_m, others=self.others_of(p))
+                                         self.vertical_accuracy_m, others=self.others_of(p),
+                                         hidden=p.hidden_toe, ortho=ortho if p.hidden_toe else None)
                     out.append((p.id, res, None))
                 except Exception as exc:  # noqa: BLE001
                     out.append((p.id, None, str(exc)))
@@ -452,6 +472,8 @@ class Project:
                     progress(int(100 * (i + 1) / max(len(piles), 1)), f"Pile {p.id}: {p.name}")
         finally:
             dsm.close()
+            if ortho is not None:
+                ortho.close()
             for r in refs.values():
                 r.close()
         return out
@@ -470,7 +492,7 @@ class Project:
         Computed at a display resolution and cached (small)."""
         from .volumes import compute_volume
         key = f"hm:{p.id}"
-        sig = (tuple(map(tuple, p.polygon)), p.base_method, p.base_elevation, p.reference_path, self.dsm_path,
+        sig = (tuple(map(tuple, p.polygon)), tuple(tuple(map(tuple, h)) for h in p.hidden_toe), p.base_method, p.base_elevation, p.reference_path, self.dsm_path,
                hash(tuple(tuple(map(tuple, o)) for o in self.others_of(p))))
         hit = self._cache.get(key)
         if hit and hit[0] == sig:
@@ -483,7 +505,8 @@ class Project:
             ref = self.dtm()
         cell = max(dsm.res, display_cell_m / dsm.unit_m)
         _res, vg = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
-                                  self.vertical_accuracy_m, keep_grids=True, others=self.others_of(p))
+                                  self.vertical_accuracy_m, keep_grids=True, others=self.others_of(p),
+                                  hidden=p.hidden_toe, ortho=self._ortho_or_none() if p.hidden_toe else None)
         dh = (vg.dh * dsm.unit_m).astype("float32")
         b = vg.grid.bounds
         if own:
