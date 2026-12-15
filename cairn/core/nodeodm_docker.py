@@ -81,14 +81,54 @@ def start(gpu: bool | None = None, pull: bool = False, log=print) -> str:
     raise RuntimeError("Processing (NodeODM) did not start in Docker. Is Docker Desktop running?")
 
 
-def ensure(log=print) -> str:
-    """Make sure NodeODM is running; start it if not. Returns a short status sentence."""
+def answers(timeout: float = 20.0) -> bool:
+    """NodeODM answers on its port: it is running, however slow Docker's own commands are just now."""
+    import urllib.error
+    import urllib.request
+    from .serverhost import LOCAL_URL
+    try:
+        with urllib.request.urlopen(f"{LOCAL_URL}/info", timeout=timeout):
+            return True
+    except urllib.error.HTTPError:
+        return True                       # (it answered: only the token was missing)
+    except Exception:  # noqa: BLE001  (refused, timed out: not running, or too busy to say)
+        return False
+
+
+def container_state() -> str:
+    """"running", "stopped", "missing" (no container yet) or "unknown" (Docker didn't answer in time)."""
+    code, out = _run(["docker", "ps", "-a", "--filter", f"name=^{CONTAINER}$", "--format", "{{.State}}"], 90)
+    if code != 0:
+        return "unknown"
+    st = out.strip().splitlines()[0].strip().lower() if out.strip() else ""
+    if not st:
+        return "missing"
+    return "running" if st in ("running", "restarting") else "stopped"
+
+
+def ensure(log=print, answers=answers, docker_state=docker_state, container_state=container_state) -> str:
+    """Make sure NodeODM is running; start it if not. Returns a short status sentence.
+
+    Run every few minutes while surveys process, so it must never stop a run: the last steps of a big survey
+    (elevation surface, photo map) load the PC so much that Docker's own commands can take a minute to
+    answer. A container that is there is never removed here (that killed the run, which then started over
+    on the server); a stopped one is started again with its tasks, and only a missing one is made anew."""
+    if answers():
+        return "Processing is running."
     st = docker_state()
     if st == "missing":
         return "Docker Desktop is not installed: processing can't run until it is (docker.com)."
     if st == "off":
-        return "Docker Desktop is not running: start it (and set it to start when you sign in)."
-    img = running_image()
-    if not img:
-        img = start(log=log)
+        return "Docker Desktop is not running or not answering: start it (and set it to start when you sign in)."
+    c = container_state()
+    if c in ("running", "unknown"):
+        return "Processing is running (busy: it is slow to answer just now)."
+    if c == "stopped":
+        log("Starting processing again …")
+        code, out = _run(["docker", "start", CONTAINER], 300)
+        if code == 0:
+            return "Processing is running (started again)."
+        log(out.strip()[-400:])
+        return "Processing (NodeODM) is stopped and did not start again: use Restart processing in the menu."
+    img = start(log=log)
     return f"Processing is running ({img})."

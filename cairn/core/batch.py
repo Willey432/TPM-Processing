@@ -904,7 +904,14 @@ class BatchRunner:
                 sl = odm.stage_from_line(ln)
                 if sl:
                     stage = sl[1]
-            msg = {10: "Queued on the server", 20: stage or job.message or "Processing"}.get(code, job.message)
+            if code == 10 and job.progress > 15:
+                # it had got somewhere and is waiting again: the server's processing was restarted under it
+                self._log(job, f"[{_now()}] The server started this survey over (its processing was restarted "
+                               f"at {job.progress:.0f}%)")
+                msg = "Started over on the server (its processing was restarted)"
+                job.log_line, lines = 0, []          # (its log starts again too)
+            else:
+                msg = {10: "Queued on the server", 20: stage or job.message or "Processing"}.get(code, job.message)
             if code == 20 and msg.startswith(("Waiting", "Queued", "Uploading")) or " not reachable " in msg:
                 msg = "Processing"
             self._update(job, log_line=job.log_line + len(lines), progress=overall_progress(pct), message=msg)

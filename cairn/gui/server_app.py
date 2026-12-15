@@ -261,6 +261,13 @@ class ServerApp(QtCore.QObject):
 
     def restart_odm(self):
         from ..core import nodeodm_docker as ND
+        app = self.srv.app if self.srv is not None else None
+        running = [t for t in (app.server_tasks() if app else []) if t.get("status") == "processing"]
+        if running and QtWidgets.QMessageBox.question(
+                None, NAME, f"{running[0].get('site') or 'A survey'} is processing right now. Restarting stops it, "
+                            "and it starts over from the beginning. Restart anyway?") \
+                != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
 
         def go():
             try:

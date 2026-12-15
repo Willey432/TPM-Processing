@@ -324,6 +324,13 @@ newer version, choose **Install now** (it saves your survey, closes, and opens a
 few hours turns the sidebar button into **Install version …**. On a Mac, if a newer version is out but
 GitHub hasn't built its Mac app yet, the window says so rather than calling your copy up to date.
 
+**A survey that starts over near the end:** before 0.60.0, the Server app's check every two minutes that
+processing is running could mistake a very busy PC (the last steps, elevation surface and photo map, load it
+most) for processing having stopped, and restart it, so the survey started over on the server. The check now
+asks processing itself and never removes it while it is there. If the server is ever restarted under a survey,
+the laptop's queue says *Started over on the server* and its processing_log.txt notes when. *Restart processing
+(NodeODM)* in the tray menu asks first when a survey is processing.
+
 **What a survey is doing now:** on the portal's *Status* page, a survey that is processing says which part
 it is on, under its progress: *Reading the photos*, *Aligning the photos*, *Generating points*, *Cleaning up
 the points*, *Building the 3D mesh*, *Placing it on the map*, *Making the elevation surface*, *Making the
