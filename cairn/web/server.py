@@ -538,7 +538,9 @@ def _pile_json(p, q, nd: int = 4) -> dict:
             "stale": bool(q.stale or r is None),
             "volume": u.fmt_volume(r.cut_m3) if r else "", "mass": u.fmt_mass(p.tonnage_kg(q)) if r else "",
             "m3": r.cut_m3 if r else None, "base": q.base_method,
-            "base_used": (r.method if r else ""), "touching": [n.id for n in p.touching(q)] if q.polygon else []}
+            "base_used": (r.method if r else ""), "touching": [n.id for n in p.touching(q)] if q.polygon else [],
+            "hidden": [[[round(float(x), nd), round(float(y), nd)] for x, y in h] for h in q.hidden_toe],
+            "assumed": u.fmt_volume(r.assumed_m3) if r and r.assumed_m3 > 0 else ""}
 
 
 def _survey_json(app: App, p, who: str) -> dict:
@@ -1004,7 +1006,7 @@ def _snap_toes(h: Handler):
         dsm = p.dsm()
         if dsm is None:
             raise HttpError(404, "This survey has no surface yet.")
-        poly, n = GC.snapped(q.polygon, GC.check_pile(dsm, q.polygon))
+        poly, n = GC.snapped(q.polygon, GC.check_pile(dsm, q.polygon, hidden=q.hidden_toe))
         if n:
             q.polygon = poly
             q.stale = True
@@ -1068,8 +1070,26 @@ def _pile_update(h: Handler):
         before = p.touching(q) if "polygon" in b else []
         if "polygon" in b:
             q.polygon = _poly(b)
+            if q.hidden_toe:
+                from ..core.volumes import hidden_toe_after
+                q.hidden_toe = hidden_toe_after(q.hidden_toe, q.polygon, 0.3 / p.dsm().unit_m)
             q.stale = True
             what.append("outline")
+        if "hidden" in b:
+            # the toe a tree hides: {"from": [x, y], "to": [x, y]} marks that stretch of the outline, null
+            # clears them all
+            if b["hidden"] is None:
+                q.hidden_toe = []
+                what.append("no hidden toe")
+            else:
+                from ..core.volumes import outline_stretch
+                try:
+                    a, c = [(float(v[0]), float(v[1])) for v in (b["hidden"]["from"], b["hidden"]["to"])]
+                except (KeyError, TypeError, ValueError, IndexError):
+                    raise HttpError(400, "Bad hidden toe.") from None
+                q.hidden_toe = q.hidden_toe + [outline_stretch(q.polygon, a, c)]
+                what.append("hidden toe")
+            q.stale = True
         if "name" in b:
             q.name = str(b["name"]).strip() or str(q.id)
             what.append("name")
@@ -1082,6 +1102,13 @@ def _pile_update(h: Handler):
             what.append("base")
         if q.stale:
             _compute(p, [q], before)
+        if "hidden" in b and b["hidden"] is not None and q.result is None:
+            try:
+                p.compute_pile(q)
+            except ValueError as exc:            # (most of the toe marked hidden: nothing left to go by)
+                q.hidden_toe = q.hidden_toe[:-1]
+                _compute(p, [q])
+                raise HttpError(400, str(exc)) from None
         h.app.save(p, who, A.PILES, f"pile {q.id}: {', '.join(what)}")
         h._json(_survey_json(h.app, p, who))
 

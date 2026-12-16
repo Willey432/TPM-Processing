@@ -69,3 +69,118 @@ def test_a_stretch_follows_the_outline(tmp_path):
     assert len(outline_stretch(poly, (1, 0), (0, 1))) == 3   # the short way round, past (0, 0)
     assert hidden_toe_after([s], poly, 0.3) == [s]
     assert hidden_toe_after([s], [(0, 0), (5, 0), (5, 5), (0, 5)], 0.3) == []
+
+
+def _project(tmp_path):
+    from cairn.core.project import Project, Stockpile
+    dsm, true = _site(tmp_path)
+    p = Project(name="Tree")
+    p.path = str(tmp_path / "Tree.tpm")
+    p.dsm_path = dsm.path
+    p.stockpiles = [Stockpile(id=1, name="1", polygon=_circle(), base_method="plane")]
+    return p, true
+
+
+def test_the_toe_check_leaves_the_hidden_toe_alone(tmp_path):
+    from cairn.core import groundcheck as GC
+    p, _ = _project(tmp_path)
+    q = p.stockpiles[0]
+    q.hidden_toe = [outline_stretch(q.polygon, (20.2, 13.2), (20.2, 16.8))]
+    r = GC.check_project(p)[1]
+    under = [t for t in r["points"] if t["status"] == "hidden"]
+    assert r["hidden"] == len(under) >= 3
+    assert not any(t["move"] for t in under)
+    assert GC.snapped(q.polygon, r)[0][under[0]["i"]] == q.polygon[under[0]["i"]]
+
+
+def test_it_is_kept_with_the_pile(tmp_path):
+    from cairn.core.project import Project
+    p, true = _project(tmp_path)
+    q = p.stockpiles[0]
+    q.hidden_toe = [outline_stretch(q.polygon, (20.2, 13.2), (20.2, 16.8))]
+    p.compute_pile(q)
+    assert q.result.cut_m3 == pytest.approx(true, rel=0.05) and q.result.assumed_m3 > 0
+    p.save()
+    again = Project.load(p.path)
+    assert again.stockpiles[0].hidden_toe == q.hidden_toe
+    assert again.stockpiles[0].result.assumed_m3 == pytest.approx(q.result.assumed_m3)
+
+
+def test_mark_it_on_the_desktop(tmp_path):
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from cairn.gui.common import AppState
+    from cairn.gui.page_piles import PilesPage
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    p, true = _project(tmp_path)
+    p.compute_pile(p.stockpiles[0])
+    tree_counted = p.stockpiles[0].result.cut_m3
+    state = AppState()
+    state.project = p
+    page = PilesPage(state)
+    page.resize(1200, 800)
+    page.show()
+    page.reload()
+    app.processEvents()
+    page.start_hidden(1)
+    assert page.act_draw.isChecked()
+    page._new_polygon([(20.2, 13.2), (20.3, 15.0), (20.2, 16.8)])      # clicked along the tree's stretch
+    q = p.stockpiles[0]
+    assert len(q.hidden_toe) == 1 and not page.act_draw.isChecked()
+    assert q.result.cut_m3 == pytest.approx(true, rel=0.05) and q.result.cut_m3 < tree_counted
+    assert "Under a tree (assumed)" in page.result.text()
+    assert page.map.canvas.hidden_items.get(1)                          # drawn dashed on the map
+    page._pile_edited(1, [(x + 0.01, y) for x, y in q.polygon])         # a small edit keeps it
+    assert len(q.hidden_toe) == 1
+    page.clear_hidden(1)
+    assert q.hidden_toe == [] and not page.map.canvas.hidden_items.get(1)
+    page.close()
+
+
+def test_mark_it_on_the_portal(tmp_path, monkeypatch):
+    import json
+    import os
+    import threading
+    import urllib.request
+    from http.cookiejar import CookieJar
+    from cairn.web.server import make_server
+    folder = tmp_path / "Acme" / "Pit" / "Stockpiles" / "2026-12-01"
+    folder.mkdir(parents=True)
+    p, true = _project(folder)
+    p.path = str(folder / "Tree.tpm")
+    p.compute_pile(p.stockpiles[0])
+    p.save()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    srv = make_server(str(tmp_path), port=0, host="127.0.0.1")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+
+    def call(path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}",
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "X-TPM": "1"})
+        try:
+            r = op.open(req, timeout=120)
+            return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+    try:
+        assert call("/api/users", {"name": "Sam", "password": "pw1234"})[0] == 200
+        sid = "Acme/Pit/Stockpiles/2026-12-01/Tree.tpm"
+        st, sv = call("/api/pile", {"id": sid, "pile": 1, "hidden": {"from": [20.2, 13.2], "to": [20.2, 16.8]}})
+        assert st == 200
+        q = sv["piles"][0]
+        assert len(q["hidden"]) == 1 and q["assumed"] and q["m3"] == pytest.approx(true, rel=0.05)
+        gc = call("/api/groundcheck?id=" + urllib.request.quote(sid))[1]
+        assert gc["piles"]["1"]["hidden"] >= 3
+        st, sv = call("/api/pile", {"id": sid, "pile": 1, "hidden": {"from": [20.2, 16.8], "to": [9.8, 15.0]}})
+        assert st == 200          # (the short way round, over the top: most of the toe hidden now)
+        st, d = call("/api/pile", {"id": sid, "pile": 1, "hidden": {"from": [9.8, 15.0], "to": [20.2, 13.2]}})
+        assert st == 400 and "hidden" in d["error"]                     # all of it: nothing to go by
+        assert len(call("/api/survey?id=" + urllib.request.quote(sid))[1]["piles"][0]["hidden"]) == 2
+        st, sv = call("/api/pile", {"id": sid, "pile": 1, "hidden": None})
+        assert st == 200 and sv["piles"][0]["hidden"] == [] and not sv["piles"][0]["assumed"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

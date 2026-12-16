@@ -36,6 +36,7 @@ MAX_CELLS = 1600      # the grid read for one pile is at most this many cells a 
 OK, HIGH, LOW, UNKNOWN = "ok", "high", "low", "unknown"
 SHARED = "shared"     # on the line between two touching piles: it is meant to be up on the material
 WALL = "wall"         # up on a wall or against a structure: no ground just outside it to move it to
+HIDDEN = "hidden"      # under a tree: assumed (core/volumes hidden toe)
 TOUCH_M = 1.0         # a toe point this close to another pile's outline is on the line between them
 
 
@@ -310,11 +311,12 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     return {"xy": P[keep], "z": gz[keep], "walled": walled, "wall": wall, "all_xy": P, "floor": floor}
 
 
-def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
+def check_pile(surface, polygon, tol_m: float = TOL_M, others=(), hidden=()) -> dict:
     """{"points": [{i, x, y, z, ground, dz, dz_m, status, move}], "ok", "high", "low", "unknown", "shared",
     "worst_m"} for one pile's outline on ``surface`` (core.surface.Surface). ``others``: the other piles'
     outlines; their material is not taken for ground, and toe points on the line where this pile touches
-    one of them are "shared" (meant to be up on the material), not flagged."""
+    one of them are "shared" (meant to be up on the material), not flagged. ``hidden``: stretches of the
+    outline where a tree hides the toe (core/volumes): their points are assumed, never judged or moved."""
     poly = [(float(x), float(y)) for x, y in polygon]
     if len(poly) >= 2 and poly[0] == poly[-1]:
         poly = poly[:-1]
@@ -329,11 +331,22 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
     shared = _near_others(others, poly, TOUCH_M * m)
     walls = near_walls(g, poly, um)
     coefs = _planes(np.asarray(poly, float), rx, ry, rz, tol / 2, (RADIUS_M * m,))
+    under = np.zeros(len(poly), bool)
+    if hidden:
+        from .volumes import HIDDEN_TOL_M, _dist, _lines
+        lines = _lines(hidden)
+        if lines is not None:
+            P = np.asarray(poly, float)
+            under = _dist(lines, P[:, 0], P[:, 1]) <= HIDDEN_TOL_M * m
 
     points = []
     for i, ((px, py), (nx, ny), z, coef) in enumerate(zip(poly, normals, zs, coefs)):
         rec = {"i": i, "x": px, "y": py, "z": None if np.isnan(z) else float(z), "ground": None, "dz": None,
                "dz_m": None, "status": UNKNOWN, "move": None}
+        if under[i]:
+            rec["status"] = HIDDEN          # under the tree: the toe here is assumed, not measured
+            points.append(rec)
+            continue
         if coef is None or np.isnan(z):
             points.append(rec)
             continue
@@ -364,7 +377,7 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=()) -> dict:
             rec["status"] = WALL
         points.append(rec)
     out = {"points": points}
-    for s in (OK, HIGH, LOW, UNKNOWN, SHARED, WALL):
+    for s in (OK, HIGH, LOW, UNKNOWN, SHARED, WALL, HIDDEN):
         out[s] = sum(1 for p in points if p["status"] == s)
     judged = [abs(p["dz_m"]) for p in points if p["dz_m"] is not None and p["status"] not in (SHARED, WALL)]
     out["worst_m"] = max(judged) if judged else None
@@ -381,7 +394,7 @@ def check_project(project, tol_m: float = TOL_M) -> dict:
     for q in project.stockpiles:
         others = [o.polygon for o in project.stockpiles if o.id != q.id]
         try:
-            out[q.id] = check_pile(dsm, q.polygon, tol_m, others)
+            out[q.id] = check_pile(dsm, q.polygon, tol_m, others, q.hidden_toe)
         except ValueError as exc:
             out[q.id] = {"error": str(exc), "points": []}
     return out

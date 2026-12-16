@@ -717,7 +717,7 @@ class PilesPage(QtWidgets.QWidget):
     def _draw_pile(self, pile: Stockpile):
         col = self.p.pile_color(pile)
         self.map.canvas.set_pile(pile.id, pile.polygon, col, str(pile.id), selected=(pile.id == self.selected),
-                                 fill_alpha=25 if self.act_heights.isChecked() else 70)
+                                 fill_alpha=25 if self.act_heights.isChecked() else 70, hidden=pile.hidden_toe)
 
     def _fill_materials(self):
         cur = self.f_mat.currentText()
@@ -908,6 +908,8 @@ class PilesPage(QtWidgets.QWidget):
             ("Volume (above base)", f"<b>{u.fmt_volume(r.cut_m3)}</b>"),
             ("Tonnage", f"<b>{u.fmt_mass(self.p.tonnage_kg(pile))}</b> @ {u.fmt_density(mat.density_kgm3)}"),
             ("Uncertainty (1σ)", f"± {u.fmt_volume(r.uncertainty_m3, 1)}"),
+        ] + ([("Under a tree (assumed)", f"{u.fmt_volume(r.assumed_m3, 1)} over {u.fmt_area(r.assumed_area_m2)}")]
+             if r.assumed_m3 > 0 or pile.hidden_toe else []) + [
             ("Below base", u.fmt_volume(r.fill_m3, 1)),
             ("Net volume", u.fmt_volume(r.net_m3)),
             ("Footprint", f"{u.fmt_area(r.area_m2)} ({u.fmt_acres(r.area_m2)})"),
@@ -1097,6 +1099,9 @@ class PilesPage(QtWidgets.QWidget):
             for o in near:
                 jm.addAction(f"{o.id} {o.name if o.own_name else ''}".strip(), lambda o=o: self.join_piles(int(pid), o.id))
         m.addAction("Split in two…", lambda: self.start_split(int(pid)))
+        m.addAction("Toe hidden under a tree: mark it…", lambda: self.start_hidden(int(pid)))
+        if pile is not None and pile.hidden_toe:
+            m.addAction("Clear the hidden toe", lambda: self.clear_hidden(int(pid)))
         m.addSeparator()
         m.addAction("Delete pile", self.delete_selected)
         m.exec(self.table.viewport().mapToGlobal(pos))
@@ -1131,7 +1136,7 @@ class PilesPage(QtWidgets.QWidget):
 
     def start_split(self, pid: int):
         """Draw the dividing line across the pile (click points, double-click or right-click to finish)."""
-        self._split_id = pid
+        self._split_id, self._hide_id = pid, None
         self.map.canvas.min_points = 2
         self.act_draw.setChecked(True)
         self._tell(f"Split pile {pid}: click on one side of the pile, then the other, along where it divides "
@@ -1152,7 +1157,50 @@ class PilesPage(QtWidgets.QWidget):
         self.select(two.id)
         self._changes_timer.start()
 
+    def start_hidden(self, pid: int):
+        """Mark the stretch of toe a tree hides: click where it starts on the outline, then where it ends."""
+        self._hide_id, self._split_id = pid, None
+        self.map.canvas.min_points = 2
+        self.act_draw.setChecked(True)
+        self._tell(f"Hidden toe of pile {pid}: first move the outline out under the tree to where the toe should "
+                   "be (Edit toe). Then click the outline where the tree starts to cover the toe, and double-click "
+                   "where it stops. The toe between is assumed from the toe either side, and the pile under the "
+                   "leaves from what can be seen of it. Esc cancels.")
+
+    def _hidden_done(self, pts):
+        pid, self._hide_id = self._hide_id, None
+        self.map.canvas.min_points = 3
+        self.act_draw.setChecked(False)
+        pile = self.p.pile(pid)
+        if pile is None:
+            return
+        from ..core.volumes import outline_stretch
+        old = list(pile.hidden_toe)
+        pile.hidden_toe = old + [outline_stretch(pile.polygon, pts[0], pts[-1])]
+        try:
+            self.p.compute_pile(pile)
+        except ValueError as exc:
+            pile.hidden_toe = old
+            QtWidgets.QMessageBox.information(self, "Hidden toe", str(exc))
+            return
+        self.state.mark_dirty()
+        self.refresh_all()
+        self.select(pid)
+
+    def clear_hidden(self, pid: int):
+        pile = self.p.pile(pid)
+        if pile is None:
+            return
+        pile.hidden_toe = []
+        pile.stale = True
+        self.state.mark_dirty()
+        self.compute([pile])
+        self.refresh_all()
+        self.select(pid)
+
     def _new_polygon(self, pts):
+        if getattr(self, "_hide_id", None) is not None:
+            return self._hidden_done(pts)
         if getattr(self, "_split_id", None) is not None:
             return self._split_done(pts)
         if self.p.dsm() is None:
@@ -1178,6 +1226,10 @@ class PilesPage(QtWidgets.QWidget):
         if pile is None:
             return
         pile.polygon = pts
+        if pile.hidden_toe:
+            from ..core.volumes import hidden_toe_after
+            dsm = self.p.dsm()
+            pile.hidden_toe = hidden_toe_after(pile.hidden_toe, pts, 0.3 / (dsm.unit_m if dsm else 1.0))
         pile.stale = True
         self.state.mark_dirty()
         self._draw_pile(pile)
@@ -1240,7 +1292,7 @@ class PilesPage(QtWidgets.QWidget):
             elif self.view3d.view is not None:
                 self.view3d.view.setFocus()
         else:
-            self._split_id = None
+            self._split_id = self._hide_id = None
             self.map.canvas.min_points = 3
             if self.map.canvas.mode == MapCanvas.MODE_DRAW:
                 self.map.canvas.set_mode(MapCanvas.MODE_NONE)

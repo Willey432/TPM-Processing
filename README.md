@@ -743,6 +743,23 @@ Notes:
    n ≈ perimeter / 2 m, and σ_sys is the stated vertical accuracy (only when the base is a fixed elevation
    or another survey).
 
+**A toe hidden under a tree:** where a tree hangs over a pile, the survey sees the leaves, not the toe or
+the pile under them. Move the outline out under the tree to where the toe should be (Edit toe, or *Edit
+outline* on the portal), then mark that stretch as hidden: on the desktop, right-click the pile in the list,
+*Toe hidden under a tree: mark it…*, then click the outline where the tree starts to cover the toe and
+double-click where it stops. On the portal, *Mark the hidden toe…* in the pile's card, then tap both ends.
+The stretch shows as a dashed white line, and then:
+- the toe heights along it are not read from the survey (they would be the leaves); the ground is assumed
+  to carry on from the real toe on either side;
+- the leaves over the pile are found (green in the photo, or rising more steeply from the hidden toe than
+  a pile can), and the pile under them is assumed: a smooth surface carrying on from the part of the pile
+  that can be seen, down to the assumed toe;
+- the toe check leaves the points on that stretch alone (*assumed (hidden under a tree)*), so *Move
+  flagged points to the ground* never moves them up into the tree.
+The pile's details show how much of its volume is under the tree (*Under a tree (assumed)*). Mark only what
+the tree really hides: the more that is assumed, the more the volume depends on the guess. *Clear the hidden
+toe* takes it off again.
+
 The test suite (`tests/`) checks the engine against analytic cone, frustum and windrow volumes on
 sloped ground. Toe TIN and best-fit plane agree to within 0.5%. Piles found with 🎯 Detect are checked on a
 simulated yard (touching piles, a lumpy pile, a windrow, piles by a truck, a building and a bench face, a

@@ -373,9 +373,26 @@ class MapCanvas(pg.PlotWidget):
         if items:
             for it in items[:2]:   # polygon item, label item (3rd entry is the coordinate list)
                 self.vb.removeItem(it)
+        for it in getattr(self, "hidden_items", {}).pop(pid, []):
+            self.vb.removeItem(it)
 
-    def set_pile(self, pid: int, coords, color: str, label: str, selected=False, fill_alpha=70):
+    def set_pile(self, pid: int, coords, color: str, label: str, selected=False, fill_alpha=70, hidden=()):
         self.remove_pile(pid)
+        # the toe a tree hides (assumed, not measured): dashed white along the outline
+        self.hidden_items = getattr(self, "hidden_items", {})
+        for h in hidden or ():
+            path = QtGui.QPainterPath(QtCore.QPointF(*h[0]))
+            for x, y in h[1:]:
+                path.lineTo(x, y)
+            for col, w, dash in (("#000000", 5.0, False), ("#ffffff", 3.0, True)):
+                li = QtWidgets.QGraphicsPathItem(path)
+                pen = _pen(col, w)
+                if dash:
+                    pen.setStyle(QtCore.Qt.DashLine)
+                li.setPen(pen)
+                li.setZValue(62)         # (over the edit outline too)
+                self.vb.addItem(li)
+                self.hidden_items.setdefault(pid, []).append(li)
         poly = QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in coords])
         it = QtWidgets.QGraphicsPolygonItem(poly)
         it.setPen(_pen("#ffffff" if selected else color, 3.0 if selected else 2.0))

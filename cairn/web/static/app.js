@@ -633,6 +633,16 @@ const MAP = {
         break;
       }
     }
+    // the toe a tree hides: dashed white along the outline, assumed rather than measured
+    for (const p of sv.piles) for (const hl of p.hidden || []) {
+      c.beginPath(); hl.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+      c.setLineDash([7, 5]); c.lineWidth = 5; c.strokeStyle = "rgba(0,0,0,.55)"; c.stroke();
+      c.lineWidth = 3; c.strokeStyle = "#fff"; c.stroke(); c.setLineDash([]);
+    }
+    if (this.hide) for (const [x, y] of this.hide.pts) {
+      const [px, py] = this.w2s(x, y);
+      c.beginPath(); c.arc(px, py, 8, 0, 7); c.fillStyle = "#fff"; c.fill(); c.lineWidth = 3; c.strokeStyle = css("accent"); c.stroke();
+    }
     const gc = this.gc;
     if (gc && !this.edit) for (const p of sv.piles) {
       const r = gc.piles[String(p.id)];
@@ -748,7 +758,7 @@ async function change(path, body, msg) {
 }
 
 function setMode(m) {
-  MAP.split = null;
+  MAP.split = null; MAP.hide = null;
   MAP.mode = m; MAP.box = null; MAP.draft = m === "draw" ? [] : null; MAP.found = null;
   if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; }
   document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
@@ -782,6 +792,15 @@ function hint() {
       { hu: () => { MAP.split.pts.pop(); hint(); MAP.draw(); }, hx: () => { MAP.split = null; MAP.draft = null; hint(); MAP.draw(); },
         hs: async () => { const sp = MAP.split; MAP.split = null; MAP.draft = null; hint();
           if (await change("/api/pile/split", { pile: sp.id, line: sp.pts }, "Splitting it and working out both volumes…")) toast("Split into two piles"); } });
+  }
+  if (MAP.hide) {
+    const n = MAP.hide.pts.length;
+    return set(`<span>${n === 0 ? "Tap the outline where the hidden toe starts (where the tree begins to cover it)…" : n === 1 ? "…then where it ends." : "The toe between the two points is assumed."}</span>
+      <button class="btn" id="hu" ${n ? "" : "disabled"}>Undo</button><button class="btn" id="hx">Cancel</button>
+      <button class="btn primary" id="hh" ${n === 2 ? "" : "disabled"}>Mark hidden toe</button>`,
+      { hu: () => { MAP.hide.pts.pop(); hint(); MAP.draw(); }, hx: () => { MAP.hide = null; hint(); MAP.draw(); },
+        hh: async () => { const hd = MAP.hide; MAP.hide = null; hint();
+          if (await change("/api/pile", { pile: hd.id, hidden: { from: hd.pts[0], to: hd.pts[1] } }, "Working out the volume…")) toast("Hidden toe marked: the pile under the cover is assumed"); } });
   }
   if (MAP.edit) {
     return set(`<span>Drag the points · tap a small dot to add one</span>
@@ -874,6 +893,7 @@ function tap(p) {
   const w = MAP.s2w(...p);
   if (MAP.mode === "draw") { MAP.draft.push(w); hint(); MAP.draw(); return; }
   if (MAP.split) { MAP.split.pts.push(w); MAP.draft = MAP.split.pts; hint(); MAP.draw(); return; }
+  if (MAP.hide) { if (MAP.hide.pts.length < 2) MAP.hide.pts.push(w); hint(); MAP.draw(); return; }
   if (MAP.mode === "find" && MAP.found) {
     const f = MAP.found.find((f) => inside(w, f.polygon));
     if (f) { f.pick = !f.pick; hint(); MAP.draw(); }
@@ -946,6 +966,7 @@ function renderPanel() {
         <div style="margin-left:18px"><div class="muted small">Weight</div><b>${esc(q.mass || "—")}</b></div></div>
       ${baseCard(q)}
       ${toeCard(q)}
+      ${hiddenCard(q)}
       <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><button class="btn" id="q3" style="margin-left:8px">3D</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
     <h2>Piles</h2>
     ${sv.piles.length ? `<div class="list">${sv.piles.map((p) => `<div class="pile ${p.id === MAP.sel ? "on" : ""}" data-id="${p.id}">
@@ -996,6 +1017,8 @@ function renderPanel() {
         change("/api/pile/merge", { pile: q.id, other: o.id }, "Joining them…");
     });
     if ($("#qsnap")) $("#qsnap").onclick = () => snapToes(q);
+    $("#qhide").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.hide = { id: q.id, pts: [] }; zoomTo(q, 0.6); hint(); MAP.draw(); };
+    if ($("#qunhide")) $("#qunhide").onclick = () => change("/api/pile", { pile: q.id, hidden: null }, "Working out the volume…");
     $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
   }
   if ($("#psent")) $("#psent").onclick = async () => {
@@ -1028,8 +1051,8 @@ document.addEventListener("click", (e) => {
   openFile(a.dataset.file, a.dataset.name);
 });
 window.addEventListener("popstate", () => { if (VIEWER.el) closeFile(true); if (V3.el) close3D(true); });
-const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", shared: "#b07cf2", wall: "#8a6d5a", unknown: "#9a9a9a" };
-const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", shared: "on the line to the next pile", wall: "on a wall or structure", unknown: "no ground to compare" };
+const TOE_CSS = { ok: "#2fbf71", high: "#f2a53a", low: "#4a90e2", shared: "#b07cf2", wall: "#8a6d5a", hidden: "#ffffff", unknown: "#9a9a9a" };
+const TOE_WORDS = { ok: "at ground level", high: "above the ground", low: "below the ground", shared: "on the line to the next pile", wall: "on a wall or structure", hidden: "assumed (hidden under a tree)", unknown: "no ground to compare" };
 
 // how far a toe point is off the ground, in the survey's length unit (feet or metres)
 function offText(t) {
@@ -1062,13 +1085,23 @@ function baseCard(q) {
     <div class="row" style="margin-top:6px"><button class="btn" id="qsplit">Split in two…</button></div>`;
 }
 
+// a tree over the toe: the toe under it is assumed from the real toe either side, the pile under the leaves
+// from what can be seen of it
+function hiddenCard(q) {
+  const n = (q.hidden || []).length;
+  return `<div class="toes"><div class="muted small">Toe hidden under a tree?</div>
+    ${n ? `<div class="small" style="margin-top:4px"><span class="toe"><i style="background:#fff;border:2px dashed #555"></i>${n === 1 ? "1 stretch" : n + " stretches"} assumed</span>${q.assumed ? ` · <b>${esc(q.assumed)}</b> of the volume is under the cover` : ""}</div>` : ""}
+    ${n ? "" : `<div class="small muted" style="margin-top:4px">First edit the outline out under the tree to where the toe should be, then mark that stretch: its height and the pile under the leaves are assumed from what can be seen.</div>`}
+    <div class="row" style="margin-top:6px;gap:6px"><button class="btn" id="qhide">${n ? "Mark another" : "Mark the hidden toe…"}</button>${n ? '<button class="btn" id="qunhide">Clear</button>' : ""}</div></div>`;
+}
+
 function toeCard(q) {
   const r = MAP.gc && MAP.gc.piles[String(q.id)];
   if (!r) return MAP.sv.map ? `<div class="toes muted small">Checking toe points…</div>` : "";
   const off = r.high + r.low;
   const dot = (s, n) => n ? `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${n} ${TOE_WORDS[s]}</span>` : "";
   return `<div class="toes"><div class="muted small">Toe points</div>
-    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("shared", r.shared)}${dot("wall", r.wall)}${dot("unknown", r.unknown)}</div>
+    <div class="toelist">${dot("ok", r.ok)}${dot("high", r.high)}${dot("low", r.low)}${dot("shared", r.shared)}${dot("wall", r.wall)}${dot("hidden", r.hidden)}${dot("unknown", r.unknown)}</div>
     ${off ? `<button class="btn primary" id="qsnap" style="margin-top:8px;width:100%">Move ${off} flagged point${off > 1 ? "s" : ""} to the ground</button>` : ""}</div>`;
 }
 
