@@ -668,6 +668,11 @@ const MAP = {
     if (this.found) {
       for (const f of this.found) {
         path(f.polygon);
+        if (f.replaces != null && !f.pick) {
+          c.setLineDash([6, 4]); c.fillStyle = "rgba(91,192,235,.12)"; c.fill();
+          c.lineWidth = 2; c.strokeStyle = "#5bc0eb"; c.stroke(); c.setLineDash([]);
+          continue;
+        }
         c.setLineDash(f.pick ? [] : [6, 4]);
         c.fillStyle = f.pick ? css("status-good") + "55" : "rgba(242,193,78,.12)"; c.fill();
         c.lineWidth = f.pick ? 3 : 2; c.strokeStyle = f.pick ? css("status-good") : "#f2c14e"; c.stroke();
@@ -772,8 +777,12 @@ function hint() {
   const set = (html, binds) => { el.innerHTML = html; el.classList.toggle("hidden", !html); for (const [id, fn] of Object.entries(binds || {})) $("#" + id, el).onclick = fn; };
   if (MAP.mode === "find" && MAP.found) {
     const n = MAP.found.filter((f) => f.pick).length;
-    return set(`<span>${MAP.found.length ? `Found ${MAP.found.length}. Tap the piles to add.` : "No new piles found there."}</span>
-      <button class="btn" id="hc">Cancel</button>${MAP.found.length ? `<button class="btn primary" id="ha" ${n ? "" : "disabled"}>Add ${n} pile${n === 1 ? "" : "s"}</button>` : ""}`,
+    const re = MAP.found.filter((f) => f.replaces != null);
+    const what = re.length ? ` ${re.length === MAP.found.length ? (re.length === 1 ? "It is" : "They are") : re.length === 1 ? "One is" : `${re.length} are`} already outlined (blue): tap to use the outline found instead.` : "";
+    const add = MAP.found.filter((f) => f.pick && f.replaces == null).length, swap = n - add;
+    const label = [add ? `Add ${add} pile${add === 1 ? "" : "s"}` : "", swap ? `Outline ${swap} again` : ""].filter(Boolean).join(", ") || "Add 0 piles";
+    return set(`<span>${MAP.found.length ? `Found ${MAP.found.length}. Tap the piles to add.${what}` : "No new piles found there."}</span>
+      <button class="btn" id="hc">Cancel</button>${MAP.found.length ? `<button class="btn primary" id="ha" ${n ? "" : "disabled"}>${label}</button>` : ""}`,
       Object.assign({ hc: () => setMode("find") }, MAP.found.length ? { ha: addFound } : {}));
   }
   if (MAP.mode === "find") return set(`<span>Drag a box around the piles to look for.</span><button class="btn" id="hx">Done</button>`, { hx: () => setMode("select") });
@@ -818,8 +827,12 @@ async function finishDraw() {
   if (await change("/api/piles/add", { polygons: [poly] }, "Adding the pile…")) { setMode("select"); MAP.sel = MAP.sv.piles[MAP.sv.piles.length - 1]?.id ?? null; renderPanel(); }
 }
 async function addFound() {
-  const polys = MAP.found.filter((f) => f.pick).map((f) => f.polygon);
-  if (await change("/api/piles/add", { polygons: polys }, `Adding ${polys.length} piles…`)) { toast(`${polys.length} piles added.`); setMode("select"); }
+  const picked = MAP.found.filter((f) => f.pick);
+  const polys = picked.filter((f) => f.replaces == null).map((f) => f.polygon);
+  const replace = picked.filter((f) => f.replaces != null).map((f) => [f.replaces, f.polygon]);
+  const words = [polys.length ? `${polys.length} pile${polys.length === 1 ? "" : "s"} added` : "",
+    ...picked.filter((f) => f.replaces != null).map((f) => `pile ${f.replaces_name} outlined again`)].filter(Boolean).join(", ");
+  if (await change("/api/piles/add", { polygons: polys, replace }, "Saving…")) { toast(words.charAt(0).toUpperCase() + words.slice(1) + "."); setMode("select"); }
 }
 async function findIn(rect) {
   const [[ax, ay], [bx, by]] = rect;

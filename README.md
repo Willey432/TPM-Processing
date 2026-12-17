@@ -166,7 +166,9 @@ What you can do there, in the same look as the desktop program (light or dark, f
 * **Status** board, **Projects** (customer ▸ site ▸ section ▸ date) and **Check & export** (open the report
   files, **Mark sent**).
 * Open a survey: the orthomosaic map with the piles, volumes and weights. Pinch to zoom, drag to move.
-* **Find piles**: drag a box over piles; tap the ones to add, then *Add*. **Draw**: tap around a pile's foot.
+* **Find piles**: drag a box over piles; tap the ones to add, then *Add*. A pile found where one is already
+  outlined (a rough box drawn round it) shows blue: tap it and *Outline again* to give that pile the outline
+  found (its name, material and history stay). **Draw**: tap around a pile's foot.
 * Tap a pile to rename it, set its material, **Edit outline** (drag points; tap a small dot to add one) or
   delete it. Volumes are worked out again on the server.
 * **Stockpiles done** and **Make the report** (PDF, Excel, CSV and map into the survey's *Report* folder).
@@ -234,6 +236,11 @@ It follows three rules, in this order:
    ground at the open front sets the floor (see *Bunkers and walls* below).
 
 ### Bunkers and walls
+
+Two bunkers side by side are two piles, even when the next one is filled almost to the top of the wall
+between them: where a wall's face can be seen along part of it, the wall is followed on along its line
+(its top still a ridge, or a step) and the two are never taken for one pile across it. (Before, the lower
+pile was taken for part of the taller one next door, and a box dragged round it alone found nothing.)
 
 A pile pushed into a concrete bunker has its outline along the wall tops, metres above the floor it stands
 on, so a base made from the outline loses a large part of the volume. **Automatic** now notices when much of

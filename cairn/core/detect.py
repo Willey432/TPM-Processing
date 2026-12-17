@@ -539,6 +539,11 @@ CLICK_MIN_HEIGHT_M = 0.3    # lowest hump that counts as a peak
 MERGE_RATIO = 0.5           # humps are one pile when the dip between them is above this share of the lower one
 MERGE_MIN_M = 0.3           # ... and at least this far above the floor
 MERGE_HIGH_RATIO = 0.25     # ... and above this share of the higher one (not a bump at its foot)
+MERGE_WALL_SHARE = 0.6      # ... and never across a wall: this much of the line between them on a wall's face
+MERGE_WALL_NEAR_M = 0.6     # ... (within this of the face)
+WALL_FOLLOW_M = 25.0        # a wall's face is followed on along its line this far at most,
+WALL_SIDE_M = 0.6           # ... while its top stands, this far to either side, ...
+WALL_RIDGE_M = 0.2          # ... this much above both sides (or a step of WALL_FACE_M from one to the other)
 TOE_SLOPE = 0.15            # going down a pile, its toe is where the slope eases below this (about 8.5 deg)
 TOE_LOW = 0.35              # ... in its lowest part: below this share of its height
 TOE_RISE_M = 0.2            # ... or where the ground starts to rise again
@@ -573,6 +578,8 @@ class _Seg:
     edge: set                  # basins that run off the window where the survey goes on
     open_m: float = 0.0        # width of the opening that found the floor (m)
     ends: np.ndarray | None = None   # border cells where the survey itself ends
+    walled: dict = field(default_factory=dict)   # (basin a, basin b) -> (cells of the line between them on a
+                                                 # wall's face, all its cells), for basins that touch a wall
 
     @property
     def cell_m(self) -> float:
@@ -841,7 +848,91 @@ def _segment(surface: Surface, bounds, cell: float, toe_m: float, min_h_m: float
         else:
             ends[sl] = True
     edge = set(np.unique(np.concatenate(sides)).tolist()) - {0} if sides else set()
-    return _Seg(g, u, z, valid, h, hs, lab, n, pk, pairs, edge, w * cell_m, ends)
+    return _Seg(g, u, z, valid, h, hs, lab, n, pk, pairs, edge, w * cell_m, ends,
+                _walled_pairs(lab, n, _wall_faces(z * u, valid, cell_m), cell_m, np.where(valid, g.filled(), z) * u))
+
+
+def _walls_on(zm: np.ndarray, faces: np.ndarray, cell_m: float) -> np.ndarray:
+    """Walls carry on straight past where their face can be seen: where the bunker beside one is filled almost
+    to its top, all that shows of it is a ridge (its top, a little above both sides). Each straight stretch of
+    face is followed on along its line while a ridge or a step is still there. Returns the cells added."""
+    out = np.zeros_like(faces)
+    rows, cols = faces.shape
+    lab, n = ndimage.label(faces, structure=np.ones((3, 3)))
+    step = 1.0
+    side = max(2, int(round(WALL_SIDE_M / cell_m)))
+    wob = max(1, int(round(0.3 / cell_m)))
+
+    def at(q):
+        r_, c_ = int(round(q[0])), int(round(q[1]))
+        return float(zm[r_, c_]) if 0 <= r_ < rows and 0 <= c_ < cols else np.nan
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        rr, cc = np.nonzero(lab[sl] == i)
+        if len(rr) < 3:
+            continue
+        rr = rr + sl[0].start
+        cc = cc + sl[1].start
+        pts = np.c_[rr, cc].astype(float)
+        mid = pts.mean(axis=0)
+        w, v = np.linalg.eigh(np.cov((pts - mid).T))
+        d = v[:, 1]                                     # along the wall
+        length = np.ptp((pts - mid) @ d) * cell_m
+        if length < WALL_MIN_LEN_M or np.sqrt(max(w[0], 0.0)) * cell_m > WALL_MAX_SPREAD_M:
+            continue
+        nrm = np.array([-d[1], d[0]])                    # across it
+        t = (pts - mid) @ d
+        for sign, t0 in ((1, t.max()), (-1, t.min())):
+            miss = 0
+            for k in range(1, int(WALL_FOLLOW_M / cell_m)):
+                p = mid + d * (t0 + sign * k * step)
+                # the ridge's top, within a little of the line; and the ground on either side of it
+                across = [p + nrm * j for j in range(-wob, wob + 1)]
+                tops = [at(a) for a in across]
+                if not np.isfinite(tops).any():
+                    break
+                j = int(np.nanargmax(tops))
+                c = across[j]
+                ztop, za, zb = tops[j], at(c - nrm * side), at(c + nrm * side)
+                if not (np.isfinite(za) and np.isfinite(zb)):
+                    break
+                ridge = ztop - max(za, zb) >= WALL_RIDGE_M
+                stepped = abs(za - zb) >= WALL_FACE_M and ztop >= max(za, zb) - 0.05
+                if ridge or stepped:
+                    miss = 0
+                    out[int(round(c[0])), int(round(c[1]))] = True
+                else:
+                    miss += 1
+                    if miss * cell_m > 0.5:
+                        break
+    return ndimage.binary_dilation(out) & ~faces if out.any() else out
+
+
+def _walled_pairs(lab: np.ndarray, n: int, faces: np.ndarray, cell_m: float, zm: np.ndarray) -> dict:
+    """For each pair of basins that touch: (how much of the line between them runs along a wall's face, how
+    long it is), when either touches a wall at all. Two bunkers side by side, filled to the top of the wall
+    between them, are two piles, not one."""
+    if not faces.any():
+        return {}
+    faces = faces | _walls_on(zm, faces, cell_m)
+    near = ndimage.distance_transform_edt(~faces) * cell_m <= MERGE_WALL_NEAR_M
+    keys, on = [], []
+    for a, b, na, nb in ((lab[:, :-1], lab[:, 1:], near[:, :-1], near[:, 1:]),
+                         (lab[:-1, :], lab[1:, :], near[:-1, :], near[1:, :])):
+        m = (a != b) & (a > 0) & (b > 0)
+        if m.any():
+            la, lb = a[m].astype(np.int64), b[m].astype(np.int64)
+            keys.append(np.minimum(la, lb) * (n + 1) + np.maximum(la, lb))
+            on.append((na | nb)[m])
+    if not keys:
+        return {}
+    uk, inv = np.unique(np.concatenate(keys), return_inverse=True)
+    on_n = np.bincount(inv, weights=np.concatenate(on).astype(float))
+    tot = np.bincount(inv)
+    by = {(int(k // (n + 1)), int(k % (n + 1))): (float(o), int(t)) for k, o, t in zip(uk, on_n, tot)}
+    walled = {a for (a, b), (o, _t) in by.items() if o > 0} | {b for (a, b), (o, _t) in by.items() if o > 0}
+    return {k: v for k, v in by.items() if k[0] in walled or k[1] in walled}
 
 
 def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_MIN_M) -> np.ndarray:
@@ -850,6 +941,9 @@ def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_M
     parent = list(range(seg.n + 1))
     top = list(seg.pk)
     stuck = [i in frozen for i in range(seg.n + 1)]
+    walls = [False] * (seg.n + 1)                   # groups beside a wall
+    for a, b in seg.walled:
+        walls[a] = walls[b] = True
 
     def find(i):
         while parent[i] != i:
@@ -865,10 +959,25 @@ def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_M
             continue                                # a bump in the ground at the foot of a pile
         if frozen and stuck[ra] != stuck[rb]:
             continue
+        if walls[ra] and walls[rb] and _wall_between(seg.walled, find, ra, rb):
+            continue                                # a wall between them: two bunkers, two piles
         parent[rb] = ra
+        walls[ra] = walls[ra] or walls[rb]
         top[ra] = max(top[ra], top[rb])
         stuck[ra] = stuck[ra] or stuck[rb]
     return np.array([find(i) for i in range(seg.n + 1)], np.int64)
+
+
+def _wall_between(walled: dict, find, ra: int, rb: int) -> bool:
+    """Is the line between two groups of basins mostly a wall's face? (Judged along all of it: a wall the
+    material is heaped to the top of on one side shows no face there, though it does further along.)"""
+    on = tot = 0
+    for (a, b), (o, t) in walled.items():
+        fa, fb = find(a), find(b)
+        if (fa == ra and fb == rb) or (fa == rb and fb == ra):
+            on += o
+            tot += t
+    return tot > 0 and on >= MERGE_WALL_SHARE * tot
 
 
 def _width_m(seg: _Seg, root: np.ndarray, gid: int) -> float:

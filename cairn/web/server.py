@@ -1181,19 +1181,34 @@ def _piles_add(h: Handler):
     b = h._body()
     who, path = _editable(h, b)
     polys = b.get("polygons") or []
+    swaps = b.get("replace") or []          # [[pile id, outline], ...]: a pile found where one was outlined
     with h.app.survey_lock(path):
         p = h.app.project(path)
         base = "auto"
         added = []
+        changed, before = [], []
+        for pid, pts in swaps:
+            q = p.pile(int(pid))
+            if q is None:
+                continue
+            before += p.touching(q)
+            q.polygon = _poly({"polygon": pts})
+            if q.hidden_toe:
+                from ..core.volumes import hidden_toe_after
+                q.hidden_toe = hidden_toe_after(q.hidden_toe, q.polygon, 0.3 / p.dsm().unit_m)
+            q.stale = True
+            changed.append(q)
         for pts in polys:
             poly = _poly({"polygon": pts})
             pid = p.next_pile_id()
             q = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=base)
             p.stockpiles.append(q)
             added.append(q)
-        _compute(p, added)
-        if added:
-            h.app.save(p, who, A.PILES, f"{len(added)} added")
+        _compute(p, added + changed, before)
+        if added or changed:
+            h.app.save(p, who, A.PILES, "; ".join(t for t in (
+                f"{len(added)} added" if added else "",
+                ", ".join(f"pile {q.name} outlined again" for q in changed)) if t))
         h._json(_survey_json(h.app, p, who))
 
 
@@ -1213,7 +1228,7 @@ def _detect(h: Handler):
         p = h.app.project(path)
         dsm_path, ortho = p.dsm_path, p.ortho_path or None
         ignored = list(p.ignored)
-        outlined = [Polygon(q.polygon).buffer(0) for q in p.stockpiles if len(q.polygon) >= 3]
+        outlined = [(q.id, q.name, Polygon(q.polygon).buffer(0)) for q in p.stockpiles if len(q.polygon) >= 3]
         u = p.unit_system
     if not (dsm_path and os.path.exists(dsm_path)):
         raise HttpError(400, "This survey has no surface yet.")
@@ -1227,11 +1242,16 @@ def _detect(h: Handler):
         if c.kind != "pile" or is_ignored(ignored, c.polygon):
             continue
         g = Polygon(c.polygon).buffer(0)
-        if any(g.intersection(e).area > 0.3 * min(g.area, e.area) for e in outlined if not e.is_empty):
+        over = [(pid, name, e) for pid, name, e in outlined
+                if not e.is_empty and g.intersection(e).area > 0.3 * min(g.area, e.area)]
+        f = {"polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in c.polygon],
+             "area": u.fmt_area(c.area_m2), "note": c.metrics.get("note", "")}
+        if len(over) == 1 and g.intersection(over[0][2]).area > 0.5 * g.area:
+            # a pile already outlined here (by hand, roughly): offered as its new outline
+            f.update(replaces=over[0][0], replaces_name=over[0][1])
+        elif over:
             continue
-        out.append({"polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in c.polygon],
-                    "area": u.fmt_area(c.area_m2),
-                    "note": c.metrics.get("note", "")})
+        out.append(f)
     _ = who
     h._json({"found": out})
 
