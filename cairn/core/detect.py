@@ -117,6 +117,10 @@ TEX_LEARN_M = 8.0          # ... and within this far of the point clicked
 TEX_LIT_PCT = 80           # the sunlit part of a pile: as bright as this percentile of it
 TEX_TWO_MIN = 0.1          # two looks (sun and shadow) when each is at least this share of what is learnt from
 TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
+TEX_RIM_M = 3.0            # a band of another material along the foot (wet mud round a pile) within this of the edge
+TEX_RIM_SCORE = 2.5        # ... this far from the pile's look, averaged over a small patch, is not pile
+TEX_RIM_PATCH_M = 0.8      # ... (the patch)
+TEX_RIM_ROUGH = 1.5        # ... unless it is rougher than the pile (coarse stone rolled to the toe is the pile's own)
 SUN_EDGE_M = 1.0           # near the edge of a shadow worked out from the sun, brightness also decides (the
                            # surface is smoothed: an edge may be a little off)
 
@@ -203,6 +207,29 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float, sun: tuple | None 
     return score
 
 
+def _rim(out: np.ndarray, score: np.ndarray, tex: np.ndarray, look: np.ndarray, cell_m: float) -> np.ndarray:
+    """A band of another material along the outline's edge (wet mud round a pile's foot): often narrower than
+    what the cell-by-cell look keeps (a metre or so), so it is judged on the look averaged over a small patch,
+    and only where it reaches the edge. Rougher than the pile, it is the pile's own coarse stone at its toe."""
+    fin = np.isfinite(score)
+    if fin.sum() < 50:
+        return np.zeros_like(out)
+    k = max(3, int(round(TEX_RIM_PATCH_M / cell_m)) | 1)
+    w = ndimage.uniform_filter(fin.astype(float), k)
+    sm = ndimage.uniform_filter(np.where(fin, score, 0.0), k) / np.maximum(w, 1e-6)
+    med = np.median(look, axis=0)
+    spread = np.maximum(1.4826 * np.median(np.abs(look - med), axis=0), TEX_FLOORS)
+    g = np.where(np.isfinite(tex[..., 3]), tex[..., 3], med[3])
+    rougher = ndimage.uniform_filter(g, k) > med[3] + TEX_RIM_ROUGH * spread[3]
+    d = ndimage.distance_transform_edt(out) * cell_m
+    rim = out & fin & (w > 0.5) & (d <= TEX_RIM_M) & (sm > TEX_RIM_SCORE) & ~rougher
+    lab, n = ndimage.label(rim)
+    if n == 0:
+        return rim
+    at_edge = np.unique(lab[rim & (d <= 1.5 * cell_m)])
+    return np.isin(lab, at_edge[at_edge > 0])
+
+
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
                  keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None,
                  not_from: np.ndarray | None = None, light: tuple | None = None) -> tuple[np.ndarray, float]:
@@ -242,11 +269,13 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
     score = None
     looks = _looks(tex[body]) if sun is None else \
         _looks(tex[body], np.where(sun[1][body], tex[body][:, 2] < TEX_SHADE * lit_b, sun[0][body]))
+    looks = list(looks)
     for f in looks:
         sc = _look_score(tex, f, lit_b, sun)
         score = sc if score is None else np.fmin(score, sc)
     other = out & np.isfinite(score) & (score > TEX_SCORE)
     other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
+    other |= _rim(out, score, tex, looks[0], cell_m)
     if not other.any():
         return out, 0.0
     trimmed = out & ~other
