@@ -289,6 +289,14 @@ keeps its grain, so shadowed parts stay in the outline (a darker, smoother patch
 pile's look is learnt in the sun and in the shade, so a pile can be tapped on either side. It is never
 learnt from ground the outline only reached by going on down past a bench.
 
+**Where the sun was.** From the time the photos were taken and where the site is, the app works out where
+the sun was during the flight, and from the surface, where every wall, pile and machine cast its shadow. It
+checks this against the shadows in the photo map: the drone's clock has no time zone and may be wrong, so
+when the photos' time doesn't match, the sun is found from the shadows alone (and on an overcast day, with no
+clear shadows, nothing is assumed). Detection then excuses a dark patch as shadow only where a shadow falls
+(or right at its edge): a dark patch in full sun is another material and is left out of the outline. This is
+worked out once per survey (a few seconds) the first time piles are found.
+
 ### Moving the outline in 3D on the phone
 
 In a pile's 3D view, drag the outline's points over the surface (one finger elsewhere turns the view, two

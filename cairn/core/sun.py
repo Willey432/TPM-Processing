@@ -21,7 +21,7 @@ import numpy as np
 
 SUN_MIN_ELEVATION = 4.0      # degrees: lower than this, the sun is behind something at the horizon anyway
 SUN_REACH_M = 60.0           # shadows are followed this far at most
-SUN_MIN_SCORE = 0.6          # shadows this much darker than the sunlit ground (in spreads): a sunny day
+SUN_MIN_SCORE = 0.25         # the shadows match the dark ground at least this well (a correlation): a sunny day
 SUN_MIN_SHADE = 0.01         # ... over at least this share of the ground looked at
 SUN_FIT_CELLS = 400          # the fit is made on a grid about this many cells across
 SUN_FIT_SPAN_M = 160.0       # ... over at most this much of the site (around its middle)
@@ -110,13 +110,21 @@ def facing(z_m: np.ndarray, cell_m: float, azimuth: float, elevation: float) -> 
 
 
 def _score(shade: np.ndarray, bright: np.ndarray, ok: np.ndarray) -> float:
-    """How much darker the cells in shadow are than those in the sun, in spreads of the sunlit ones."""
+    """How well the shadows worked out match the dark ground of the photo map: the correlation between being
+    in shadow and being dark (so too little shadow, or too much, scores lower than the right amount)."""
     s, lit = shade & ok, ~shade & ok
     if s.sum() < max(30, SUN_MIN_SHADE * ok.sum()) or lit.sum() < 30:
         return 0.0
-    bl = bright[lit]
-    spread = max(1.4826 * float(np.median(np.abs(bl - np.median(bl)))), 5.0)
-    return float((np.median(bl) - np.median(bright[s])) / spread)
+    b = bright[ok]
+    lo, hi = np.percentile(b, (2, 98))
+    b = np.clip(b, lo, hi)
+    sd = float(b.std())
+    if sd <= 0:
+        return 0.0
+    p = s.sum() / ok.sum()
+    bs = np.clip(bright[s], lo, hi)
+    bl = np.clip(bright[lit], lo, hi)
+    return float((bl.mean() - bs.mean()) / sd * np.sqrt(p * (1 - p)))
 
 
 def _fit_grid(surface, ortho_path: str):
@@ -208,6 +216,7 @@ def find_sun(surface, ortho_path: str, photos=()) -> Sun | None:
 # ------------------------------------------------------------------ the sun of each photo map
 _known: dict = {}
 _lock = threading.Lock()
+_fitting = threading.Lock()
 
 
 def _key(ortho_path: str):
@@ -224,15 +233,16 @@ def for_survey(surface, ortho_path: str | None, photos=()) -> Sun | None:
     k = _key(ortho_path)
     if k is None:
         return None
-    with _lock:
-        if k in _known:
-            return _known[k]
-    try:
-        s = find_sun(surface, ortho_path, photos)
-    except Exception:  # noqa: BLE001
-        s = None
-    with _lock:
-        _known[k] = s
+    with _fitting:                                  # (searches measure piles at once: one works it out)
+        with _lock:
+            if k in _known:
+                return _known[k]
+        try:
+            s = find_sun(surface, ortho_path, photos)
+        except Exception:  # noqa: BLE001
+            s = None
+        with _lock:
+            _known[k] = s
     return s
 
 

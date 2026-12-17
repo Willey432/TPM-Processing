@@ -38,6 +38,13 @@ TOE_MODES = [("auto", "Automatic: keep last survey's toe where the pile still fi
 CLOUD_FILTER = "Point clouds (*.las *.laz *.xyz *.txt *.csv *.pts);;All files (*)"
 
 
+
+def _sun(dsm, ortho, photos):
+    """Where the sun was during the flight (from the photos' time and place, checked against the shadows in the
+    photo map; worked out once per survey), so detection knows which dark patches are shadow."""
+    from ..core import sun as SU
+    SU.for_survey(dsm, ortho, photos)
+
 def _largest(geom):
     """The largest polygon of a shapely geometry (None if there is none)."""
     if geom is None or geom.is_empty:
@@ -1474,6 +1481,7 @@ class PilesPage(QtWidgets.QWidget):
             from ..core.surface import Surface
             dsm = Surface(proj.dsm_path)
             try:
+                _sun(dsm, proj.ortho_path or None, proj.images)
                 cands = detect_site(dsm, proj.ortho_path or None,
                                     progress=lambda v: progress(int(v * (0.55 if ask else 0.8)), "Finding the piles"))
                 # leave out what was marked Not a pile, and the piles already outlined
@@ -1645,6 +1653,7 @@ class PilesPage(QtWidgets.QWidget):
             return
         proj = self.p
         dsm_path, ortho = proj.dsm_path, proj.ortho_path or None
+        photos = list(proj.images)
 
         ask, method = ask_outlines() or confirm_clicks(), self._base_for_new()
         always = confirm_clicks()
@@ -1654,6 +1663,7 @@ class PilesPage(QtWidgets.QWidget):
             from ..core.surface import Surface
             dsm = Surface(dsm_path)
             try:
+                _sun(dsm, ortho, photos)
                 if ask:
                     return _doubts(dsm, ortho, method, [((x, y), None)], always=always)[0]
                 return detect_at(dsm, x, y, ortho), None
@@ -1919,6 +1929,7 @@ class PilesPage(QtWidgets.QWidget):
             return
         proj = self.p
         dsm_path, ortho = proj.dsm_path, proj.ortho_path or None
+        photos = list(proj.images)
 
         ask, method = ask_outlines(), self._base_for_new()
         ignored = list(proj.ignored)
@@ -1929,6 +1940,7 @@ class PilesPage(QtWidgets.QWidget):
             from ..core.surface import Surface
             dsm = Surface(dsm_path)
             try:
+                _sun(dsm, ortho, photos)
                 cands = detect_in_area(dsm, area, ortho,
                                        progress=lambda v: progress(int(v * (0.5 if ask else 0.7)),
                                                                    "Finding the piles in the box"))

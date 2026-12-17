@@ -29,6 +29,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -116,6 +117,8 @@ TEX_LEARN_M = 8.0          # ... and within this far of the point clicked
 TEX_LIT_PCT = 80           # the sunlit part of a pile: as bright as this percentile of it
 TEX_TWO_MIN = 0.1          # two looks (sun and shadow) when each is at least this share of what is learnt from
 TEX_INSET_M = 1.5          # the pile's own look is learnt this far inside its outline
+SUN_EDGE_M = 1.0           # near the edge of a shadow worked out from the sun, brightness also decides (the
+                           # surface is smoothed: an edge may be a little off)
 
 
 def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | None:
@@ -157,11 +160,12 @@ def _ortho_texture(ortho_path: str, g, crs, sub: int = TEX_SUB) -> np.ndarray | 
     return out
 
 
-def _looks(f: np.ndarray) -> list:
+def _looks(f: np.ndarray, shaded: np.ndarray | None = None) -> list:
     """The pile's look (rows of _ortho_texture), split in two, sunlit and shaded, where a good part of it is
-    clearly darker than the rest and looks like the same material in shadow (not a darker material)."""
+    clearly darker than the rest (or in the shadow worked out from the sun: ``shaded``, per row) and looks like
+    the same material in shadow (not a darker material)."""
     b = f[:, 2]
-    dark = b < TEX_SHADE * np.percentile(b, TEX_LIT_PCT)
+    dark = b < TEX_SHADE * np.percentile(b, TEX_LIT_PCT) if shaded is None else shaded
     least = max(25, TEX_TWO_MIN * len(b))
     if dark.sum() >= least and (~dark).sum() >= least:
         lit, shaded = f[~dark], f[dark]
@@ -170,8 +174,10 @@ def _looks(f: np.ndarray) -> list:
     return [f]
 
 
-def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
-    """How far each cell is from one look of the pile (f, rows of _ortho_texture), in spreads."""
+def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float, sun: tuple | None = None) -> np.ndarray:
+    """How far each cell is from one look of the pile (f, rows of _ortho_texture), in spreads. ``sun``: (in
+    the shadow worked out from the sun, near its edge), when the sun is known: then a dark cell is excused as
+    shadow only where there is shadow (or near its edge), never in full sun."""
     med = np.median(f, axis=0)
     spread = np.maximum(1.4826 * np.median(np.abs(f - med), axis=0), TEX_FLOORS)
     z = np.abs(tex - med) / spread
@@ -180,6 +186,8 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
     # share drops (lit by the blue sky), while its green share and its grain stay much the same. Shadowed cells
     # are judged on those; a darker, smoother or greener patch is still another material.
     shade = np.isfinite(tex[..., 2]) & (tex[..., 2] < TEX_SHADE * med[2])
+    if sun is not None:
+        shade = (shade & sun[1]) | (sun[0] & ~sun[1] & np.isfinite(tex[..., 2]))
     r_off = np.where(tex[..., 0] > med[0], tex[..., 0] - med[0], np.maximum(med[0] - tex[..., 0] - TEX_SHADE_RED, 0.0))
     smoother = (tex[..., 3] < TEX_SHADE_SMOOTH * med[3]) & (med[3] - tex[..., 3] > TEX_FLOORS[3])
     off_grain = np.where(smoother, TEX_SCORE + 1.0, 0.0)
@@ -188,6 +196,8 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
         # ... and the other way, for a look in shadow (all that could be learnt was in it): the part of the pile in
         # the sun is much brighter, with more red, the same green share and grain
         lit = np.isfinite(tex[..., 2]) & (tex[..., 2] > med[2] / TEX_SHADE)
+        if sun is not None:
+            lit = (lit & sun[1]) | (~sun[0] & ~sun[1] & np.isfinite(tex[..., 2]))
         r_up = np.where(tex[..., 0] < med[0], med[0] - tex[..., 0], np.maximum(tex[..., 0] - med[0] - TEX_SHADE_RED, 0.0))
         score = np.where(lit, np.maximum.reduce([r_up / spread[0], z[..., 1], off_grain]), score)
     return score
@@ -195,12 +205,20 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float) -> np.ndarray:
 
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
                  keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None,
-                 not_from: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+                 not_from: np.ndarray | None = None, light: tuple | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
     pile's own (learnt from well inside it, never from cells in ``not_from``) are left out, and so is
-    anything only joined to the pile through them. Returns (outline mask, share of it left out)."""
+    anything only joined to the pile through them. ``light``: (in shadow, how directly it faces the sun) per
+    cell, when the sun is known (see sun.light). Returns (outline mask, share of it left out)."""
     if tex is None or out.sum() < 20:
         return out, 0.0
+    sun = None
+    if light is not None:
+        # (brightness is not corrected for how a slope faces the sun: on real surveys that made it worse)
+        shade = light[0]
+        r = _disk(max(1.0, SUN_EDGE_M / cell_m))
+        edge = ndimage.binary_dilation(shade, structure=r) & ~ndimage.binary_erosion(shade, structure=r)
+        sun = (shade, edge)
     inner = ndimage.distance_transform_edt(out) * cell_m >= TEX_INSET_M
     body = inner & core & np.isfinite(tex[..., 0])
     if not_from is not None:
@@ -222,8 +240,10 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
     # One material, seen in the sun and (part of it) in shadow: up to two looks, and a cell is the pile's if it
     # matches either.
     score = None
-    for f in _looks(tex[body]):
-        sc = _look_score(tex, f, lit_b)
+    looks = _looks(tex[body]) if sun is None else \
+        _looks(tex[body], np.where(sun[1][body], tex[body][:, 2] < TEX_SHADE * lit_b, sun[0][body]))
+    for f in looks:
+        sc = _look_score(tex, f, lit_b, sun)
         score = sc if score is None else np.fmin(score, sc)
     other = out & np.isfinite(score) & (score > TEX_SCORE)
     other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
@@ -1191,6 +1211,37 @@ def _ring_toe(seg, win, core, valid, others, h, zw, cm):
     return out
 
 
+def _sun(surface, ortho_path):
+    """Work out where the sun was for this photo map (once; from its shadows alone unless the photos' time
+    and place were given first, see sun.for_survey)."""
+    if ortho_path and os.path.exists(ortho_path):
+        from . import sun as SUN
+        SUN.for_survey(surface, ortho_path)
+
+
+def _light(seg: _Seg, win, ortho_path) -> tuple | None:
+    """(in shadow, how directly it faces the sun) on the window, when the sun of this photo map is known.
+    Shadows reach in from outside the window (a wall, a taller pile): worked out on a wider piece."""
+    from . import sun as SUN
+    s = SUN.known(ortho_path)
+    if s is None:
+        return None
+    rs, cs = win
+    rows, cols = seg.z.shape
+    t = math.tan(math.radians(max(s.elevation, SUN.SUN_MIN_ELEVATION)))
+    z = seg.z[win]
+    tall = float(np.nanmax(seg.z) - np.nanmin(z)) * seg.unit_m if np.isfinite(z).any() else 0.0
+    m = int(np.ceil(min(SUN.SUN_REACH_M, tall / t) / seg.cell_m)) + 1
+    r0, r1, c0, c1 = max(rs.start - m, 0), min(rs.stop + m, rows), max(cs.start - m, 0), min(cs.stop + m, cols)
+    zw = seg.z[r0:r1, c0:c1] * seg.unit_m
+    try:
+        sh, f = SUN.light(zw, seg.cell_m, s)
+    except Exception:  # noqa: BLE001  (no light: the photo is judged on brightness alone)
+        return None
+    cut = (slice(rs.start - r0, rs.stop - r0), slice(cs.start - c0, cs.stop - c0))
+    return sh[cut], f[cut]
+
+
 def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs=None,
                note: str = "") -> Candidate | None:
     """The outline and classification of one group of basins."""
@@ -1262,7 +1313,8 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
         not_from = None
         if walked is not None and walked.any():
             not_from = ndimage.binary_dilation(walked, structure=_disk(TEX_INSET_M / cm))
-        out, tex_left = texture_trim(out, core, tex, cm, learn_from=around, not_from=not_from)
+        out, tex_left = texture_trim(out, core, tex, cm, learn_from=around, not_from=not_from,
+                                     light=_light(seg, win, ortho_path))
     out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
     grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
     if grow > 0:
@@ -1486,6 +1538,7 @@ def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = No
     merge_ratio / look_wider change how humps are joined into one pile and whether a wider
     window is tried (see detect_choices). alts, when given, collects (key, Candidate) of the
     other outline at a decision this makes (a pile cut off where it meets higher ground)."""
+    _sun(surface, ortho_path)
     u = surface.unit_m
     r = radius_m
     fallback = None
@@ -1611,6 +1664,7 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
                    progress=None) -> list[Candidate]:
     """Every pile whose top is inside ``area`` (a polygon in the surface's CRS), classified.
     The piles are found on a coarse grid, then each is measured as if it had been clicked."""
+    _sun(surface, ortho_path)
     from shapely.geometry import Point
     from shapely.prepared import prep
     u = surface.unit_m

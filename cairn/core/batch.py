@@ -509,6 +509,8 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
                              "converted to this one.")
             log("Finding this survey's piles from the previous survey")
             polys = previous_outlines(template, p) if template.dsm() is not None else None
+            from . import sun as SU
+            SU.for_survey(dsm, p.ortho_path or None, p.images)
             cands = detect_candidates(dsm, ortho_path=p.ortho_path or None)
             cf = carry_forward(template, dsm, cands, prev_polys=polys)
             p.stockpiles = cf.piles
@@ -516,6 +518,8 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
         if not p.stockpiles and job.auto_detect:
             from .detect import detect_site
             log("Detecting stockpiles")
+            from . import sun as SU
+            SU.for_survey(dsm, p.ortho_path or None, p.images)
             polys = [c.polygon for c in detect_site(dsm, p.ortho_path or None) if c.is_pile]
             for poly in polys:
                 pid = p.next_pile_id()

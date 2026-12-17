@@ -1271,6 +1271,7 @@ def _detect(h: Handler):
     with h.app.survey_lock(path):
         p = h.app.project(path)
         dsm_path, ortho = p.dsm_path, p.ortho_path or None
+        photos = list(p.images)
         ignored = list(p.ignored)
         outlined = [(q.id, q.name, Polygon(q.polygon).buffer(0)) for q in p.stockpiles if len(q.polygon) >= 3]
         u = p.unit_system
@@ -1278,6 +1279,8 @@ def _detect(h: Handler):
         raise HttpError(400, "This survey has no surface yet.")
     dsm = Surface(dsm_path)
     try:
+        from ..core import sun as SU
+        SU.for_survey(dsm, ortho, photos)            # (the sun of the flight: which dark patches are shadow)
         cands = detect_in_area(dsm, area, ortho)
     finally:
         dsm.close()
