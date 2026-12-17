@@ -1,0 +1,100 @@
+// The portal on a phone (run by test_portal_phone.py): Hide menu, Find stockpiles by a tap and a one-finger box, two
+// fingers to zoom and move, Edit toe with points selected and deleted, and the same in 3D. Prints what it saw.
+const { chromium, devices } = require("playwright");
+const out = process.argv[2]; const B = process.argv[3];
+(async () => {
+  const browser = await chromium.launch({ args: ["--use-gl=swiftshader", "--enable-unsafe-swiftshader"] });
+  const ctx = await browser.newContext({ ...devices["iPhone 13"] });
+  const page = await ctx.newPage();
+  const errs = []; page.on("pageerror", (e) => errs.push(e.message)); page.on("console", (m) => m.type() === "error" && errs.push(m.text()));
+
+  let r = await ctx.request.post(B + "/api/users", { headers: { "X-TPM": "1" }, data: { name: "Sam", password: "pw1234" } });
+  if (!r.ok()) r = await ctx.request.post(B + "/api/login", { headers: { "X-TPM": "1" }, data: { name: "Sam", password: "pw1234" } });
+  console.log("login", r.status());
+  const id = "Acme/Pit/Stockpiles/2026-11-26/Yard.tpm";
+  await page.goto(B + "/#survey/" + encodeURIComponent(id));
+  await page.waitForFunction(() => typeof MAP !== "undefined" && MAP.on && MAP.sv);
+  await page.waitForTimeout(800);
+  await page.click("#focusb");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: out + "/1_hidden.png" });
+  const cdp = await ctx.newCDPSession(page);
+  const touch = async (type, pts) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
+  const s = async (x, y) => page.evaluate(([x, y]) => { const [px, py] = MAP.w2s(x, y), b = MAP.canvas.getBoundingClientRect(); return [px + b.left, py + b.top]; }, [x, y]);
+  // two fingers: pinch out and move
+  const s0 = await page.evaluate(() => [MAP.s, MAP.cx, MAP.cy]);
+  await touch("touchStart", [[150, 400], [250, 400]]);
+  for (let k = 1; k <= 8; k++) await touch("touchMove", [[150 - 8 * k, 400 + 5 * k], [250 + 8 * k, 400 + 5 * k]]);
+  await touch("touchEnd", []);
+  const s1 = await page.evaluate(() => [MAP.s, MAP.cx, MAP.cy]);
+  console.log("pinch zoom x", (s1[0] / s0[0]).toFixed(2), "moved", (s1[2] - s0[2]).toFixed(2));
+  await page.evaluate(() => { MAP.fit(MAP.sv.map.bounds); MAP.draw(); });
+  // Find: tap on the pile
+  await page.click('#f2bar [data-f="find"]');
+  const [tx, ty] = await s(50, 50);
+  await page.touchscreen.tap(tx, ty);
+  await page.waitForFunction(() => MAP.found && MAP.found.length, null, { timeout: 120000 });
+  console.log("tap found", await page.evaluate(() => MAP.found.map((f) => [f.pick, f.area])));
+  // one finger drag: a box (nothing else there)
+  const [ax, ay] = await s(5, 95), [bx, by] = await s(30, 70);
+  await touch("touchStart", [[ax, ay]]);
+  for (let k = 1; k <= 6; k++) await touch("touchMove", [[ax + (bx - ax) * k / 6, ay + (by - ay) * k / 6]]);
+  await touch("touchEnd", []);
+  await page.waitForTimeout(500);
+  await page.waitForFunction(() => !document.querySelector(".busy"), null, { timeout: 120000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  console.log("after box: found", await page.evaluate(() => MAP.found.length), "map moved?", JSON.stringify(await page.evaluate(() => [MAP.cx.toFixed(1), MAP.cy.toFixed(1)])));
+  await page.screenshot({ path: out + "/2_found.png" });
+  await page.click("#ha");
+  await page.waitForFunction(() => MAP.sv.piles.length === 1, null, { timeout: 120000 });
+  console.log("added", await page.evaluate(() => MAP.sv.piles.map((p) => p.volume)));
+  // select it, Edit toe, tap 2 points, Between, Delete points, Save
+  await page.touchscreen.tap(tx, ty);
+  await page.waitForTimeout(300);
+  await page.click('#f2bar [data-f="edit"]');
+  await page.waitForTimeout(300);
+  const n0 = await page.evaluate(() => MAP.edit.poly.length);
+  const pv = async (i) => page.evaluate((i) => { const [px, py] = MAP.w2s(...MAP.edit.poly[i]), b = MAP.canvas.getBoundingClientRect(); return [px + b.left, py + b.top]; }, i);
+  await page.touchscreen.tap(...(await pv(1)));
+  await page.touchscreen.tap(...(await pv(4)));
+  console.log("selected", await page.evaluate(() => MAP.editSel));
+  await page.click("#hb2");
+  console.log("between", await page.evaluate(() => MAP.editSel));
+  await page.screenshot({ path: out + "/3_points.png" });
+  await page.click("#hd");
+  const n1 = await page.evaluate(() => MAP.edit.poly.length);
+  console.log("points", n0, "->", n1);
+  await page.click("#hs");
+  await page.waitForFunction(() => !MAP.edit, null, { timeout: 120000 });
+  console.log("saved points", await page.evaluate(() => MAP.sv.piles[0].polygon.length));
+  // 3D: show menu, 3D, hide menu, find and edit
+  await page.click('#f2bar [data-f="menu"]');
+  await page.click("#b3d");
+  await page.waitForFunction(() => V3.view, null, { timeout: 60000 });
+  await page.click("#v3focus");
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: out + "/4_3d.png" });
+  await page.click('#f3bar [data-f="edit"]');
+  await page.waitForFunction(() => V3.view && V3.editing, null, { timeout: 60000 });
+  await page.waitForTimeout(500);
+  const hs = await page.evaluate(() => { const cv = V3.view.renderer.domElement.getBoundingClientRect(); return V3.view.dots.filter((d) => true).slice(0, 3).map((d) => { const q = d.position.clone().project(V3.view.camera); return [cv.left + (q.x + 1) / 2 * cv.width, cv.top + (1 - q.y) / 2 * cv.height]; }); });
+  await page.touchscreen.tap(...hs[0]);
+  await page.touchscreen.tap(...hs[2]);
+  console.log("3d selected", await page.evaluate(() => V3.nsel));
+  await page.screenshot({ path: out + "/5_3d_points.png" });
+  await page.click("#v3ed");
+  console.log("3d after delete: edited points", await page.evaluate(() => V3.edited && V3.edited.length));
+  await page.click('#f3bar [data-f="find"]');
+  await page.waitForTimeout(300);
+  const before = await page.evaluate(() => V3.view.camera.position.toArray().map((v) => v.toFixed(2)).join(","));
+  await touch("touchStart", [[120, 300]]);
+  for (let k = 1; k <= 6; k++) await touch("touchMove", [[120 + 20 * k, 300 + 25 * k]]);
+  await touch("touchEnd", []);
+  await page.waitForTimeout(1500);
+  await page.waitForFunction(() => !document.querySelector(".busy"), null, { timeout: 120000 }).catch(() => {});
+  const after = await page.evaluate(() => V3.view.camera.position.toArray().map((v) => v.toFixed(2)).join(","));
+  console.log("3d one-finger box: camera unchanged", before === after);
+  await page.screenshot({ path: out + "/6_3d_find.png" });
+  console.log("errors", JSON.stringify(errs));
+  await browser.close();
+})().catch((e) => { console.error("FAIL", e.message); process.exit(1); });

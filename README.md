@@ -166,17 +166,26 @@ What you can do there, in the same look as the desktop program (light or dark, f
 * **Status** board, **Projects** (customer ▸ site ▸ section ▸ date) and **Check & export** (open the report
   files, **Mark sent**).
 * Open a survey: the orthomosaic map with the piles, volumes and weights. Pinch to zoom, drag to move.
-* **Find piles**: drag a box over piles; tap the ones to add, then *Add*. A pile found where one is already
-  outlined (a rough box drawn round it) shows blue: tap it and *Outline again* to give that pile the outline
-  found (its name, material and history stay). **Draw**: tap around a pile's foot.
+* **Find piles**: **tap a pile** to find it (it is picked to add), or **drag a box with one finger** over
+  several and tap the ones to add; tap or drag again to find more, then *Add*. **Two fingers** pinch to zoom
+  and move around the site while finding. A pile found where one is already outlined (a rough box drawn round
+  it) shows blue: tap it and *Outline again* to give that pile the outline found (its name, material and
+  history stay). **Draw**: tap around a pile's foot.
 * Tap a pile to rename it, set its material, **Edit outline** (drag points; tap a small dot to add one) or
   delete it. Volumes are worked out again on the server.
+* **Delete points** while editing an outline: tap the points to select them (they turn red), or tap two
+  and *Between* to select every point between them the shorter way round, then *Delete points*. The same
+  works in 3D. *Save outline* keeps the change.
+* **Hide menu** (on the map, and in 3D): just the map and three buttons, **Find stockpiles**, **Edit toe**
+  and **Delete stockpile** (tap a pile first for the last two). ☰ brings the menu back; the phone remembers
+  which you used. In 3D, Find works the same way (tap, one-finger box, two fingers to move and zoom), and a
+  tap on a pile selects it.
 * **Stockpiles done** and **Make the report** (PDF, Excel, CSV and map into the survey's *Report* folder).
 * Everything is recorded in the survey's history under your name. If the survey is open on a computer,
   the phone tells you who has it, and only looks unless you choose *Edit anyway*.
 
-Keep it on your own network and Tailscale: don't forward port 8765 on your router. Cut / fill, contour
-maps and the 3D view stay on the computers for now.
+Keep it on your own network and Tailscale: don't forward port 8765 on your router. Cut / fill and contour
+maps stay on the computers for now.
 
 ### Send a flight's photos from your phone
 

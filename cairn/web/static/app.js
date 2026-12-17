@@ -553,7 +553,7 @@ function viewReports() {
 // ------------------------------------------------------------------ Survey: map + piles
 const MAP = {
   on: false, sv: null, canvas: null, ctx: null, cx: 0, cy: 0, s: 1, W: 0, H: 0, dpr: 1,
-  tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, box: null, found: null, draft: null, force: false,
+  tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, editSel: [], box: null, found: null, draft: null, force: false,
 
   w2s(x, y) { return [(x - this.cx) * this.s + this.W / 2, (this.cy - y) * this.s + this.H / 2]; },
   s2w(px, py) { return [this.cx + (px - this.W / 2) / this.s, this.cy - (py - this.H / 2) / this.s]; },
@@ -671,8 +671,9 @@ const MAP = {
         const [px, py] = this.w2s(x, y), [qx, qy] = this.w2s(...pts[(i + 1) % pts.length]);
         c.beginPath(); c.arc((px + qx) / 2, (py + qy) / 2, 5, 0, 7); c.fillStyle = css("surface"); c.globalAlpha = 0.75; c.fill(); c.globalAlpha = 1;
         c.strokeStyle = css("accent"); c.stroke();
-        c.beginPath(); c.arc(px, py, i === this.editIdx ? 10 : 8, 0, 7);
-        c.fillStyle = i === this.editIdx ? css("accent") : "#fff"; c.fill(); c.strokeStyle = css("accent"); c.stroke();
+        const on = this.editSel.includes(i);
+        c.beginPath(); c.arc(px, py, on || i === this.editIdx ? 11 : 8, 0, 7);
+        c.fillStyle = on ? "#ff3b30" : i === this.editIdx ? css("accent") : "#fff"; c.fill(); c.strokeStyle = on ? "#fff" : css("accent"); c.stroke();
       });
     }
     if (this.found) {
@@ -717,7 +718,7 @@ async function openSurvey(id) {
   main.innerHTML = `<div class="muted" style="padding:20px">Opening…</div>`;
   let sv;
   try { sv = await api("/api/survey?id=" + encodeURIComponent(id)); } catch (e) { main.innerHTML = `<div class="err" style="padding:20px">${esc(e.message)}</div>`; return; }
-  Object.assign(MAP, { on: true, sv, tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, box: null, found: null, draft: null, force: false });
+  Object.assign(MAP, { on: true, sv, tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, editSel: [], box: null, found: null, draft: null, force: false });
   main.innerHTML = `<div id="survey">
     <div class="shead"><button class="btn" id="back">‹ Back</button>
       <div style="min-width:0"><div class="t">${esc(place(sv))}</div><div class="s">${esc(sv.section)} · ${esc(sv.date)}</div></div>
@@ -726,7 +727,9 @@ async function openSurvey(id) {
       <div class="mapwrap"><canvas></canvas>
         <div class="tools"><div class="seg" id="modes">
           <button data-m="select" class="on">Select</button><button data-m="find">Find piles</button><button data-m="draw">Draw</button></div>
-          <div class="seg"><button id="fitb" title="Whole site">⤢</button><button id="b3d" title="3D view">3D</button></div></div>
+          <div class="seg"><button id="fitb" title="Whole site">⤢</button><button id="b3d" title="3D view">3D</button></div>
+          <div class="seg"><button id="focusb" title="Hide the menu: just the map and Find, Edit toe, Delete">Hide menu</button></div></div>
+        ${focusBar("f2")}
         <div class="hint hidden" id="hint"></div></div>
       <div class="panel" id="panel"></div></div></div>`;
   $("#back").onclick = () => go(S.lastList || "projects");
@@ -738,6 +741,9 @@ async function openSurvey(id) {
   MAP._ro.observe(MAP.canvas.parentElement);
   $("#fitb").onclick = () => { if (sv.map) MAP.fit(MAP.sv.map.bounds); MAP.draw(); };
   $("#b3d").onclick = () => open3D(MAP.sel);
+  $("#focusb").onclick = () => setFocus(true);
+  bindFocusBar(main, "f2");
+  setFocus(localStorage.getItem("tpm.focus") === "1");
   loadGround();
   main.querySelectorAll("#modes button").forEach((b) => b.onclick = () => setMode(b.dataset.m));
   bindGestures(MAP.canvas);
@@ -753,6 +759,7 @@ async function openSurvey(id) {
 function bboxOf(pts) { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }
 
 function closeSurvey() {
+  document.body.classList.remove("focus");
   if (MAP.sv) api("/api/close", { id: MAP.sv.id }).catch(() => {});
   MAP.on = false; MAP.sv = null; MAP.ctx = null;
   if (MAP._ro) MAP._ro.disconnect();
@@ -772,16 +779,91 @@ async function change(path, body, msg) {
   } catch (e) { toast(e.message, 4000); return false; } finally { done(); }
 }
 
+// ---- "Hide menu": the map (or 3D) on its own, with just Find stockpiles, Edit toe and Delete stockpile
+function focusBar(k) {
+  return `<div class="fbar" id="${k}bar"><button class="btn" data-f="find">Find stockpiles</button><button class="btn" data-f="edit">Edit toe</button>
+    <button class="btn danger" data-f="del">Delete stockpile</button><button class="btn fmenu" data-f="menu" title="Show the menu again">☰</button></div>`;
+}
+function setFocus(on) {
+  document.body.classList.toggle("focus", !!on);
+  localStorage.setItem("tpm.focus", on ? "1" : "0");
+  if (MAP.on && MAP.canvas) MAP.resize();
+  syncFocusBar();
+}
+function bindFocusBar(root, k) {
+  const bar = $(`#${k}bar`, root);
+  if (!bar) return;
+  bar.querySelectorAll("button").forEach((b) => b.onclick = () => {
+    const f = b.dataset.f, q = MAP.sv && MAP.sv.piles.find((p) => p.id === MAP.sel);
+    if (f === "menu") return setFocus(false);
+    if (V3.el && k === "f3") return focus3D(f, q);
+    if (f === "find") return setMode(MAP.mode === "find" ? "select" : "find");
+    if (f === "edit") { if (!q) return toast("Tap a pile first, then Edit toe."); return MAP.edit ? null : startEdit(q); }
+    if (f === "del") { if (!q) return toast("Tap a pile first, then Delete stockpile."); return deletePile(q); }
+  });
+}
+function syncFocusBar() {
+  const q = MAP.sv && MAP.sv.piles.find((p) => p.id === MAP.sel);
+  for (const bar of document.querySelectorAll(".fbar")) {
+    const in3d = bar.id === "f3bar";
+    const finding = in3d ? !!(V3.find) : MAP.mode === "find";
+    const editing = in3d ? !!(V3.editing) : !!MAP.edit;
+    bar.querySelector('[data-f="find"]').classList.toggle("on", finding);
+    bar.querySelector('[data-f="edit"]').classList.toggle("on", editing);
+    bar.querySelector('[data-f="edit"]').classList.toggle("dim", !q);
+    bar.querySelector('[data-f="del"]').classList.toggle("dim", !q);
+  }
+}
+function startEdit(q) {
+  setMode("select"); MAP.sel = q.id; MAP.edit = { id: q.id, poly: thin(q.polygon) }; MAP.editIdx = -1; MAP.editSel = [];
+  zoomTo(q, 0.6); renderPanel(); hint(); MAP.draw();
+}
+async function deletePile(q) {
+  if (!(await confirmSheet("Delete stockpile", `Delete pile ${q.name}?`, "Delete", "danger"))) return false;
+  MAP.sel = null; MAP.edit = null; MAP.editSel = [];
+  return change("/api/pile/delete", { pile: q.id });
+}
+// the shorter way round a closed outline from point i to point j (both kept), by length along it
+function ringBetween(pts, i, j) {
+  const n = pts.length;
+  if (!n) return [];
+  if (i === j) return [i];
+  const walk = (step) => {
+    const out = [i]; let len = 0, k = i;
+    while (k !== j) { const nk = (k + step + n) % n; len += Math.hypot(pts[nk][0] - pts[k][0], pts[nk][1] - pts[k][1]); out.push(nk); k = nk; }
+    return [len, out];
+  };
+  const a = walk(1), b = walk(-1);
+  return (Math.abs(a[0] - b[0]) < 1e-9 ? a[1].length <= b[1].length : a[0] < b[0]) ? a[1] : b[1];
+}
+// edit: a tap on a point adds it to the points selected (or takes it out); Shift-tap selects every point from the
+// last one tapped, the shorter way round
+function tapVertex(i, range) {
+  const sel = MAP.editSel;
+  if (range && sel.length) {
+    for (const k of ringBetween(MAP.edit.poly, sel[sel.length - 1], i)) if (!sel.includes(k)) sel.push(k);
+    MAP.editSel = sel.filter((k) => k !== i).concat([i]);
+  } else MAP.editSel = sel.includes(i) ? sel.filter((k) => k !== i) : sel.concat([i]);
+  hint(); MAP.draw();
+}
+function deletePoints() {
+  const e = MAP.edit, gone = new Set(MAP.editSel);
+  if (!e || !gone.size || e.poly.length - gone.size < 3) return;
+  e.poly = e.poly.filter((_, k) => !gone.has(k));
+  MAP.editSel = []; MAP.editIdx = -1; hint(); MAP.draw();
+}
+
 function setMode(m) {
   MAP.split = null; MAP.hide = null; MAP.bunk = null;
   MAP.mode = m; MAP.box = null; MAP.draft = m === "draw" ? [] : null; MAP.found = null;
-  if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; }
+  if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; MAP.editSel = []; }
   document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
   hint();
   MAP.draw();
 }
 
 function hint() {
+  syncFocusBar();
   const el = $("#hint");
   if (!el) return;
   const set = (html, binds) => { el.innerHTML = html; el.classList.toggle("hidden", !html); for (const [id, fn] of Object.entries(binds || {})) $("#" + id, el).onclick = fn; };
@@ -791,11 +873,11 @@ function hint() {
     const what = re.length ? ` ${re.length === MAP.found.length ? (re.length === 1 ? "It is" : "They are") : re.length === 1 ? "One is" : `${re.length} are`} already outlined (blue): tap to use the outline found instead.` : "";
     const add = MAP.found.filter((f) => f.pick && f.replaces == null).length, swap = n - add;
     const label = [add ? `Add ${add} pile${add === 1 ? "" : "s"}` : "", swap ? `Outline ${swap} again` : ""].filter(Boolean).join(", ") || "Add 0 piles";
-    return set(`<span>${MAP.found.length ? `Found ${MAP.found.length}. Tap the piles to add.${what}` : "No new piles found there."}</span>
+    return set(`<span>${MAP.found.length ? `Found ${MAP.found.length}. Tap the piles to add (tap or drag again to find more).${what}` : "No new piles found there."}</span>
       <button class="btn" id="hc">Cancel</button>${MAP.found.length ? `<button class="btn primary" id="ha" ${n ? "" : "disabled"}>${label}</button>` : ""}`,
       Object.assign({ hc: () => setMode("find") }, MAP.found.length ? { ha: addFound } : {}));
   }
-  if (MAP.mode === "find") return set(`<span>Drag a box around the piles to look for.</span><button class="btn" id="hx">Done</button>`, { hx: () => setMode("select") });
+  if (MAP.mode === "find") return set(`<span>Tap a pile to find it, or drag a box around several. Two fingers move and zoom.</span><button class="btn" id="hx">Done</button>`, { hx: () => setMode("select") });
   if (MAP.mode === "draw") {
     const n = MAP.draft.length;
     return set(`<span>${n < 3 ? "Tap around the pile's foot to outline it." : `${n} points`}</span>
@@ -833,12 +915,16 @@ function hint() {
           if (await change("/api/pile", { pile: hd.id, hidden: { from: hd.pts[0], to: hd.pts[1] } }, "Working out the volume…")) toast("Hidden toe marked: the pile under the cover is assumed"); } });
   }
   if (MAP.edit) {
-    return set(`<span>Drag the points · tap a small dot to add one</span>
-      <button class="btn danger" id="hd" ${MAP.editIdx >= 0 && MAP.edit.poly.length > 3 ? "" : "disabled"}>Remove point</button>
+    const n = MAP.editSel.length, ok = n > 0 && MAP.edit.poly.length - n >= 3;
+    return set(`<span>${n ? `${n} point${n === 1 ? "" : "s"} selected${n >= 2 ? "" : ": tap another, then Between for all the points between"}`
+        : "Drag the points · tap points to select them · tap a small dot to add one"}</span>
+      ${n >= 2 ? '<button class="btn" id="hb2">Between</button>' : ""}
+      <button class="btn danger" id="hd" ${ok ? "" : "disabled"}>Delete point${n === 1 ? "" : "s"}</button>
       <button class="btn" id="hx">Cancel</button><button class="btn primary" id="hs">Save outline</button>`,
-      { hd: () => { MAP.edit.poly.splice(MAP.editIdx, 1); MAP.editIdx = -1; hint(); MAP.draw(); },
-        hx: () => { MAP.edit = null; MAP.editIdx = -1; hint(); MAP.draw(); },
-        hs: async () => { const e = MAP.edit; if (await change("/api/pile", { pile: e.id, polygon: e.poly }, "Working out the volume…")) { MAP.edit = null; MAP.editIdx = -1; hint(); } } });
+      { hd: deletePoints,
+        hx: () => { MAP.edit = null; MAP.editIdx = -1; MAP.editSel = []; hint(); MAP.draw(); },
+        hs: async () => { const e = MAP.edit; if (await change("/api/pile", { pile: e.id, polygon: e.poly }, "Working out the volume…")) { MAP.edit = null; MAP.editIdx = -1; MAP.editSel = []; hint(); } },
+        ...(n >= 2 ? { hb2: () => { const [a, b] = MAP.editSel.slice(-2); for (const k of ringBetween(MAP.edit.poly, a, b)) if (!MAP.editSel.includes(k)) MAP.editSel.push(k); hint(); MAP.draw(); } } : {}) });
   }
   set("");
 }
@@ -864,8 +950,36 @@ async function findIn(rect) {
   const done = busy("Looking for piles in the box…", () => ctl.abort());
   try {
     const d = await api("/api/detect", { id: MAP.sv.id, area: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] }, ctl.signal);
-    MAP.found = d.found.map((f) => Object.assign(f, { pick: false }));
-  } catch (e) { if (e.name !== "AbortError") toast(e.message, 4000); MAP.found = null; } finally { done(); MAP.box = null; hint(); MAP.draw(); }
+    addToFound(d.found, false);
+  } catch (e) { if (e.name !== "AbortError") toast(e.message, 4000); } finally { done(); MAP.box = null; hint(); MAP.draw(); }
+}
+// found piles are kept as more are found (a second box, a tap): one that is already in the list is not added again
+function addToFound(list, pick) {
+  const have = MAP.found || [];
+  for (const f of list) {
+    const c = centroid(f.polygon);
+    if (have.some((g) => inside(c, g.polygon) || inside(centroid(g.polygon), f.polygon))) continue;
+    have.push(Object.assign(f, { pick }));
+  }
+  MAP.found = have;
+  if (V3.view && V3.find) V3.view.setFound(MAP.found);
+}
+async function findArea(area) {
+  const ctl = new AbortController();
+  const done = busy("Looking for piles in the box…", () => ctl.abort());
+  try { addToFound((await api("/api/detect", { id: MAP.sv.id, area }, ctl.signal)).found, false); }
+  catch (e) { if (e.name !== "AbortError") toast(e.message, 4000); } finally { done(); hint(); MAP.draw(); }
+}
+async function findAt(w) {
+  const f = (MAP.found || []).find((g) => inside(w, g.polygon));
+  if (f) { f.pick = !f.pick; if (V3.view && V3.find) V3.view.setFound(MAP.found); hint(); MAP.draw(); return; }
+  const ctl = new AbortController();
+  const done = busy("Finding the pile there…", () => ctl.abort());
+  try {
+    const d = await api("/api/detect", { id: MAP.sv.id, at: w }, ctl.signal);
+    if (!d.found.length) toast(d.missed || "No pile found there.", 3500);
+    addToFound(d.found, true);                       // (tapped on purpose: picked to add)
+  } catch (e) { if (e.name !== "AbortError") toast(e.message, 4000); } finally { done(); hint(); MAP.draw(); }
 }
 
 // ---- touch: one finger pans (or drags a point / box / draws), two fingers zoom; mouse wheel zooms
@@ -881,9 +995,9 @@ function bindGestures(cv) {
     g = { start: p, last: p, moved: false, kind: "pan" };
     if (MAP.edit) {
       const i = MAP.edit.poly.findIndex(([x, y]) => { const [px, py] = MAP.w2s(x, y); return Math.hypot(px - p[0], py - p[1]) < 22; });
-      if (i >= 0) { g.kind = "vertex"; MAP.editIdx = i; hint(); MAP.draw(); }
+      if (i >= 0) { g.kind = "vertex"; g.vi = i; MAP.editIdx = i; MAP.draw(); }
     }
-    if (MAP.mode === "find" && !MAP.found) g.kind = "box";
+    if (MAP.mode === "find") g.kind = "box";          // one finger: a box (or a tap); two fingers move and zoom
   };
   cv.onpointermove = (e) => {
     if (!P.has(e.pointerId) || !g) return;
@@ -899,7 +1013,7 @@ function bindGestures(cv) {
     }
     const p = pos(e);
     if (Math.hypot(p[0] - g.start[0], p[1] - g.start[1]) > 6) g.moved = true;
-    if (g.kind === "vertex") { MAP.edit.poly[MAP.editIdx] = MAP.s2w(...p); MAP.draw(); }
+    if (g.kind === "vertex") { if (g.moved) { MAP.edit.poly[g.vi] = MAP.s2w(...p); MAP.draw(); } }
     else if (g.kind === "box") { if (g.moved) { MAP.box = [g.start, p]; MAP.draw(); } }
     else { MAP.cx -= (p[0] - g.last[0]) / MAP.s; MAP.cy += (p[1] - g.last[1]) / MAP.s; MAP.draw(); }
     g.last = p;
@@ -911,7 +1025,9 @@ function bindGestures(cv) {
     if (g.pinch) { if (!P.size) g = null; return; }
     const p = pos(e);
     if (g.kind === "box" && g.moved) findIn([g.start, p]);
+    else if (g.kind === "vertex" && !g.moved) tapVertex(g.vi, e.shiftKey);
     else if (!g.moved) tap(p);
+    if (g.kind === "vertex") { MAP.editIdx = -1; MAP.draw(); }
     g = null;
   };
   cv.onpointerup = up; cv.onpointercancel = up;
@@ -930,16 +1046,12 @@ function tap(p) {
   if (MAP.split) { MAP.split.pts.push(w); MAP.draft = MAP.split.pts; hint(); MAP.draw(); return; }
   if (MAP.bunk) { if (MAP.bunk.pts.length < 4) MAP.bunk.pts.push(w); hint(); MAP.draw(); return; }
   if (MAP.hide) { if (MAP.hide.pts.length < 2) MAP.hide.pts.push(w); hint(); MAP.draw(); return; }
-  if (MAP.mode === "find" && MAP.found) {
-    const f = MAP.found.find((f) => inside(w, f.polygon));
-    if (f) { f.pick = !f.pick; hint(); MAP.draw(); }
-    return;
-  }
+  if (MAP.mode === "find") { findAt(w); return; }
   if (MAP.edit) {
     const pts = MAP.edit.poly;
     for (let i = 0; i < pts.length; i++) {
       const [px, py] = MAP.w2s(...pts[i]), [qx, qy] = MAP.w2s(...pts[(i + 1) % pts.length]);
-      if (Math.hypot((px + qx) / 2 - p[0], (py + qy) / 2 - p[1]) < 16) { pts.splice(i + 1, 0, MAP.s2w((px + qx) / 2, (py + qy) / 2)); MAP.editIdx = i + 1; hint(); MAP.draw(); return; }
+      if (Math.hypot((px + qx) / 2 - p[0], (py + qy) / 2 - p[1]) < 16) { pts.splice(i + 1, 0, MAP.s2w((px + qx) / 2, (py + qy) / 2)); MAP.editIdx = -1; MAP.editSel = []; hint(); MAP.draw(); return; }
     }
     MAP.editIdx = -1; hint(); MAP.draw(); return;
   }
@@ -948,7 +1060,7 @@ function tap(p) {
 }
 
 function selectPile(id, center) {
-  MAP.sel = id; MAP.edit = null; MAP.editIdx = -1;
+  MAP.sel = id; MAP.edit = null; MAP.editIdx = -1; MAP.editSel = [];
   if (center && id != null) zoomTo(MAP.sv.piles.find((q) => q.id === id), 0.35);
   renderPanel(); hint(); MAP.draw();
   const el = $(`.pile[data-id="${id}"]`); if (el && !center) el.scrollIntoView({ block: "nearest" });
@@ -1044,7 +1156,7 @@ function renderPanel() {
   if (q) {
     $("#qn").onchange = (e) => change("/api/pile", { pile: q.id, name: e.target.value });
     $("#qm").onchange = (e) => change("/api/pile", { pile: q.id, material: e.target.value });
-    $("#qe").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.edit = { id: q.id, poly: thin(q.polygon) }; zoomTo(q, 0.6); hint(); MAP.draw(); };
+    $("#qe").onclick = () => startEdit(q);
     $("#q3").onclick = () => open3D(q.id);
     $("#qb").onchange = (e) => change("/api/pile", { pile: q.id, base: e.target.value }, "Working out the volume…");
     $("#qsplit").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.split = { id: q.id, pts: [] }; MAP.draft = MAP.split.pts; zoomTo(q, 0.6); hint(); MAP.draw(); };
@@ -1059,7 +1171,7 @@ function renderPanel() {
     if ($("#qbclear")) $("#qbclear").onclick = () => change("/api/pile", { pile: q.id, bunker: null }, "Working out the volume…");
     $("#qhide").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.hide = { id: q.id, pts: [] }; zoomTo(q, 0.6); hint(); MAP.draw(); };
     if ($("#qunhide")) $("#qunhide").onclick = () => change("/api/pile", { pile: q.id, hidden: null }, "Working out the volume…");
-    $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
+    $("#qd").onclick = () => deletePile(q);
   }
   if ($("#psent")) $("#psent").onclick = async () => {
     if (!(await confirmSheet("Mark sent", `Mark this report as sent to ${sv.customer}?`, "Mark sent"))) return;
@@ -1163,29 +1275,78 @@ async function snapToes(q) {
   if (await change("/api/pile/snap-toes", { pile: q.id }, "Moving toe points…")) toast("Toe points moved to the ground");
 }
 
-const V3 = { el: null, view: null };
+const V3 = { el: null, view: null, pile: null, find: false, editing: false, edited: null, nsel: 0 };
 function close3D(fromBack) {
   if (!V3.el) return;
   if (V3.view) V3.view.close();
-  V3.el.remove(); V3.el = null; V3.view = null;
+  V3.el.remove(); Object.assign(V3, { el: null, view: null, pile: null, find: false, editing: false, edited: null, nsel: 0 });
   if (!fromBack && history.state && history.state.tpm3d) history.back();
+  syncFocusBar();
 }
-async function open3D(pileId) {
+// the bar at the foot of the 3D view: what Find or Edit toe is doing, and its buttons
+function hint3D() {
+  syncFocusBar();
+  const el = V3.el && $(".v3hint", V3.el);
+  if (!el) return;
+  const set = (html, binds) => { el.innerHTML = html; el.classList.toggle("hidden", !html); for (const [id, fn] of Object.entries(binds || {})) $("#" + id, el).onclick = fn; };
+  if (V3.find) {
+    const fd = MAP.found || [], n = fd.filter((f) => f.pick).length;
+    return set(`<span>${fd.length ? `Found ${fd.length}: tap one to add or leave it.` : "Tap a pile to find it, or drag a box around several. Two fingers move and zoom."}</span>
+      <button class="btn" id="v3fx">Done</button>${fd.length ? `<button class="btn primary" id="v3fa" ${n ? "" : "disabled"}>Add ${n}</button>` : ""}`,
+      Object.assign({ v3fx: () => focus3D("find") }, fd.length ? { v3fa: async () => { const id = V3.pile; await addFound(); open3D(id); } } : {}));
+  }
+  if (V3.editing || V3.edited) {
+    const n = V3.nsel, total = V3.view ? (V3.view.outline() || []).length : 0, ok = n > 0 && total - n >= 3;
+    return set(`<span>${V3.editing ? (n ? `${n} point${n === 1 ? "" : "s"} selected` : "Drag points over the surface · tap points to select them") : "Outline changed"}</span>
+      ${V3.editing && n >= 2 ? '<button class="btn" id="v3eb">Between</button>' : ""}
+      ${V3.editing ? `<button class="btn danger" id="v3ed" ${ok ? "" : "disabled"}>Delete point${n === 1 ? "" : "s"}</button>` : ""}
+      ${V3.edited ? '<button class="btn" id="v3eu">Undo</button><button class="btn primary" id="v3es">Save outline</button>' : '<button class="btn" id="v3ex">Done</button>'}`,
+      { ...(V3.editing && n >= 2 ? { v3eb: () => V3.view.selectBetween() } : {}),
+        ...(V3.editing ? { v3ed: () => V3.view.deleteSelected() } : {}),
+        ...(V3.edited ? { v3eu: () => open3D(V3.pile, { edit: V3.editing }), v3es: () => $("#v3save", V3.el).click() } : { v3ex: () => focus3D("edit") }) });
+  }
+  set("");
+}
+// Find stockpiles, Edit toe, Delete stockpile, from the bar over the 3D view
+async function focus3D(f, q) {
+  if (f === "find") {
+    V3.find = !V3.find; V3.editing = false;
+    if (V3.view) { V3.view.setPicking(false); V3.view.setFind(V3.find); V3.view.setFound(V3.find ? (MAP.found = MAP.found || []) : []); }
+    if (!V3.find) MAP.found = null;
+    return hint3D();
+  }
+  if (f === "edit") {
+    if (!q) return toast("Tap a pile first, then Edit toe.");
+    if (readOnly()) return toast(`${MAP.sv.locked_by} is editing this survey.`, 3500);
+    if (V3.pile !== q.id) return open3D(q.id, { edit: true });
+    V3.editing = !V3.editing; V3.find = false;
+    if (V3.view) { V3.view.setFind(false); V3.view.setFound([]); V3.view.setPicking(V3.editing); }
+    return hint3D();
+  }
+  if (f === "del") {
+    if (!q) return toast("Tap a pile first, then Delete stockpile.");
+    if (await deletePile(q)) open3D(null);
+  }
+}
+async function open3D(pileId, opts = {}) {
   const sv = MAP.sv;
   if (!sv.map) { toast("This survey has no surface yet."); return; }
   close3D();
   const q = sv.piles.find((p) => p.id === pileId);
   const v = h(`<div class="viewer v3d"><div class="vhead">
       <button class="btn" id="v3close">‹ Close</button><div class="vname">${esc(q ? q.name : place(sv))} · 3D</div>
-      ${q ? '<button class="btn hidden" id="v3undo">Undo</button><button class="btn primary hidden" id="v3save">Save outline</button><button class="btn" id="v3all">Whole site</button>' : ""}</div>
-    <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div></div>
+      ${q ? '<button class="btn hidden" id="v3undo">Undo</button><button class="btn primary hidden" id="v3save">Save outline</button><button class="btn" id="v3all">Whole site</button>' : ""}
+      <button class="btn" id="v3focus">Hide menu</button></div>
+    <div class="v3body"><div class="muted" style="padding:24px">Loading the surface…</div>${focusBar("f3")}<div class="hint v3hint hidden"></div></div>
     <div class="v3legend small">${["ok", "high", "low", "shared", "wall"].map((s) => `<span class="toe"><i style="background:${TOE_CSS[s]}"></i>${TOE_WORDS[s]}</span>`).join("")}</div>
     ${q && !readOnly() ? '<div class="v3tip small">Drag the outline\'s points over the surface to move them; one finger elsewhere turns the view.</div>' : ""}
     <div class="v3info hidden"></div></div>`);
   document.body.appendChild(v);
-  V3.el = v;
+  Object.assign(V3, { el: v, pile: q ? q.id : null, find: false, editing: false, edited: null, nsel: 0 });
   history.pushState({ tpm3d: 1 }, "");
   $("#v3close", v).onclick = () => close3D();
+  $("#v3focus", v).onclick = () => setFocus(true);
+  bindFocusBar(v, "f3");
   if (q) $("#v3all", v).onclick = () => open3D(null);
   const body = $(".v3body", v), info = $(".v3info", v);
   try {
@@ -1193,23 +1354,31 @@ async function open3D(pileId) {
       api(`/api/terrain?id=${encodeURIComponent(sv.id)}${q ? "&pile=" + q.id : ""}`), import("/view3d.js"),
       MAP.gc ? null : loadGround()]);
     if (V3.el !== v) return;
-    body.innerHTML = "";
-    let edited = null;
+    $(".muted", body).remove();
     if (q) {
-      $("#v3undo", v).onclick = () => open3D(pileId);
+      $("#v3undo", v).onclick = () => open3D(pileId, { edit: V3.editing });
       $("#v3save", v).onclick = async () => {
-        if (!edited) return;
-        const poly = edited;
+        if (!V3.edited) return;
+        const poly = V3.edited, again = V3.editing;
         close3D();
         if (await change("/api/pile", { pile: q.id, polygon: poly }, "Working out the volume…")) {
           MAP.gc = null;
           toast("Outline saved");
-          open3D(q.id);
+          open3D(q.id, { edit: again });
         }
       };
     }
     V3.view = await mod.open3d(body, { terrain, check: MAP.gc, piles: sv.piles, sel: pileId, editable: !!q && !readOnly(),
-      onEdit: (poly) => { edited = poly; $("#v3save", v).classList.remove("hidden"); $("#v3undo", v).classList.remove("hidden"); $("#v3all", v).classList.add("hidden"); },
+      onEdit: (poly) => { V3.edited = poly; $("#v3save", v).classList.remove("hidden"); $("#v3undo", v).classList.remove("hidden"); $("#v3all", v).classList.add("hidden"); hint3D(); },
+      onSelectPoints: (n) => { V3.nsel = n; hint3D(); },
+      onFindTap: (w) => findAt(w).then(hint3D),
+      onFindArea: (ring) => findArea(ring).then(hint3D),
+      onTapGround: (w) => {
+        if (V3.editing) return;
+        const hit = MAP.sv.piles.slice().reverse().find((p) => inside(w, p.polygon));
+        selectPile(hit ? hit.id : null);
+        V3.view.highlight(MAP.sel);
+      },
       onPick: (d) => {
         if (!d) { info.classList.add("hidden"); return; }
         const t = d.point;
@@ -1219,6 +1388,9 @@ async function open3D(pileId) {
         const b = $("#v3snap", info);
         if (b) b.onclick = async () => { const p = d.pile; close3D(); await snapToes(p); };
       } });
+    if (q) MAP.sel = q.id;
+    if (opts.edit && q && !readOnly()) { V3.editing = true; V3.view.setPicking(true); }
+    hint3D();
   } catch (e) { body.innerHTML = `<div class="err" style="padding:24px">${esc(e.message)}</div>`; }
 }
 

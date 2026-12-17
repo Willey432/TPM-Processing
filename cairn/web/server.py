@@ -1258,16 +1258,26 @@ def _piles_add(h: Handler):
 
 @route("POST", "/api/detect")
 def _detect(h: Handler):
-    """Every pile in a box dragged on the map (nothing is added: the phone picks which to add)."""
+    """Every pile in a box dragged on the map, or the pile at a point tapped (``at``: [x, y]). Nothing is
+    added: the phone picks which to add."""
     from shapely.geometry import Polygon
-    from ..core.detect import detect_in_area
+    from ..core.detect import NoPileHere, detect_at, detect_in_area
     from ..core.project import is_ignored
     from ..core.surface import Surface
     who = h._who()
     b = h._body()
     path = h.app.path_of(b.get("id", ""))
-    area = _poly({"polygon": b.get("area")})
-    nd = _xy_digits([area])
+    at = b.get("at")
+    if at is not None:
+        try:
+            at = (float(at[0]), float(at[1]))
+        except (TypeError, ValueError, IndexError):
+            raise HttpError(400, "A point is two numbers: [x, y].") from None
+        area = None
+        nd = _xy_digits([[at]])
+    else:
+        area = _poly({"polygon": b.get("area")})
+        nd = _xy_digits([area])
     with h.app.survey_lock(path):
         p = h.app.project(path)
         dsm_path, ortho = p.dsm_path, p.ortho_path or None
@@ -1278,15 +1288,26 @@ def _detect(h: Handler):
     if not (dsm_path and os.path.exists(dsm_path)):
         raise HttpError(400, "This survey has no surface yet.")
     dsm = Surface(dsm_path)
+    missed = ""                                      # (a tap that found nothing: why)
     try:
         from ..core import sun as SU
         SU.for_survey(dsm, ortho, photos)            # (the sun of the flight: which dark patches are shadow)
-        cands = detect_in_area(dsm, area, ortho)
+        if at is not None:
+            try:
+                cands = [detect_at(dsm, at[0], at[1], ortho)]
+            except NoPileHere as exc:
+                cands, missed = [], str(exc)
+        else:
+            cands = detect_in_area(dsm, area, ortho)
     finally:
         dsm.close()
     out = []
     for c in cands:
         if c.kind != "pile" or is_ignored(ignored, c.polygon):
+            if at is not None:
+                missed = ("That was marked Not a pile." if c.kind == "pile" else
+                          f"That doesn't look like a stockpile ({c.reason})." if getattr(c, "reason", "") else
+                          "That doesn't look like a stockpile.")
             continue
         g = Polygon(c.polygon).buffer(0)
         over = [(pid, name, e) for pid, name, e in outlined
@@ -1298,10 +1319,11 @@ def _detect(h: Handler):
             # a pile already outlined here (by hand, roughly): offered as its new outline
             f.update(replaces=over[0][0], replaces_name=over[0][1])
         elif over:
+            missed = f"That is already outlined ({', '.join(name for _i, name, _e in over)})."
             continue
         out.append(f)
     _ = who
-    h._json({"found": out})
+    h._json({"found": out, "missed": missed if at is not None and not out else ""})
 
 
 @route("POST", "/api/done")
