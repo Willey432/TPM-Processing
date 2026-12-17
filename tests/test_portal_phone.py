@@ -93,3 +93,29 @@ def test_on_a_phone(portal, tmp_path):
     assert "3d selected 2" in out
     assert "edited points 12" in out and "camera unchanged true" in out
     assert seen["errors"] == "[]", out
+
+
+def test_a_found_pile_keeps_its_assumed_toe_under_a_branch(portal, monkeypatch):
+    """A pile found with a tree's branch over its toe (an assumed straight toe there) keeps that toe when added,
+    from the phone as from the desktop."""
+    import cairn.core.detect as D
+    real = D.detect_at
+
+    def with_branch(*a, **kw):
+        c = real(*a, **kw)
+        c.metrics["hidden"] = [[list(c.polygon[0]), list(c.polygon[3])]]
+        return c
+    monkeypatch.setattr(D, "detect_at", with_branch)
+    call = _client(portal)
+    assert call("/api/users", {"name": "Sam", "password": "pw1234"})[0] == 200
+    st, d = call("/api/detect", {"id": SID, "at": [T.CX, T.CY]})
+    assert st == 200 and len(d["found"]) == 1, d
+    f = d["found"][0]
+    assert len(f["hidden"]) == 1 and len(f["hidden"][0]) == 2
+    st, _ = call("/api/piles/add", {"id": SID, "polygons": [f["polygon"]], "bunkers": [f["bunker"]],
+                                     "hidden": [f["hidden"]]})
+    assert st == 200
+    q = Project.load(os.path.join(os.environ["HOME"], SID)).stockpiles[-1]
+    assert len(q.hidden_toe) == 1
+    got = [float(v) for p in q.hidden_toe[0] for v in p]
+    assert got == pytest.approx([float(v) for p in f["hidden"][0] for v in p], abs=1e-3)

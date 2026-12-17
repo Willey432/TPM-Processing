@@ -26,6 +26,7 @@ WALL_REACH_M = 4.0         # a bunker's wall is within this of the pile's outlin
 WALL_SPILL_M = 8.0         # ... or this far inside it (a pile heaped over a low wall spills down its far side)
 WALL_INSET_M = 0.5         # the outline runs this far inside the wall's line (on the pile, off the wall)
 WALL_FACE_M = 0.3          # a wall's face: this far from its line (blocks about 0.6 m thick)
+WALL_STAND_M = 0.55        # a wall's face drops at least this within a metre across its line (median along it)
 SQUARE_DEG = 6.0           # side walls parallel, the back square to them, within this
 SEARCH_M = 15.0            # walls are looked for this far around the pile
 BUNKER_ON_M = 1.0          # outline points this close to a bunker's wall are on it (the outline is just inside)
@@ -160,6 +161,12 @@ def _unit(a, b):
 def fit_bunker(polygon, walls, unit_m: float = 1.0) -> list | None:
     """The bunker round a pile from the walls found near it: [p_open1, back1, back2, p_open2] (two side
     walls and the back wall between them), or None when there are no such three walls."""
+    got = _fit(polygon, walls, unit_m)
+    return got[0] if got else None
+
+
+def _fit(polygon, walls, unit_m: float = 1.0):
+    """fit_bunker, and the three walls (as found: back, one side, the other) it was fitted to."""
     P = Polygon(polygon)
     if not P.is_valid:
         P = P.buffer(0)
@@ -243,8 +250,9 @@ def fit_bunker(polygon, walls, unit_m: float = 1.0) -> list | None:
         # its open end: as far out as the pile or the wall itself goes
         far = max(float(np.max((coords - k) @ ds)), float(max((sa - k) @ ds, (sb - k) @ ds)))
         opens.append(k + ds * far)
-    return [tuple(map(float, opens[0])), tuple(map(float, corners[0])), tuple(map(float, corners[1])),
-            tuple(map(float, opens[1]))]
+    return ([tuple(map(float, opens[0])), tuple(map(float, corners[0])), tuple(map(float, corners[1])),
+             tuple(map(float, opens[1]))], [(tuple(ba), tuple(bb)), (tuple(L_[2]), tuple(L_[3])),
+                                            (tuple(R_[2]), tuple(R_[3]))])
 
 
 def squared(polygon, bunker, unit_m: float = 1.0, inset_m: float = WALL_INSET_M) -> list:
@@ -317,13 +325,51 @@ def on_walls(bunker, xy: np.ndarray, tol: float) -> np.ndarray:
     return d <= tol
 
 
+def standing(surface, wall) -> bool:
+    """A wall really stands there: along its line, the surface drops at least WALL_STAND_M within a metre to
+    one side or the other (a wall's face), not just the slope of a pile's own straight edge, or a row of stones
+    along it."""
+    from scipy.ndimage import map_coordinates
+    u = surface.unit_m
+    a, b = np.asarray(wall[0], float), np.asarray(wall[1], float)
+    n = np.hypot(*(b - a))
+    if n <= 0:
+        return False
+    dv = (b - a) / n
+    nv = np.array([-dv[1], dv[0]])
+    pad = 2.0 / u
+    x0, y0 = np.minimum(a, b) - pad
+    x1, y1 = np.maximum(a, b) + pad
+    g = surface.read((x0, y0, x1, y1), surface.res)
+    z = g.filled() * u
+    inv = ~g.transform
+    offs = np.arange(-1.0, 1.0001, 0.1)
+    drops = []
+    for t in np.linspace(0.05, 0.95, max(5, int(n * u / 0.5))):
+        q = (a + (b - a) * t)[None, :] + (offs / u)[:, None] * nv[None, :]
+        cc, rr = inv * (q[:, 0], q[:, 1])
+        v = map_coordinates(z, [np.asarray(rr) - 0.5, np.asarray(cc) - 0.5], order=1, mode="nearest")
+        top = v[np.abs(offs) <= 0.4].max()
+        drops.append(max(top - v[offs <= -0.5].min(), top - v[offs >= 0.5].min()))
+    return float(np.median(drops)) >= WALL_STAND_M
+
+
 def square_pile(surface, polygon) -> tuple[list, list] | None:
-    """(outline, bunker) for a pile in a bunker whose three walls can be found, else None."""
+    """(outline, bunker) for a pile in a bunker whose three walls can be found, and are seen to stand there
+    (see standing), else None."""
     walls = find_walls(surface, polygon)
-    b = fit_bunker(polygon, walls, surface.unit_m)
-    if b is None:
-        return None
-    return squared(polygon, b, surface.unit_m), b
+    for _ in range(6):
+        got = _fit(polygon, walls, surface.unit_m)
+        if got is None:
+            return None
+        b, used = got
+        down = [w for w in used if not standing(surface, w)]
+        if not down:
+            return squared(polygon, b, surface.unit_m), b
+        # (not a wall: try the bunker without it)
+        drop = {tuple(map(tuple, w)) for w in down}
+        walls = [w for w in walls if (tuple(w[0]), tuple(w[1])) not in drop]
+    return None
 
 
 def from_taps(taps) -> list:

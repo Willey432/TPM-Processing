@@ -39,6 +39,13 @@ CLOUD_FILTER = "Point clouds (*.las *.laz *.xyz *.txt *.csv *.pts);;All files (*
 
 
 
+def _hidden(proj, c, coords) -> list:
+    """A found pile's assumed toe under a tree's branch, kept where it is still on the outline ``coords``."""
+    from ..core.detect import hidden_of
+    dsm = proj.dsm()
+    return hidden_of(c, coords, dsm.unit_m if dsm is not None else 1.0)
+
+
 def _sun(dsm, ortho, photos):
     """Where the sun was during the flight (from the photos' time and place, checked against the shadows in the
     photo map; worked out once per survey), so detection knows which dark patches are shadow."""
@@ -1537,15 +1544,17 @@ class PilesPage(QtWidgets.QWidget):
             if cands is None:
                 return
             from ..core.project import is_ignored
-            polys = [(c.polygon, c.metrics.get("bunker") or []) for c in cands if c.is_pile]
+            from ..core.detect import hidden_of
+            um = proj.dsm().unit_m if proj.dsm() is not None else 1.0
+            polys = [(c.polygon, c.metrics.get("bunker") or [], hidden_of(c, c.polygon, um)) for c in cands if c.is_pile]
             existing = [list(q.polygon) for q in proj.stockpiles if q.polygon and len(q.polygon) >= 3]
             added = []
-            for poly, walls in polys:
+            for poly, walls, hidden in polys:
                 if is_ignored(existing, poly, 0.3):                 # already outlined
                     continue
                 pid = proj.next_pile_id()
                 pile = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=method,
-                                 bunker=[tuple(p) for p in walls])
+                                 bunker=[tuple(p) for p in walls], hidden_toe=hidden)
                 existing.append(list(poly))
                 proj.stockpiles.append(pile)
                 added.append(pile)
@@ -1916,6 +1925,7 @@ class PilesPage(QtWidgets.QWidget):
             self._forget_aside(poly)
             same.polygon = _coords(poly)
             same.bunker = [tuple(p) for p in c.metrics.get("bunker") or []]
+            same.hidden_toe = _hidden(self.p, c, same.polygon)
             same.stale = True
             self.state.mark_dirty()
             self._draw_pile(same)
@@ -1932,6 +1942,7 @@ class PilesPage(QtWidgets.QWidget):
             pid = self.p.next_pile_id()
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
                              base_method="auto", bunker=[tuple(p) for p in c.metrics.get("bunker") or []])
+            pile.hidden_toe = _hidden(self.p, c, pile.polygon)
             self._forget_aside(poly)
             self._unignore(poly)
             self.p.stockpiles.append(pile)
@@ -2029,6 +2040,7 @@ class PilesPage(QtWidgets.QWidget):
             pid = self.p.next_pile_id()
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
                              base_method=base, bunker=[tuple(p) for p in c.metrics.get("bunker") or []])
+            pile.hidden_toe = _hidden(self.p, c, pile.polygon)
             self.p.stockpiles.append(pile)
             existing.append(poly)
             added.append(pile)

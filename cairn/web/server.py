@@ -1184,6 +1184,14 @@ def _pile_delete(h: Handler):
         h._json(_survey_json(h.app, p, who))
 
 
+def _lines(w) -> list:
+    """Assumed toe lines (under a tree's branch) sent by the phone: lists of two or more points."""
+    try:
+        return [[(float(v[0]), float(v[1])) for v in ln] for ln in (w or []) if len(ln) >= 2]
+    except (TypeError, ValueError, IndexError):
+        return []
+
+
 def _walls(w) -> list:
     """A bunker's walls sent by the phone: four points, or none."""
     try:
@@ -1222,6 +1230,7 @@ def _piles_add(h: Handler):
     who, path = _editable(h, b)
     polys = b.get("polygons") or []
     walls_of = b.get("bunkers") or []       # (each new pile's bunker walls, when found in one)
+    hidden_of = b.get("hidden") or []       # (each new pile's assumed toe under a tree's branch)
     swaps = b.get("replace") or []          # [[pile id, outline], ...]: a pile found where one was outlined
     with h.app.survey_lock(path):
         p = h.app.project(path)
@@ -1236,6 +1245,8 @@ def _piles_add(h: Handler):
             q.bunker = _walls(item[2] if len(item) > 2 else None)
             before += p.touching(q)
             q.polygon = _poly({"polygon": pts})
+            if len(item) > 3:
+                q.hidden_toe = _lines(item[3])          # (found again: its own assumed toe, if any)
             if q.hidden_toe:
                 from ..core.volumes import hidden_toe_after
                 q.hidden_toe = hidden_toe_after(q.hidden_toe, q.polygon, 0.3 / p.dsm().unit_m)
@@ -1245,7 +1256,8 @@ def _piles_add(h: Handler):
             poly = _poly({"polygon": pts})
             pid = p.next_pile_id()
             q = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=base,
-                          bunker=_walls(walls_of[i] if i < len(walls_of) else None))
+                          bunker=_walls(walls_of[i] if i < len(walls_of) else None),
+                          hidden_toe=_lines(hidden_of[i] if i < len(hidden_of) else None))
             p.stockpiles.append(q)
             added.append(q)
         _compute(p, added + changed, before)
@@ -1314,7 +1326,8 @@ def _detect(h: Handler):
                 if not e.is_empty and g.intersection(e).area > 0.3 * min(g.area, e.area)]
         f = {"polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in c.polygon],
              "area": u.fmt_area(c.area_m2), "note": c.metrics.get("note", ""),
-             "bunker": [[round(float(x), nd), round(float(y), nd)] for x, y in c.metrics.get("bunker") or []]}
+             "bunker": [[round(float(x), nd), round(float(y), nd)] for x, y in c.metrics.get("bunker") or []],
+             "hidden": [[[round(float(x), nd), round(float(y), nd)] for x, y in ln] for ln in c.metrics.get("hidden") or []]}
         if len(over) == 1 and g.intersection(over[0][2]).area > 0.5 * g.area:
             # a pile already outlined here (by hand, roughly): offered as its new outline
             f.update(replaces=over[0][0], replaces_name=over[0][1])

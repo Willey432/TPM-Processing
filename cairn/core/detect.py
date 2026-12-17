@@ -205,11 +205,14 @@ def _look_score(tex: np.ndarray, f: np.ndarray, lit_b: float, sun: tuple | None 
 
 def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell_m: float,
                  keep_from: np.ndarray | None = None, learn_from: np.ndarray | None = None,
-                 not_from: np.ndarray | None = None, light: tuple | None = None) -> tuple[np.ndarray, float]:
+                 not_from: np.ndarray | None = None, light: tuple | None = None,
+                 scores: dict | None = None) -> tuple[np.ndarray, float]:
     """A stockpile is one material: cells of the outline whose colour or texture is clearly not the
     pile's own (learnt from well inside it, never from cells in ``not_from``) are left out, and so is
     anything only joined to the pile through them. ``light``: (in shadow, how directly it faces the sun) per
-    cell, when the sun is known (see sun.light). Returns (outline mask, share of it left out)."""
+    cell, when the sun is known (see sun.light). ``scores``: a dict given the score of every cell ("look": how
+    many spreads it is from the pile's own look), when the photo could be read. Returns (outline mask, share of
+    it left out)."""
     if tex is None or out.sum() < 20:
         return out, 0.0
     sun = None
@@ -245,6 +248,8 @@ def texture_trim(out: np.ndarray, core: np.ndarray, tex: np.ndarray | None, cell
     for f in looks:
         sc = _look_score(tex, f, lit_b, sun)
         score = sc if score is None else np.fmin(score, sc)
+    if scores is not None:
+        scores["look"] = score
     other = out & np.isfinite(score) & (score > TEX_SCORE)
     other = ndimage.binary_opening(other, structure=_disk(max(1.0, 0.5 / cell_m)))
     if not other.any():
@@ -574,7 +579,22 @@ RISE_LOW = 0.5              # ... from below this share of its height
 GROUND_RATIO = 0.05         # a rise less than this share of its radius tall (about 3 deg) ...
 GROUND_MAX_M = 1.5          # ... and lower than this is only uneven ground, not a pile
 TOE_REACH_M = 1.0           # the outline goes on past the toe points over the skirt, no further than this
-CLOSER_GROW = 1.4           # looking closer: a wider window's answer is taken if at most this much bigger
+OVERHANG_UP_M = 0.8         # a tree over the toe: leaves (green) standing at least this far up off the ground ...
+OVERHANG_MIN_M2 = 1.0       # ... in a patch at least this big ...
+OVERHANG_NEAR_M = 0.6       # ... within this of the outline, along it at least OVERHANG_MIN_LEN_M
+OVERHANG_MIN_LEN_M = 1.0
+OVERHANG_JOIN_M = 1.5       # (stretches this close together are one branch)
+OVERHANG_GROUND_M = 0.3     # the assumed toe runs straight between points either side this near the ground ...
+OVERHANG_REACH_M = 4.0      # ... within this past the leaves
+OVERHANG_MAX_SHARE = 0.4    # ... and over no more than this share of the outline
+BREAK_FLAT_DEG = 12.0       # the toe: flat ground (gentler than this) around the edge is not pile ...
+BREAK_FACE_DEG = 20.0       # ... below a steep face (at least this) ...
+BREAK_LOOK = 2.5            # ... where the photo shows another material (this many spreads from the pile's look) ...
+BREAK_LOW_M = 0.5           # ... where it is this low above the ground (or BREAK_LOW_SHARE of the pile's height)
+BREAK_LOW_SHARE = 0.15
+BREAK_MAX_M = 4.0           # ... within this of it
+BREAK_SMOOTH_M = 0.6        # (slopes judged over about this length)
+CLOSER_GROW = 1.4          # looking closer: a wider window's answer is taken if at most this much bigger
 SEARCH_CLOSER_MIN_H_M = 2.5  # Find piles over an area: a pile found by looking closer is at least this tall
 GRID_CELLS = 500            # analysis grid: about this many cells across the window
 
@@ -1184,6 +1204,143 @@ def _down_to_ground(walks) -> None:
         j[go] = jg[go]
 
 
+def slope_break(out: np.ndarray, core: np.ndarray, zm: np.ndarray, h: np.ndarray, valid: np.ndarray,
+                cell_m: float, look: np.ndarray | None = None) -> np.ndarray:
+    """Slope and ground level first, then the photo to make sure. The toe is where the pile's steep face meets
+    flat ground at ground level. Around the edge, below a steep face (BREAK_FACE_DEG, within BREAK_MAX_M), flat
+    ground (gentler than BREAK_FLAT_DEG) at ground level (below BREAK_LOW_M) that the outline took in is taken
+    back off, from the outside in, where the photo shows it is not the pile's material (``look``: texture_trim's
+    score of each cell, above BREAK_LOOK): mud, standing water, a skirt of something else. A gentle skirt of the
+    pile's own material stays, and without the photo nothing is taken off."""
+    if look is None or out.sum() < 50:
+        return out
+    k = max(0.5, BREAK_SMOOTH_M / cell_m / 2)
+    zs = ndimage.gaussian_filter(np.where(valid, zm, np.nanmedian(zm[valid]) if valid.any() else 0.0), k)
+    gy, gx = np.gradient(zs, cell_m)
+    slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+    top = float(np.percentile(h[out], 98))
+    low = max(BREAK_LOW_M, BREAK_LOW_SHARE * top)
+    face = out & (slope >= BREAK_FACE_DEG) & valid
+    if face.sum() * cell_m * cell_m < 1.0:
+        return out
+    under_face = ndimage.distance_transform_edt(~face) * cell_m <= BREAK_MAX_M
+    # (the look of a patch, not of single cells: the median over about half a metre)
+    lk = ndimage.median_filter(np.where(np.isfinite(look), look, 0.0), size=max(3, int(round(0.5 / cell_m)) | 1))
+    other = lk > BREAK_LOOK
+    flat = out & (slope < BREAK_FLAT_DEG) & (h < low) & under_face & other
+    edge = ndimage.binary_dilation(~out) & flat
+    if not edge.any():
+        return out
+    kept = out & ~ndimage.binary_propagation(edge, mask=flat)
+    if kept.sum() < 0.6 * out.sum():
+        return out
+    kept = ndimage.binary_opening(kept, structure=_disk(max(1.0, 0.3 / cell_m))) | (kept & core)
+    lab, n = ndimage.label(kept)
+    if n > 1:
+        kept = lab == 1 + int(np.argmax(ndimage.sum(kept, lab, index=np.arange(1, n + 1))))
+    return ndimage.binary_fill_holes(kept)
+
+
+def overhang_toe(coords, transform, rgb, h, cell_m: float, unit_m: float):
+    """A tree's branch over the pile's toe: the outline there followed the leaves, not the toe. Each stretch of
+    the outline under or along leaves standing up off the ground is replaced by a straight line between the two
+    points either side of it, just outside the leaves, where the toe is on the ground; that line is the assumed
+    (hidden) toe the volume is measured to. ``rgb`` and ``h`` (height above the ground, m) are on the grid of
+    ``transform``. Returns (coords, hidden lines: lists of (x, y)); unchanged and [] where there are no leaves."""
+    from shapely.geometry import LineString, Point
+    if rgb is None or len(coords) < 4:
+        return coords, []
+    f = rgb.astype(float)
+    hi = np.maximum(f[..., 0], f[..., 2])
+    leaves = ((f[..., 1] - hi) / (f[..., 1] + hi + 1e-6) > GREEN_INDEX) & (h > OVERHANG_UP_M)
+    leaves = ndimage.binary_opening(leaves, structure=_disk(max(1.0, 0.2 / cell_m)))
+    lab, n = ndimage.label(leaves)
+    if n == 0:
+        return coords, []
+    big = ndimage.sum(leaves, lab, index=np.arange(1, n + 1)) * cell_m * cell_m >= OVERHANG_MIN_M2
+    leaves = big[np.maximum(lab - 1, 0)] & (lab > 0)
+    if not leaves.any():
+        return coords, []
+    near = ndimage.distance_transform_edt(~leaves) * cell_m
+    poly = Polygon(coords)
+    if not poly.is_valid or poly.is_empty:
+        return coords, []
+    ring = LineString(list(poly.exterior.coords))
+    L = ring.length
+    step = 0.25 / unit_m
+    ss = np.arange(0.0, L, step)
+    pts = np.array([ring.interpolate(t).coords[0] for t in ss])
+    inv = ~transform
+    cc, rr = inv * (pts[:, 0], pts[:, 1])
+    rr = np.clip(np.floor(rr).astype(int), 0, h.shape[0] - 1)
+    cc = np.clip(np.floor(cc).astype(int), 0, h.shape[1] - 1)
+    covered = near[rr, cc] <= OVERHANG_NEAR_M
+    if not covered.any() or covered.all():
+        return coords, []
+    ground = (h[rr, cc] <= OVERHANG_GROUND_M) & ~covered
+    m = len(ss)
+    # start in the middle of the longest stretch not covered, so no covered stretch runs round the start
+    free = np.r_[~covered, ~covered]
+    best, run, k0 = 0, 0, 0
+    for i_, f_ in enumerate(free):
+        run = run + 1 if f_ else 0
+        if run > best:
+            best, k0 = run, i_ - run // 2
+    order = (np.arange(m) + k0) % m
+    cov, gnd = covered[order], ground[order]
+    runs, i = [], 0
+    while i < m:
+        if cov[i]:
+            j = i
+            while j + 1 < m and cov[j + 1]:
+                j += 1
+            runs.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+    # stretches close together are one branch
+    merged = []
+    for a, b in runs:
+        if merged and (a - merged[-1][1]) * step * unit_m <= OVERHANG_JOIN_M:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    reach = int(round(OVERHANG_REACH_M / unit_m / step))
+    cuts = []
+    for a, b in merged:
+        if (b - a + 1) * step * unit_m < OVERHANG_MIN_LEN_M:
+            continue
+        ia = next((a - t for t in range(1, reach + 1) if a - t >= 0 and gnd[a - t]), None)
+        ib = next((b + t for t in range(1, reach + 1) if b + t < m and gnd[b + t]), None)
+        if ia is None or ib is None or (ib - ia) * step > OVERHANG_MAX_SHARE * L:
+            continue
+        if cuts and ia <= cuts[-1][3]:
+            continue                                     # (overlaps the last one)
+        cuts.append((ss[order[ia]], ss[order[ib]], ia, ib))
+    if not cuts:
+        return coords, []
+    verts = list(ring.coords)[:-1]
+    vs = np.array([ring.project(Point(v)) for v in verts])
+
+    def forward(s0, s1):
+        """The outline from s0 on round to s1 (positions along it), its corners included."""
+        if s1 <= s0:
+            s1 += L
+        mid = sorted(t for t in np.r_[vs, vs + L] if s0 < t < s1)
+        return [ring.interpolate(s0).coords[0]] + [ring.interpolate(t % L).coords[0] for t in mid] + \
+            [ring.interpolate(s1 % L).coords[0]]
+
+    keep = []
+    for i, (sa, sb, _ia, _ib) in enumerate(cuts):
+        keep += forward(sb, cuts[(i + 1) % len(cuts)][0])
+    new = Polygon(keep)
+    if not new.is_valid or new.is_empty or not (0.8 * poly.area <= new.area <= 1.5 * poly.area):
+        return coords, []
+    hidden = [[tuple(map(float, ring.interpolate(sa).coords[0])), tuple(map(float, ring.interpolate(sb).coords[0]))]
+              for sa, sb, _ia, _ib in cuts]
+    return [(float(x), float(y)) for x, y in list(new.exterior.coords)[:-1]], hidden
+
+
 def _ring_toe(seg, win, core, valid, others, h, zw, cm):
     """The old toe: a plane fitted to the lowest cells of a ring 1-4 m outside the core."""
     d_out = ndimage.distance_transform_edt(~core) * cm
@@ -1301,6 +1458,7 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     # one material: where the photo shows a different colour or texture, it is not this pile
     tr = seg.g.transform @ Affine.translation(c0, r0)
     tex_left = 0.0
+    looks: dict = {}
     faces = _wall_faces(zw * seg.unit_m, valid, cm)
     if ortho_path and os.path.exists(ortho_path):
         from .surface import Grid
@@ -1314,7 +1472,7 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
         if walked is not None and walked.any():
             not_from = ndimage.binary_dilation(walked, structure=_disk(TEX_INSET_M / cm))
         out, tex_left = texture_trim(out, core, tex, cm, learn_from=around, not_from=not_from,
-                                     light=_light(seg, win, ortho_path))
+                                     light=_light(seg, win, ortho_path), scores=looks)
     out = ndimage.binary_opening(out, structure=_disk(0.4 / cm))
     grow = 0.25 / cm + 0.5 if toe_pts is None else 1.0     # (toe points are already at the bottom: one cell)
     if grow > 0:
@@ -1323,6 +1481,8 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
     if no > 1:
         out = lab_o == 1 + int(np.argmax(ndimage.sum(out, lab_o, index=np.arange(1, no + 1))))
     out = ndimage.binary_fill_holes(out)
+    # slope and ground level first: the toe is where the steep face meets flat ground at ground level
+    out = slope_break(out, core, zw * seg.unit_m, h, valid, cm, looks.get("look"))
     # heights for walls: unsmoothed (a thin wall's top is lost in a median filter)
     raw = seg.g.data[win]
     zraw = np.where(np.isnan(raw), zw, raw) * seg.unit_m
@@ -1375,6 +1535,14 @@ def _candidate(seg: _Seg, root: np.ndarray, gid: int, seed, ortho_path=None, crs
         hh = met["height_m"]
         if hh < CLICK_MIN_HEIGHT_M or (hh < GROUND_MAX_M and hh < GROUND_RATIO * radius):
             raise NoPileHere("Only uneven ground there: nothing stands up from it like a pile.")
+    if kind == "pile" and rgb is not None and not faces.any():
+        # a tree's branch over the toe: a straight assumed toe under it, between the ground either side
+        coords2, hidden = overhang_toe(coords, tr, rgb, h, cm, seg.unit_m)
+        if hidden:
+            coords = coords2
+            area = float(Polygon(coords).area) * seg.unit_m ** 2
+            met["hidden"] = [[list(p_) for p_ in ln] for ln in hidden]
+            note = "; ".join(t for t in (note, "the toe under the tree's branch is assumed straight") if t)
     if off:
         note = "; ".join(t for t in (note, "it runs off the edge of the survey, so only part of it is measured") if t)
     if tex_left >= 0.03:
@@ -1535,6 +1703,16 @@ def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = Non
     return in_bunker(surface, c)
 
 
+def hidden_of(c: Candidate, coords=None, unit_m: float = 1.0) -> list:
+    """A found pile's assumed toe under a tree's branch (metrics["hidden"]), as the pile's hidden_toe: only the
+    stretches still on its outline ``coords`` (default: the found one) once that has been trimmed or edited."""
+    from .volumes import hidden_toe_after
+    got = [[(float(x), float(y)) for x, y in ln] for ln in (c.metrics.get("hidden") or []) if len(ln) >= 2]
+    if not got or coords is None:
+        return got
+    return hidden_toe_after(got, coords, 0.3 / unit_m)
+
+
 def in_bunker(surface: Surface, c: Candidate | None) -> Candidate | None:
     """A pile in a bunker (three straight walls round it, core/bunkers): its outline squared to the walls,
     and the walls kept with it (metrics["bunker"]) for its volume."""
@@ -1551,6 +1729,7 @@ def in_bunker(surface: Surface, c: Candidate | None) -> Candidate | None:
     c.polygon = poly
     c.area_m2 = float(Polygon(poly).area) * surface.unit_m ** 2
     c.metrics["bunker"] = [list(p) for p in walls]
+    c.metrics.pop("hidden", None)              # (squared to the walls: no assumed toe along a branch)
     c.metrics["note"] = "; ".join(t for t in (c.metrics.get("note", ""), "squared to its bunker's walls") if t)
     return c
 

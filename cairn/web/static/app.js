@@ -688,6 +688,10 @@ const MAP = {
         c.fillStyle = f.pick ? css("status-good") + "55" : "rgba(242,193,78,.12)"; c.fill();
         c.lineWidth = f.pick ? 3 : 2; c.strokeStyle = f.pick ? css("status-good") : "#f2c14e"; c.stroke();
         c.setLineDash([]);
+        for (const hl of f.hidden || []) {         // its toe under a tree's branch: assumed, dashed white
+          c.beginPath(); hl.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+          c.setLineDash([7, 5]); c.lineWidth = 3; c.strokeStyle = "#fff"; c.stroke(); c.setLineDash([]);
+        }
       }
     }
     if (this.box) {
@@ -936,11 +940,11 @@ async function finishDraw() {
 async function addFound() {
   const picked = MAP.found.filter((f) => f.pick);
   const fresh = picked.filter((f) => f.replaces == null);
-  const polys = fresh.map((f) => f.polygon), bunkers = fresh.map((f) => f.bunker || []);
-  const replace = picked.filter((f) => f.replaces != null).map((f) => [f.replaces, f.polygon, f.bunker || []]);
+  const polys = fresh.map((f) => f.polygon), bunkers = fresh.map((f) => f.bunker || []), hidden = fresh.map((f) => f.hidden || []);
+  const replace = picked.filter((f) => f.replaces != null).map((f) => [f.replaces, f.polygon, f.bunker || [], f.hidden || []]);
   const words = [polys.length ? `${polys.length} pile${polys.length === 1 ? "" : "s"} added` : "",
     ...picked.filter((f) => f.replaces != null).map((f) => `pile ${f.replaces_name} outlined again`)].filter(Boolean).join(", ");
-  if (await change("/api/piles/add", { polygons: polys, bunkers, replace }, "Saving…")) { toast(words.charAt(0).toUpperCase() + words.slice(1) + "."); setMode("select"); }
+  if (await change("/api/piles/add", { polygons: polys, bunkers, hidden, replace }, "Saving…")) { toast(words.charAt(0).toUpperCase() + words.slice(1) + "."); setMode("select"); }
 }
 async function findIn(rect) {
   const [[ax, ay], [bx, by]] = rect;

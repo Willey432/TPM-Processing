@@ -184,3 +184,37 @@ def test_mark_it_on_the_portal(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_a_pile_found_with_a_branch_over_its_toe_keeps_the_assumed_toe(tmp_path):
+    """Detection draws the toe under a tree's branch straight (metrics["hidden"]): the pile added from it on the
+    desktop has that stretch as its hidden toe, measured from the real toe either side."""
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from cairn.core.detect import Candidate
+    from cairn.gui.common import AppState
+    from cairn.gui.page_piles import PilesPage
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    p, _true = _project(tmp_path)
+    p.stockpiles = []
+    state = AppState()
+    state.project = p
+    page = PilesPage(state)
+    page.resize(1200, 800)
+    page.show()
+    page.reload()
+    app.processEvents()
+    ring = _circle()
+    c = Candidate(ring, "pile", area_m2=85.0, metrics={"hidden": [[list(ring[66]), list(ring[6])]]})
+    page._add_detected(c, (15.0, 15.0))
+    assert len(p.stockpiles) == 1
+    q = p.stockpiles[0]
+    assert len(q.hidden_toe) == 1 and q.hidden_toe[0][0] == pytest.approx(ring[66])
+    import time
+    end = time.time() + 120
+    while (q.result is None or any(j.isRunning() for j in page._jobs)) and time.time() < end:
+        app.processEvents()
+        time.sleep(0.05)
+    assert q.result is not None and q.result.cut_m3 > 0
+    page.close()

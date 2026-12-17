@@ -229,20 +229,33 @@ update after that can be sent this way.
 
 ### How Find piles finds a pile
 
-It follows three rules, in this order:
+What counts most comes first:
 
-1. **Slopes, down to the toe on the ground.** From each top it walks down the pile in every direction until
+1. **Slopes and the ground level.** From each top it walks down the pile in every direction until
    the slope eases off at the bottom, or the ground starts to rise again. If a walk stops on a bench part
    way down, it goes on down to the ground. A bench means the toe is clearly higher than the pile's other
    toes and the ground keeps falling just past it. On rough or rutted ground, a toe no higher than the
-   others stays where it is.
-2. **One material, in sun or shadow.** The photo map can only take parts away. Ground at the foot that
-   looks like another material is left out. A pile usually has one or two looks, its sunlit side and its
-   shaded side. So a pile half in shadow is one pile wherever it is tapped, and something else at its foot
-   is left out whether the tap was in the sun or the shade.
-3. **Straight edges are walls.** A straight, near-vertical face standing above the pile is a wall. The
-   outline's points sit just inside the face, and the volume is measured straight down at the face. The
-   ground at the open front sets the floor (see *Bunkers and walls* below).
+   others stays where it is. The toe is at the bottom of the bend, where the pile's steep face meets flat
+   ground at ground level.
+2. **Colour, texture and shadows make sure.** The photo map never adds to a pile; it only confirms what the
+   slopes found, or takes away what is clearly something else:
+   * Flat ground at ground level round the foot of a steep face, which the outline took in but which looks
+     like another material (mud, standing water), is taken back off, up to the slope break. A gentle skirt
+     of the pile's own material stays. Without a photo map, nothing is taken off this way.
+   * Anything else at the foot that looks like another material is left out. A pile usually has one or two
+     looks, its sunlit side and its shaded side. So a pile half in shadow is one pile wherever it is tapped,
+     and something else at its foot is left out whether the tap was in the sun or the shade.
+3. **Straight lines and walls tell a bunker.** A straight, near-vertical face standing above the pile is a
+   wall. The outline's points sit just inside the face, and the volume is measured straight down at the
+   face. The ground at the open front sets the floor (see *Bunkers and walls* below). A wall must be seen
+   standing: along its line the surface drops at least about half a metre within a metre. So the straight
+   steep side of a dozed pile, or a row of stones along it, is not taken for a bunker's wall.
+4. **A tree's branch over the toe.** Where leaves standing up off the ground (green in the photo map) hang
+   over the outline, the outline there followed the leaves, not the toe. It is replaced by a straight
+   line between the two points either side of the branch, just outside the leaves, where the toe is on the
+   ground. That line is the pile's assumed toe (dashed white). The volume is measured to it, with the pile
+   under the leaves worked out from what can be seen (see *A toe hidden under a tree*). Grass at the foot is
+   no tree: it lies on the ground.
 
 ### Bunkers and walls
 
@@ -788,7 +801,8 @@ Notes:
    or another survey).
 
 **A toe hidden under a tree:** where a tree hangs over a pile, the survey sees the leaves, not the toe or
-the pile under them. Move the outline out under the tree to where the toe should be (Edit toe, or *Edit
+the pile under them. **Find piles** marks it by itself (a straight assumed toe under the branch, see *How Find
+piles finds a pile*); for a pile outlined by hand, or a branch it missed, mark it yourself. Move the outline out under the tree to where the toe should be (Edit toe, or *Edit
 outline* on the portal), then mark that stretch as hidden: on the desktop, right-click the pile in the list,
 *Toe hidden under a tree: mark it…*, then click the outline where the tree starts to cover the toe and
 double-click where it stops. On the portal, *Mark the hidden toe…* in the pile's card, then tap both ends.

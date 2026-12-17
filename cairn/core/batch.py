@@ -520,10 +520,14 @@ def build_site_project(job: BatchJob, st: BatchSettings, outs: dict, log=print) 
             log("Detecting stockpiles")
             from . import sun as SU
             SU.for_survey(dsm, p.ortho_path or None, p.images)
-            polys = [c.polygon for c in detect_site(dsm, p.ortho_path or None) if c.is_pile]
-            for poly in polys:
+            from .detect import hidden_of
+            found = [c for c in detect_site(dsm, p.ortho_path or None) if c.is_pile]
+            polys = [c.polygon for c in found]
+            for c in found:
                 pid = p.next_pile_id()
-                p.stockpiles.append(Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned"))
+                p.stockpiles.append(Stockpile(id=pid, name=str(pid), polygon=c.polygon, material="Unassigned",
+                                              bunker=[tuple(q) for q in c.metrics.get("bunker") or []],
+                                              hidden_toe=hidden_of(c)))
             notes.append(f"{len(polys)} piles were auto-detected: check each toe, delete false detections "
                          "and set the materials." if polys else "No stockpiles were detected.")
     finally:
