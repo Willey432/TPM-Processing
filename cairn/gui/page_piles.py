@@ -717,7 +717,8 @@ class PilesPage(QtWidgets.QWidget):
     def _draw_pile(self, pile: Stockpile):
         col = self.p.pile_color(pile)
         self.map.canvas.set_pile(pile.id, pile.polygon, col, str(pile.id), selected=(pile.id == self.selected),
-                                 fill_alpha=25 if self.act_heights.isChecked() else 70, hidden=pile.hidden_toe)
+                                 fill_alpha=25 if self.act_heights.isChecked() else 70, hidden=pile.hidden_toe,
+                                 bunker=pile.bunker)
 
     def _fill_materials(self):
         cur = self.f_mat.currentText()
@@ -1099,6 +1100,11 @@ class PilesPage(QtWidgets.QWidget):
             for o in near:
                 jm.addAction(f"{o.id} {o.name if o.own_name else ''}".strip(), lambda o=o: self.join_piles(int(pid), o.id))
         m.addAction("Split in two…", lambda: self.start_split(int(pid)))
+        bm = m.addMenu("In a bunker")
+        bm.addAction("Square it to the bunker's walls", lambda: self.square_bunker(int(pid)))
+        bm.addAction("Click the bunker's walls…", lambda: self.start_bunker(int(pid)))
+        if pile is not None and pile.bunker:
+            bm.addAction("Not in a bunker", lambda: self.clear_bunker(int(pid)))
         m.addAction("Toe hidden under a tree: mark it…", lambda: self.start_hidden(int(pid)))
         if pile is not None and pile.hidden_toe:
             m.addAction("Clear the hidden toe", lambda: self.clear_hidden(int(pid)))
@@ -1136,7 +1142,7 @@ class PilesPage(QtWidgets.QWidget):
 
     def start_split(self, pid: int):
         """Draw the dividing line across the pile (click points, double-click or right-click to finish)."""
-        self._split_id, self._hide_id = pid, None
+        self._split_id, self._hide_id, self._bunk_id = pid, None, None
         self.map.canvas.min_points = 2
         self.act_draw.setChecked(True)
         self._tell(f"Split pile {pid}: click on one side of the pile, then the other, along where it divides "
@@ -1157,9 +1163,68 @@ class PilesPage(QtWidgets.QWidget):
         self.select(two.id)
         self._changes_timer.start()
 
+    def square_bunker(self, pid: int):
+        """Square the pile's outline to its bunker's three walls, found as straight ridges round it."""
+        from ..core import bunkers as BK
+        pile, dsm = self.p.pile(pid), self.p.dsm()
+        if pile is None or dsm is None:
+            return
+        got = BK.square_pile(dsm, pile.polygon)
+        if got is None:
+            if QtWidgets.QMessageBox.question(
+                    self, "In a bunker", "Couldn't find three straight walls round this pile (they may be buried "
+                    "under it or too low to see).\n\nClick the walls on the map instead?") == \
+                    QtWidgets.QMessageBox.StandardButton.Yes:
+                self.start_bunker(pid)
+            return
+        self._set_bunker(pile, *got)
+
+    def _set_bunker(self, pile, polygon, walls):
+        pile.polygon, pile.bunker, pile.hidden_toe = polygon, walls, []
+        pile.stale = True
+        self.state.mark_dirty()
+        self.compute([pile])
+        self.refresh_all()
+        self.select(pile.id)
+        self._tell(f"Pile {pile.id} is squared to its bunker: straight along the walls, measured straight down at "
+                   "them from the ground at the open face.")
+
+    def start_bunker(self, pid: int):
+        """Click the bunker's three walls: the open end of one side wall, the two back corners, the other open end."""
+        self._bunk_id, self._hide_id, self._split_id = pid, None, None
+        self.map.canvas.min_points = 4
+        self.act_draw.setChecked(True)
+        self._tell(f"Bunker of pile {pid}: click the open end of one side wall, the back corner along it, the other "
+                   "back corner, then double-click the open end of the other side wall. Esc cancels.")
+
+    def _bunker_done(self, pts):
+        pid, self._bunk_id = self._bunk_id, None
+        self.map.canvas.min_points = 3
+        self.act_draw.setChecked(False)
+        pile, dsm = self.p.pile(pid), self.p.dsm()
+        if pile is None or dsm is None:
+            return
+        from ..core import bunkers as BK
+        try:
+            walls = BK.from_taps(list(pts)[:4] if len(pts) >= 4 else pts)
+            self._set_bunker(pile, BK.squared(pile.polygon, walls, dsm.unit_m), walls)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.information(self, "In a bunker", str(exc))
+
+    def clear_bunker(self, pid: int):
+        pile = self.p.pile(pid)
+        if pile is None:
+            return
+        pile.bunker = []
+        pile.stale = True
+        self.state.mark_dirty()
+        self.compute([pile])
+        self.refresh_all()
+        self.select(pid)
+
     def start_hidden(self, pid: int):
         """Mark the stretch of toe a tree hides: click where it starts on the outline, then where it ends."""
-        self._hide_id, self._split_id = pid, None
+        self._hide_id, self._split_id, self._bunk_id = pid, None, None
         self.map.canvas.min_points = 2
         self.act_draw.setChecked(True)
         self._tell(f"Hidden toe of pile {pid}: first move the outline out under the tree to where the toe should "
@@ -1199,6 +1264,8 @@ class PilesPage(QtWidgets.QWidget):
         self.select(pid)
 
     def _new_polygon(self, pts):
+        if getattr(self, "_bunk_id", None) is not None:
+            return self._bunker_done(pts)
         if getattr(self, "_hide_id", None) is not None:
             return self._hidden_done(pts)
         if getattr(self, "_split_id", None) is not None:
@@ -1292,7 +1359,7 @@ class PilesPage(QtWidgets.QWidget):
             elif self.view3d.view is not None:
                 self.view3d.view.setFocus()
         else:
-            self._split_id = self._hide_id = None
+            self._split_id = self._hide_id = self._bunk_id = None
             self.map.canvas.min_points = 3
             if self.map.canvas.mode == MapCanvas.MODE_DRAW:
                 self.map.canvas.set_mode(MapCanvas.MODE_NONE)
@@ -1441,14 +1508,15 @@ class PilesPage(QtWidgets.QWidget):
             if cands is None:
                 return
             from ..core.project import is_ignored
-            polys = [c.polygon for c in cands if c.is_pile]
+            polys = [(c.polygon, c.metrics.get("bunker") or []) for c in cands if c.is_pile]
             existing = [list(q.polygon) for q in proj.stockpiles if q.polygon and len(q.polygon) >= 3]
             added = []
-            for poly in polys:
+            for poly, walls in polys:
                 if is_ignored(existing, poly, 0.3):                 # already outlined
                     continue
                 pid = proj.next_pile_id()
-                pile = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=method)
+                pile = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=method,
+                                 bunker=[tuple(p) for p in walls])
                 existing.append(list(poly))
                 proj.stockpiles.append(pile)
                 added.append(pile)
@@ -1816,6 +1884,7 @@ class PilesPage(QtWidgets.QWidget):
             self.map.canvas.end_edit()
             self._forget_aside(poly)
             same.polygon = _coords(poly)
+            same.bunker = [tuple(p) for p in c.metrics.get("bunker") or []]
             same.stale = True
             self.state.mark_dirty()
             self._draw_pile(same)
@@ -1831,7 +1900,7 @@ class PilesPage(QtWidgets.QWidget):
                 return
             pid = self.p.next_pile_id()
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
-                             base_method="auto")
+                             base_method="auto", bunker=[tuple(p) for p in c.metrics.get("bunker") or []])
             self._forget_aside(poly)
             self._unignore(poly)
             self.p.stockpiles.append(pile)
@@ -1926,7 +1995,7 @@ class PilesPage(QtWidgets.QWidget):
                 continue
             pid = self.p.next_pile_id()
             pile = Stockpile(id=pid, name=str(pid), polygon=_coords(poly), material="Unassigned",
-                             base_method=base)
+                             base_method=base, bunker=[tuple(p) for p in c.metrics.get("bunker") or []])
             self.p.stockpiles.append(pile)
             existing.append(poly)
             added.append(pile)

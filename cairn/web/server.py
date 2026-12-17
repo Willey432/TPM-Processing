@@ -540,6 +540,7 @@ def _pile_json(p, q, nd: int = 4) -> dict:
             "m3": r.cut_m3 if r else None, "base": q.base_method,
             "base_used": (r.method if r else ""), "touching": [n.id for n in p.touching(q)] if q.polygon else [],
             "hidden": [[[round(float(x), nd), round(float(y), nd)] for x, y in h] for h in q.hidden_toe],
+            "bunker": [[round(float(x), nd), round(float(y), nd)] for x, y in q.bunker],
             "assumed": u.fmt_volume(r.assumed_m3) if r and r.assumed_m3 > 0 else ""}
 
 
@@ -1006,7 +1007,7 @@ def _snap_toes(h: Handler):
         dsm = p.dsm()
         if dsm is None:
             raise HttpError(404, "This survey has no surface yet.")
-        poly, n = GC.snapped(q.polygon, GC.check_pile(dsm, q.polygon, hidden=q.hidden_toe))
+        poly, n = GC.snapped(q.polygon, GC.check_pile(dsm, q.polygon, hidden=q.hidden_toe, bunker=q.bunker))
         if n:
             q.polygon = poly
             q.stale = True
@@ -1089,6 +1090,15 @@ def _pile_update(h: Handler):
                     raise HttpError(400, "Bad hidden toe.") from None
                 q.hidden_toe = q.hidden_toe + [outline_stretch(q.polygon, a, c)]
                 what.append("hidden toe")
+            q.stale = True
+        if "bunker" in b:
+            # in a bunker: "find" its walls, or the four points tapped along them; null: not in a bunker
+            if b["bunker"] is None:
+                q.bunker = []
+                what.append("not in a bunker")
+            else:
+                _square(p, q, b["bunker"])
+                what.append("squared to its bunker")
             q.stale = True
         if "name" in b:
             q.name = str(b["name"]).strip() or str(q.id)
@@ -1174,6 +1184,36 @@ def _pile_delete(h: Handler):
         h._json(_survey_json(h.app, p, who))
 
 
+def _walls(w) -> list:
+    """A bunker's walls sent by the phone: four points, or none."""
+    try:
+        return [(float(v[0]), float(v[1])) for v in w] if w and len(w) == 4 else []
+    except (TypeError, ValueError, IndexError):
+        return []
+
+
+def _square(p, q, how):
+    """Square a pile's outline to its bunker's three walls (found, or tapped) and keep the walls with it."""
+    from ..core import bunkers as BK
+    dsm = p.dsm()
+    if dsm is None:
+        raise HttpError(400, "This survey has no surface yet.")
+    if how == "find":
+        got = BK.square_pile(dsm, q.polygon)
+        if got is None:
+            raise HttpError(400, "Couldn't find three straight walls round this pile (they may be buried or too low "
+                                 "to see). Tap them instead.")
+        q.polygon, q.bunker = got
+    else:
+        try:
+            walls = BK.from_taps([(float(v[0]), float(v[1])) for v in how])
+            q.polygon = BK.squared(q.polygon, walls, dsm.unit_m)
+        except (TypeError, ValueError, IndexError) as exc:
+            raise HttpError(400, str(exc) or "Bad walls.") from None
+        q.bunker = walls
+    q.hidden_toe = []
+
+
 @route("POST", "/api/piles/add")
 def _piles_add(h: Handler):
     """Add piles: outlines drawn, or picked from a search."""
@@ -1181,16 +1221,19 @@ def _piles_add(h: Handler):
     b = h._body()
     who, path = _editable(h, b)
     polys = b.get("polygons") or []
+    walls_of = b.get("bunkers") or []       # (each new pile's bunker walls, when found in one)
     swaps = b.get("replace") or []          # [[pile id, outline], ...]: a pile found where one was outlined
     with h.app.survey_lock(path):
         p = h.app.project(path)
         base = "auto"
         added = []
         changed, before = [], []
-        for pid, pts in swaps:
+        for item in swaps:
+            pid, pts = item[0], item[1]
             q = p.pile(int(pid))
             if q is None:
                 continue
+            q.bunker = _walls(item[2] if len(item) > 2 else None)
             before += p.touching(q)
             q.polygon = _poly({"polygon": pts})
             if q.hidden_toe:
@@ -1198,10 +1241,11 @@ def _piles_add(h: Handler):
                 q.hidden_toe = hidden_toe_after(q.hidden_toe, q.polygon, 0.3 / p.dsm().unit_m)
             q.stale = True
             changed.append(q)
-        for pts in polys:
+        for i, pts in enumerate(polys):
             poly = _poly({"polygon": pts})
             pid = p.next_pile_id()
-            q = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=base)
+            q = Stockpile(id=pid, name=str(pid), polygon=poly, material="Unassigned", base_method=base,
+                          bunker=_walls(walls_of[i] if i < len(walls_of) else None))
             p.stockpiles.append(q)
             added.append(q)
         _compute(p, added + changed, before)
@@ -1245,7 +1289,8 @@ def _detect(h: Handler):
         over = [(pid, name, e) for pid, name, e in outlined
                 if not e.is_empty and g.intersection(e).area > 0.3 * min(g.area, e.area)]
         f = {"polygon": [[round(float(x), nd), round(float(y), nd)] for x, y in c.polygon],
-             "area": u.fmt_area(c.area_m2), "note": c.metrics.get("note", "")}
+             "area": u.fmt_area(c.area_m2), "note": c.metrics.get("note", ""),
+             "bunker": [[round(float(x), nd), round(float(y), nd)] for x, y in c.metrics.get("bunker") or []]}
         if len(over) == 1 and g.intersection(over[0][2]).area > 0.5 * g.area:
             # a pile already outlined here (by hand, roughly): offered as its new outline
             f.update(replaces=over[0][0], replaces_name=over[0][1])

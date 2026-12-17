@@ -270,10 +270,12 @@ def _bunker(walled: float) -> bool:
     return WALLED_SHARE <= walled < WALLED_MAX
 
 
-def _to_the_wall(mask, z, xs, ys, wall_xy, cell, unit_m):
+def _to_the_wall(mask, z, xs, ys, wall_xy, cell, unit_m, straight=False):
     """The outline runs just inside a wall's face (its points on the pile, not the wall). Between it and the
     face, the pile is measured straight down: its height at the outline carried out to the wall. Only where
-    the surface beside the outline rises (the wall) -- never over a wall's top or down its far side."""
+    the surface beside the outline rises (the wall) -- never over a wall's top or down its far side.
+    ``straight``: the walls are known (a bunker marked on the pile): straight down at them whatever the surface
+    does there (a low wall the pile is heaped over shows no rise)."""
     from scipy.spatial import cKDTree
     from .detect import WALL_INSET_M
     reach = (WALL_INSET_M + 0.1) / unit_m + 0.5 * cell
@@ -289,7 +291,19 @@ def _to_the_wall(mask, z, xs, ys, wall_xy, cell, unit_m):
     top = ndimage.maximum_filter(np.where(np.isfinite(z), z, -np.inf), size=2 * k + 1)
     # pile level (not up the wall itself), with a wall rising within reach
     rises = np.isfinite(z) & (np.abs(z - edge_z) <= 0.2 / unit_m) & (top >= edge_z + 0.3 / unit_m)
-    ext = near & rises
+    if straight:
+        # up to the walls' faces (half a wall's thickness from the line along it), not over them
+        from .bunkers import WALL_FACE_M, wall_lines
+        import shapely
+        ext = near & np.isfinite(z)
+        if ext.any():
+            pts = shapely.points(np.c_[xs[ext], ys[ext]])
+            d = np.min([shapely.distance(pts, L) for L in wall_lines(straight)], axis=0)
+            keep = np.zeros_like(ext)
+            keep[ext] = d >= WALL_FACE_M / unit_m
+            ext = keep
+    else:
+        ext = near & rises
     if not ext.any():
         return mask, z
     z = z.copy()
@@ -297,11 +311,11 @@ def _to_the_wall(mask, z, xs, ys, wall_xy, cell, unit_m):
     return mask | ext, z
 
 
-def _ground(surface, poly, others, unit_m):
+def _ground(surface, poly, others, unit_m, bunker=None):
     """(xy, z) of the floor at the pile's open stretches (not along walls), the share on walls, and the
-    outline's points along walls."""
+    outline's points along walls. ``bunker``: its three walls (core/bunkers), when known."""
     from .groundcheck import floor_along
-    f = floor_along(surface, list(poly.exterior.coords), others or ())
+    f = floor_along(surface, list(poly.exterior.coords), others or (), bunker=bunker)
     xy, z = steady_ground(f["xy"], f["z"], unit_m)
     return xy, z, f["walled"], f["all_xy"][f["wall"]]
 
@@ -401,7 +415,7 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
                    reference: Surface | None = None,
                    cell: float | None = None,
                    vertical_accuracy_m: float = 0.03,
-                   keep_grids: bool = False, others=None, hidden=None, ortho=None):
+                   keep_grids: bool = False, others=None, hidden=None, ortho=None, bunker=None):
     """Compute the volume of one pile.
 
     ``polygon``          sequence of (x, y) in the surface CRS.
@@ -465,11 +479,11 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
             method = "ground"
         else:
             # up against walls (a bunker) or a structure: the outline runs along their tops, not the ground
-            ground = _ground(surface, poly, others, u)
-            method = "ground" if _bunker(ground[2]) else choose_base(txy, tz, u)
+            ground = _ground(surface, poly, others, u, bunker)
+            method = "ground" if (bunker or _bunker(ground[2])) else choose_base(txy, tz, u)
         res.method, res.auto = method, True
     if method == "ground":
-        gxy, gz, walled, wall_xy = ground or _ground(surface, poly, others, u)
+        gxy, gz, walled, wall_xy = ground or _ground(surface, poly, others, u, bunker)
         if len(gz) < 3:
             raise ValueError("No ground around this pile to measure it from (pick another base)")
         txy, tz = gxy, gz
@@ -478,14 +492,15 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
             txy, tz = np.vstack([txy[far], toe_xy[hid]]), np.r_[tz[far], toe_z[hid]]
 
     # ---- straight down at the walls ----------------------------------------------
-    if method == "ground" and _bunker(walled) and len(wall_xy):
-        mask, z = _to_the_wall(mask, z, xs, ys, wall_xy, grid.cell, u)
+    walls_ = method == "ground" and (bool(bunker) or _bunker(walled))
+    if walls_ and len(wall_xy):
+        mask, z = _to_the_wall(mask, z, xs, ys, wall_xy, grid.cell, u, straight=bunker)
 
     # ---- base surface ---------------------------------------------------------
     base = np.full(z.shape, np.nan)
     px, py = xs[mask], ys[mask]
     sys_sigma_m = 0.0
-    if method == "ground" and _bunker(walled):
+    if walls_:
         # walls: the floor is only seen across the opening; carry it back under the pile from there
         b = np.empty(len(px))
         for i in range(0, len(px), 20000):

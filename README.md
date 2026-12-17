@@ -237,6 +237,21 @@ It follows three rules, in this order:
 
 ### Bunkers and walls
 
+**Piles in bunkers: straight on three sides.** A pile pushed into a bunker (two side walls and a back wall,
+one open face) is outlined straight along its three walls, just inside them, with its natural toe kept only
+across the open face; its volume is measured straight down at the walls, from the ground at the open face
+carried back under the pile. Bunker walls are often lower than the pile heaped over them, and the surface
+rounds them off: they show only as thin straight ridges, mostly where the bunker is empty past the pile. They
+are found as those ridges (a side wall seen only in part runs on square to the back wall), and the bunker is
+kept with the pile, drawn as a heavy grey line along its walls.
+* **Find piles** squares a pile to its bunker by itself when it finds the three walls.
+* For a pile already outlined: right-click it ▸ *In a bunker* ▸ *Square it to the bunker's walls* (desktop),
+  or *Square to its walls* in the pile's card (phone).
+* Where the walls can't be seen (buried, or too low): *Click the bunker's walls…* (desktop) or *Tap the
+  walls…* (phone): the open end of one side wall, the back corner along it, the other back corner, then the
+  open end of the other side wall.
+* *Not in a bunker* takes the walls off (the outline stays as it is).
+
 Two bunkers side by side are two piles, even when the next one is filled almost to the top of the wall
 between them: where a wall's face can be seen along part of it, the wall is followed on along its line
 (its top still a ridge, or a step) and the two are never taken for one pile across it. (Before, the lower

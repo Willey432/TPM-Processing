@@ -104,6 +104,7 @@ class Stockpile:
     # Stretches of the outline where the toe is hidden (a tree over it): [[(x, y), ...], ...]. The toe there
     # is assumed from the real toe either side, and the pile under the cover from what can be seen of it.
     hidden_toe: list = field(default_factory=list)
+    bunker: list = field(default_factory=list)   # its bunker's walls: 4 points (core/bunkers), or none
 
     @property
     def own_name(self) -> str:
@@ -125,6 +126,7 @@ class Stockpile:
             "notes": self.notes, "result": self.result.to_dict() if self.result else None,
             "stale": self.stale, "prev_ids": self.prev_ids,
             "hidden_toe": [[list(p) for p in h] for h in self.hidden_toe],
+            "bunker": [list(p) for p in self.bunker],
         }
 
     @classmethod
@@ -138,6 +140,7 @@ class Stockpile:
             stale=d.get("stale", True), color=valid_color(d.get("color", "")),
             prev_ids=[int(i) for i in d["prev_ids"]] if isinstance(d.get("prev_ids"), list) else None,
             hidden_toe=[[(float(x), float(y)) for x, y in h] for h in d.get("hidden_toe") or [] if len(h) >= 2],
+            bunker=[(float(x), float(y)) for x, y in d.get("bunker") or []] if len(d.get("bunker") or []) == 4 else [],
         )
 
 
@@ -433,7 +436,7 @@ class Project:
         if ref is None and p.base_method == "surface":
             ref = self.dtm()
         res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell, self.vertical_accuracy_m,
-                             others=self.others_of(p), hidden=p.hidden_toe,
+                             others=self.others_of(p), hidden=p.hidden_toe, bunker=p.bunker or None,
                              ortho=self._ortho_or_none() if p.hidden_toe else None)
         p.result = res
         p.stale = False
@@ -464,7 +467,7 @@ class Project:
                     ref, cell = self._volume_args(p, dsm, refs)
                     res = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
                                          self.vertical_accuracy_m, others=self.others_of(p),
-                                         hidden=p.hidden_toe, ortho=ortho if p.hidden_toe else None)
+                                         hidden=p.hidden_toe, bunker=p.bunker or None, ortho=ortho if p.hidden_toe else None)
                     out.append((p.id, res, None))
                 except Exception as exc:  # noqa: BLE001
                     out.append((p.id, None, str(exc)))
@@ -492,7 +495,7 @@ class Project:
         Computed at a display resolution and cached (small)."""
         from .volumes import compute_volume
         key = f"hm:{p.id}"
-        sig = (tuple(map(tuple, p.polygon)), tuple(tuple(map(tuple, h)) for h in p.hidden_toe), p.base_method, p.base_elevation, p.reference_path, self.dsm_path,
+        sig = (tuple(map(tuple, p.polygon)), tuple(tuple(map(tuple, h)) for h in p.hidden_toe), tuple(map(tuple, p.bunker)), p.base_method, p.base_elevation, p.reference_path, self.dsm_path,
                hash(tuple(tuple(map(tuple, o)) for o in self.others_of(p))))
         hit = self._cache.get(key)
         if hit and hit[0] == sig:
@@ -506,7 +509,7 @@ class Project:
         cell = max(dsm.res, display_cell_m / dsm.unit_m)
         _res, vg = compute_volume(dsm, p.polygon, p.base_method, p.base_elevation, ref, cell,
                                   self.vertical_accuracy_m, keep_grids=True, others=self.others_of(p),
-                                  hidden=p.hidden_toe, ortho=self._ortho_or_none() if p.hidden_toe else None)
+                                  hidden=p.hidden_toe, bunker=p.bunker or None, ortho=self._ortho_or_none() if p.hidden_toe else None)
         dh = (vg.dh * dsm.unit_m).astype("float32")
         b = vg.grid.bounds
         if own:

@@ -1454,6 +1454,26 @@ def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = Non
                 c = near            # a little more of the same pile (a much bigger one has run on onto something)
     if alts is not None:
         alts[n0:] = [(k, _checked(surface, a_, ortho_path)) for k, a_ in alts[n0:]]
+    return in_bunker(surface, c)
+
+
+def in_bunker(surface: Surface, c: Candidate | None) -> Candidate | None:
+    """A pile in a bunker (three straight walls round it, core/bunkers): its outline squared to the walls,
+    and the walls kept with it (metrics["bunker"]) for its volume."""
+    if c is None or not c.is_pile or c.metrics.get("bunker"):
+        return c
+    from .bunkers import square_pile
+    try:
+        got = square_pile(surface, c.polygon)
+    except Exception:  # noqa: BLE001
+        got = None
+    if got is None:
+        return c
+    poly, walls = got
+    c.polygon = poly
+    c.area_m2 = float(Polygon(poly).area) * surface.unit_m ** 2
+    c.metrics["bunker"] = [list(p) for p in walls]
+    c.metrics["note"] = "; ".join(t for t in (c.metrics.get("note", ""), "squared to its bunker's walls") if t)
     return c
 
 

@@ -633,6 +633,16 @@ const MAP = {
         break;
       }
     }
+    // bunker walls: a heavy grey line along the three walls
+    for (const p of sv.piles) if ((p.bunker || []).length === 4) {
+      c.beginPath(); p.bunker.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+      c.lineWidth = 7; c.strokeStyle = "rgba(0,0,0,.55)"; c.stroke(); c.lineWidth = 4; c.strokeStyle = "#c9ccd1"; c.stroke();
+    }
+    if (this.bunk && this.bunk.pts.length) {
+      c.beginPath(); this.bunk.pts.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
+      c.lineWidth = 4; c.strokeStyle = "#c9ccd1"; c.stroke();
+      for (const [x, y] of this.bunk.pts) { const [px, py] = this.w2s(x, y); c.beginPath(); c.arc(px, py, 8, 0, 7); c.fillStyle = "#fff"; c.fill(); c.lineWidth = 3; c.strokeStyle = css("accent"); c.stroke(); }
+    }
     // the toe a tree hides: dashed white along the outline, assumed rather than measured
     for (const p of sv.piles) for (const hl of p.hidden || []) {
       c.beginPath(); hl.forEach(([x, y], i) => { const [px, py] = this.w2s(x, y); i ? c.lineTo(px, py) : c.moveTo(px, py); });
@@ -763,7 +773,7 @@ async function change(path, body, msg) {
 }
 
 function setMode(m) {
-  MAP.split = null; MAP.hide = null;
+  MAP.split = null; MAP.hide = null; MAP.bunk = null;
   MAP.mode = m; MAP.box = null; MAP.draft = m === "draw" ? [] : null; MAP.found = null;
   if (m !== "select") { MAP.edit = null; MAP.editIdx = -1; }
   document.querySelectorAll("#modes button").forEach((b) => b.classList.toggle("on", b.dataset.m === m));
@@ -802,6 +812,17 @@ function hint() {
         hs: async () => { const sp = MAP.split; MAP.split = null; MAP.draft = null; hint();
           if (await change("/api/pile/split", { pile: sp.id, line: sp.pts }, "Splitting it and working out both volumes…")) toast("Split into two piles"); } });
   }
+  if (MAP.bunk) {
+    const n = MAP.bunk.pts.length;
+    const say = ["Tap the open end of one side wall (where the bunker opens)…", "…then the back corner along that wall…",
+      "…the other back corner…", "…and the open end of the other side wall.", "Those are the bunker's three walls."][n];
+    return set(`<span>${say}</span>
+      <button class="btn" id="hu" ${n ? "" : "disabled"}>Undo</button><button class="btn" id="hx">Cancel</button>
+      <button class="btn primary" id="hb" ${n === 4 ? "" : "disabled"}>Square to these walls</button>`,
+      { hu: () => { MAP.bunk.pts.pop(); hint(); MAP.draw(); }, hx: () => { MAP.bunk = null; hint(); MAP.draw(); },
+        hb: async () => { const bk = MAP.bunk; MAP.bunk = null; hint();
+          if (await change("/api/pile", { pile: bk.id, bunker: bk.pts }, "Squaring it to the walls…")) toast("Squared to the bunker's walls"); } });
+  }
   if (MAP.hide) {
     const n = MAP.hide.pts.length;
     return set(`<span>${n === 0 ? "Tap the outline where the hidden toe starts (where the tree begins to cover it)…" : n === 1 ? "…then where it ends." : "The toe between the two points is assumed."}</span>
@@ -828,11 +849,12 @@ async function finishDraw() {
 }
 async function addFound() {
   const picked = MAP.found.filter((f) => f.pick);
-  const polys = picked.filter((f) => f.replaces == null).map((f) => f.polygon);
-  const replace = picked.filter((f) => f.replaces != null).map((f) => [f.replaces, f.polygon]);
+  const fresh = picked.filter((f) => f.replaces == null);
+  const polys = fresh.map((f) => f.polygon), bunkers = fresh.map((f) => f.bunker || []);
+  const replace = picked.filter((f) => f.replaces != null).map((f) => [f.replaces, f.polygon, f.bunker || []]);
   const words = [polys.length ? `${polys.length} pile${polys.length === 1 ? "" : "s"} added` : "",
     ...picked.filter((f) => f.replaces != null).map((f) => `pile ${f.replaces_name} outlined again`)].filter(Boolean).join(", ");
-  if (await change("/api/piles/add", { polygons: polys, replace }, "Saving…")) { toast(words.charAt(0).toUpperCase() + words.slice(1) + "."); setMode("select"); }
+  if (await change("/api/piles/add", { polygons: polys, bunkers, replace }, "Saving…")) { toast(words.charAt(0).toUpperCase() + words.slice(1) + "."); setMode("select"); }
 }
 async function findIn(rect) {
   const [[ax, ay], [bx, by]] = rect;
@@ -906,6 +928,7 @@ function tap(p) {
   const w = MAP.s2w(...p);
   if (MAP.mode === "draw") { MAP.draft.push(w); hint(); MAP.draw(); return; }
   if (MAP.split) { MAP.split.pts.push(w); MAP.draft = MAP.split.pts; hint(); MAP.draw(); return; }
+  if (MAP.bunk) { if (MAP.bunk.pts.length < 4) MAP.bunk.pts.push(w); hint(); MAP.draw(); return; }
   if (MAP.hide) { if (MAP.hide.pts.length < 2) MAP.hide.pts.push(w); hint(); MAP.draw(); return; }
   if (MAP.mode === "find" && MAP.found) {
     const f = MAP.found.find((f) => inside(w, f.polygon));
@@ -979,6 +1002,7 @@ function renderPanel() {
         <div style="margin-left:18px"><div class="muted small">Weight</div><b>${esc(q.mass || "—")}</b></div></div>
       ${baseCard(q)}
       ${toeCard(q)}
+      ${bunkerCard(q)}
       ${hiddenCard(q)}
       <div class="row" style="margin-top:12px"><button class="btn" id="qe">Edit outline</button><button class="btn" id="q3" style="margin-left:8px">3D</button><span class="spacer"></span><button class="btn danger" id="qd">Delete</button></div></div>` : ""}
     <h2>Piles</h2>
@@ -1030,6 +1054,9 @@ function renderPanel() {
         change("/api/pile/merge", { pile: q.id, other: o.id }, "Joining them…");
     });
     if ($("#qsnap")) $("#qsnap").onclick = () => snapToes(q);
+    $("#qbfind").onclick = () => change("/api/pile", { pile: q.id, bunker: "find" }, "Looking for the bunker's walls…").then((ok) => ok && toast("Squared to the bunker's walls"));
+    $("#qbtap").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.bunk = { id: q.id, pts: [] }; zoomTo(q, 0.5); hint(); MAP.draw(); };
+    if ($("#qbclear")) $("#qbclear").onclick = () => change("/api/pile", { pile: q.id, bunker: null }, "Working out the volume…");
     $("#qhide").onclick = () => { setMode("select"); MAP.sel = q.id; MAP.hide = { id: q.id, pts: [] }; zoomTo(q, 0.6); hint(); MAP.draw(); };
     if ($("#qunhide")) $("#qunhide").onclick = () => change("/api/pile", { pile: q.id, hidden: null }, "Working out the volume…");
     $("#qd").onclick = async () => { if (await confirmSheet("Delete pile", `Delete pile ${q.name}?`, "Delete", "danger")) { MAP.sel = null; change("/api/pile/delete", { pile: q.id }); } };
@@ -1096,6 +1123,17 @@ function baseCard(q) {
     ${near.length ? `<div class="small" style="margin-top:8px">Touches ${near.map((o) => `<b>${esc(o.name)}</b>`).join(", ")}. Where piles touch, each one is measured down to the ground around them, not up on the material between them.</div>
       <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">${near.map((o) => `<button class="btn" data-join="${o.id}">One pile with ${esc(o.name)}</button>`).join("")}</div>` : ""}
     <div class="row" style="margin-top:6px"><button class="btn" id="qsplit">Split in two…</button></div>`;
+}
+
+// a pile in a bunker: straight along its three walls, measured from the ground at its open face
+function bunkerCard(q) {
+  const on = (q.bunker || []).length === 4;
+  return `<div class="toes"><div class="muted small">In a bunker?</div>
+    <div class="small ${on ? "" : "muted"}" style="margin-top:4px">${on
+      ? `<span class="toe"><i style="background:#c9ccd1"></i>Straight along its three walls</span> · measured straight down at them, from the ground at the open face`
+      : "Square the outline to the bunker's walls: straight along both sides and the back, the toe kept only across the open face."}</div>
+    <div class="row" style="margin-top:6px;gap:6px"><button class="btn" id="qbfind">${on ? "Find the walls again" : "Square to its walls"}</button>
+      <button class="btn" id="qbtap">Tap the walls…</button>${on ? '<button class="btn" id="qbclear">Not in a bunker</button>' : ""}</div></div>`;
 }
 
 // a tree over the toe: the toe under it is assumed from the real toe either side, the pile under the leaves

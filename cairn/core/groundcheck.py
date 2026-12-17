@@ -253,7 +253,7 @@ def near_walls(g, P, um: float) -> np.ndarray:
     return (dist[r, c] <= WALL_NEAR_M) & (top[r, c] >= zr[r, c] + WALL_ABOVE_M)
 
 
-def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
+def floor_along(surface, polygon, others=(), spacing_m: float = 1.0, bunker=None) -> dict:
     """The floor a pile stands on, read only where its outline is open to the yard.
 
     Walls (a bunker's sides and back, or one wall) are only the pile's edge: where the outline runs along
@@ -282,6 +282,15 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     ok = np.isfinite(t) & np.isfinite(gz)
     wall[ok] = (t[ok] - gz[ok]) > WALL_STEP_M * m
     wall |= near_walls(g, P, um)                                 # right against a wall's face
+    if bunker:
+        # a bunker marked on the pile: its three walls, and only those, are walls; the floor is the open face's
+        from .bunkers import BUNKER_ON_M, on_walls
+        wall = on_walls(bunker, P, BUNKER_ON_M * m)
+        on = ok & ~wall
+        floor = float(np.percentile(gz[on], 15)) if on.sum() >= 3 else None
+        keep = on if on.sum() >= 3 else ok
+        return {"xy": P[keep], "z": gz[keep], "walled": float(wall.mean()) if n else 0.0, "wall": wall,
+                "all_xy": P, "floor": floor}
     # the floor: the low ground where the outline is down on it
     on = ok & ~wall & (np.abs(t - gz) <= JUMP_M * m)
     floor = float(np.percentile(gz[on], 15)) if on.sum() >= 3 else (float(np.nanpercentile(gz, 15)) if ok.any() else None)
@@ -311,7 +320,7 @@ def floor_along(surface, polygon, others=(), spacing_m: float = 1.0) -> dict:
     return {"xy": P[keep], "z": gz[keep], "walled": walled, "wall": wall, "all_xy": P, "floor": floor}
 
 
-def check_pile(surface, polygon, tol_m: float = TOL_M, others=(), hidden=()) -> dict:
+def check_pile(surface, polygon, tol_m: float = TOL_M, others=(), hidden=(), bunker=None) -> dict:
     """{"points": [{i, x, y, z, ground, dz, dz_m, status, move}], "ok", "high", "low", "unknown", "shared",
     "worst_m"} for one pile's outline on ``surface`` (core.surface.Surface). ``others``: the other piles'
     outlines; their material is not taken for ground, and toe points on the line where this pile touches
@@ -330,6 +339,9 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=(), hidden=()) -> 
     zs = g.sample([p[0] for p in poly], [p[1] for p in poly])
     shared = _near_others(others, poly, TOUCH_M * m)
     walls = near_walls(g, poly, um)
+    if bunker:
+        from .bunkers import BUNKER_ON_M, on_walls
+        walls = on_walls(bunker, np.asarray(poly, float), BUNKER_ON_M * m)
     coefs = _planes(np.asarray(poly, float), rx, ry, rz, tol / 2, (RADIUS_M * m,))
     under = np.zeros(len(poly), bool)
     if hidden:
@@ -394,7 +406,7 @@ def check_project(project, tol_m: float = TOL_M) -> dict:
     for q in project.stockpiles:
         others = [o.polygon for o in project.stockpiles if o.id != q.id]
         try:
-            out[q.id] = check_pile(dsm, q.polygon, tol_m, others, q.hidden_toe)
+            out[q.id] = check_pile(dsm, q.polygon, tol_m, others, q.hidden_toe, q.bunker)
         except ValueError as exc:
             out[q.id] = {"error": str(exc), "points": []}
     return out

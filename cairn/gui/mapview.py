@@ -376,8 +376,21 @@ class MapCanvas(pg.PlotWidget):
         for it in getattr(self, "hidden_items", {}).pop(pid, []):
             self.vb.removeItem(it)
 
-    def set_pile(self, pid: int, coords, color: str, label: str, selected=False, fill_alpha=70, hidden=()):
+    def set_pile(self, pid: int, coords, color: str, label: str, selected=False, fill_alpha=70, hidden=(),
+                 bunker=()):
         self.remove_pile(pid)
+        self.hidden_items = getattr(self, "hidden_items", {})
+        if bunker and len(bunker) == 4:
+            # its bunker's three walls: a heavy grey line
+            path = QtGui.QPainterPath(QtCore.QPointF(*bunker[0]))
+            for x, y in bunker[1:]:
+                path.lineTo(x, y)
+            for col, w in (("#000000", 7.0), ("#c9ccd1", 4.0)):
+                li = QtWidgets.QGraphicsPathItem(path)
+                li.setPen(_pen(col, w))
+                li.setZValue(61)
+                self.vb.addItem(li)
+                self.hidden_items.setdefault(pid, []).append(li)
         # the toe a tree hides (assumed, not measured): dashed white along the outline
         self.hidden_items = getattr(self, "hidden_items", {})
         for h in hidden or ():
