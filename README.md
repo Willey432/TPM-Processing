@@ -366,7 +366,13 @@ server also needs Docker Desktop (set to start when you sign in).
 give each one a read-only GitHub token once (github.com > Settings > Developer settings > Fine-grained tokens
 > only this repository, *Contents: Read-only*): laptop app *Help > GitHub access token*, Server app tray menu
 *GitHub access token…*. The Server app installs an update by itself when it isn't busy; the laptop app asks
-first. *Update server…* (laptop) and *Update the server* (phone) then just make the server check now.
+first. *Update server…* (laptop) makes the server check now.
+
+**Updating the server from the web portal:** tap your name > **Update the server** > **Check now**. The pop-up
+stays open while the server checks GitHub and downloads the new version (with a percentage). If a new version
+is ready, an **Install Now** button appears: it installs straight away, even if the server is busy (it says
+with what; processing in Docker carries on). The pop-up then follows the restart and says *Updated* with the new
+version. If the server isn't busy it usually starts installing by itself as soon as the download finishes.
 
 **Checking for updates on the laptop:** click **Check for updates** at the bottom of the sidebar, under your
 name; it shows the version you have. (It is also in *Help > Check for updates*.) A window shows the check

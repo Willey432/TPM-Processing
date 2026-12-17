@@ -10,7 +10,7 @@ APP_NAME = "TPM Processing"
 APP_TAGLINE = "Drone volumetrics for aggregate sites"
 LEGACY_NAME = "Cairn"
 SETTINGS_NAME = LEGACY_NAME     # where settings (registry) and caches are kept: unchanged, so they carry over
-__version__ = "0.67.0"
+__version__ = "0.68.0"
 PROJECT_EXT = ".tpm"            # new projects
 PROJECT_EXTS = (".tpm", ".cairn")   # every project file the program opens (".cairn": saved under the earlier name)
 

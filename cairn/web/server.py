@@ -1631,7 +1631,10 @@ def _take_update(h: Handler, who: str):
 def _auto_state(app) -> dict | None:
     """The Server app updates itself from GitHub: what it says (None: the program-folder server)."""
     fn = getattr(app, "release_status", None)
-    return {"auto": True, "version": __version__, "message": fn()} if fn else None
+    if not fn:
+        return None
+    info = getattr(app, "release_info", None)
+    return {"auto": True, "version": __version__, "message": fn(), **(info() if info else {})}
 
 
 def _auto_check(h: Handler):
@@ -1652,6 +1655,20 @@ def _hub_update_check(h: Handler):
 def _update_check(h: Handler):
     h._who()
     _auto_check(h)
+
+
+@route("POST", "/api/update/install")
+def _update_install(h: Handler):
+    """Install the downloaded version now (the Update pop-up's Install Now), busy or not."""
+    h._who()
+    fn = getattr(h.app, "release_install", None)
+    st = _auto_state(h.app)
+    if not fn or not st:
+        raise HttpError(400, "This server is updated with update zips.")
+    if not st.get("ready"):
+        raise HttpError(409, "No new version has been downloaded yet. Check for updates first.")
+    fn()
+    h._json(st)
 
 
 @route("POST", "/api/hub/update")

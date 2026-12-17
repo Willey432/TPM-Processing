@@ -168,12 +168,7 @@ async function userMenu() {
 
 async function updateServer() {
   let st = await api("/api/update");
-  if (st.auto) {
-    const go = await sheet("Update the server", `<p>The server runs version <b>${esc(st.version)}</b> and updates itself from GitHub when it isn't busy.</p>
-      <p class="small muted">${esc(st.message || "")}</p>`, [["Close", null], ["Check now", true, "primary"]]);
-    if (go) { try { st = await api("/api/update/check", {}); toast("The server is checking for updates"); } catch (e) { toast(e.message); } }
-    return;
-  }
+  if (st.auto) return autoUpdate(st);
   const last = st.last && st.last.tried ? `<p class="small muted">Last update: ${esc(st.last.message || "")}</p>` : "";
   const body = h(`<div><p>The server runs version <b>${esc(st.version)}</b>.</p>${last}
     ${st.can_update ? `<p class="small">Pick the update file (TPM_Processing_update_….zip) from Files, e.g. the one saved from an email or Downloads.
@@ -219,6 +214,72 @@ async function updateServer() {
       } catch (e) { say(`<span style="color:var(--critical)">${esc(e.message)}</span>`); $("#ub", body).disabled = false; }
     };
   }
+  await sheet("Update the server", body, [["Close", null]]);
+}
+
+// The Server app updates itself from GitHub: the pop-up stays open while it checks, and offers Install Now.
+async function autoUpdate(st) {
+  const was = st.version;
+  const body = h(`<div><p>The server runs version <b id="uv">${esc(st.version)}</b> and updates itself from GitHub when it isn't busy.</p>
+    <div id="um" class="small" style="display:flex;gap:8px;align-items:flex-start;min-height:22px"></div>
+    <div id="uw" class="small muted" style="margin-top:6px"></div>
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" id="uc">Check now</button>
+      <button class="btn primary hidden" id="ui">Install Now</button></div></div>`);
+  let phase = "";           // "", "checking", "installing", "restarting", "done"
+  const show = (spin, html, warn = "") => {
+    $("#um", body).innerHTML = (spin ? `<span class="spin" style="width:14px;height:14px;border-width:2px;flex:none;margin-top:1px"></span>` : "") + `<span>${html}</span>`;
+    $("#uw", body).innerHTML = warn;
+  };
+  const render = () => {
+    const ready = st.ready && !st.installing && phase === "";
+    $("#ui", body).classList.toggle("hidden", !ready);
+    $("#ui", body).textContent = ready ? `Install Now (version ${st.ready})` : "Install Now";
+    $("#uc", body).disabled = phase !== "" || !!st.checking;
+    if (phase === "done") return;
+    if (phase === "restarting") return show(true, "The new version is installing and the server restarts by itself (about a minute). Keep this open to see when it's back.");
+    if (st.checking) {
+      const pc = st.progress != null ? ` ${st.progress}%` : "";
+      return show(true, /^Downloading/.test(st.message || "") ? esc(st.message) + pc : "Checking GitHub for updates…");
+    }
+    if (st.installing || phase === "installing") return show(true, st.installing ? esc(st.message || `Installing version ${st.ready}…`) : `Starting the install of version ${esc(st.ready)}…`);
+    if (ready) return show(false, `<b>Version ${esc(st.ready)} is ready to install.</b>`,
+      st.busy ? `The server is busy: ${esc(st.busy)}. It would install by itself once that finishes; Install Now doesn't wait (processing in Docker carries on).`
+              : "Installing restarts the server (about a minute); processing in Docker carries on.");
+    show(false, esc(st.message || ""));
+  };
+  const watch = async () => {               // poll while the pop-up is open and something is happening
+    const t0 = Date.now();
+    while (body.isConnected && Date.now() - t0 < 20 * 60000) {
+      await new Promise((ok) => setTimeout(ok, 1500));
+      if (!body.isConnected) return;
+      try { st = await api("/api/update"); } catch (e) {
+        if (phase === "installing" || phase === "restarting" || st.installing) { phase = "restarting"; render(); continue; }
+        show(false, `<span style="color:var(--critical)">${esc(e.message)}</span>`); phase = ""; render(); return;
+      }
+      if (st.version !== was) {
+        phase = "done"; render(); $("#uv", body).textContent = st.version;
+        show(false, `<b>Updated.</b> The server runs version ${esc(st.version)}.`);
+        S.version = st.version; toast("Server updated"); return;
+      }
+      if (st.installing && phase !== "restarting") phase = "installing";
+      render();
+      const settling = st.state === "ready" && !st.ready;          // downloaded: the app is taking it in
+      if (phase === "checking" && !st.checking && !st.installing && !settling) { phase = ""; render(); return; }
+    }
+  };
+  $("#uc", body).onclick = async () => {
+    phase = "checking"; st = { ...st, checking: true, progress: null }; render();
+    try { st = await api("/api/update/check", {}); } catch (e) { phase = ""; render(); return show(false, `<span style="color:var(--critical)">${esc(e.message)}</span>`); }
+    st.checking = true; render(); watch();
+  };
+  $("#ui", body).onclick = async () => {
+    $("#ui", body).disabled = true;
+    try { st = await api("/api/update/install", {}); } catch (e) { $("#ui", body).disabled = false; return show(false, `<span style="color:var(--critical)">${esc(e.message)}</span>`); }
+    phase = "installing"; st.installing = true; render(); watch();
+  };
+  render();
+  if (st.checking || st.installing) { phase = st.installing ? "installing" : "checking"; render(); watch(); }
   await sheet("Update the server", body, [["Close", null]]);
 }
 

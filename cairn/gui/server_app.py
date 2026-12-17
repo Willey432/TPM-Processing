@@ -67,6 +67,7 @@ def _run_update_task(setup: str) -> bool:
 class ServerApp(QtCore.QObject):
     status_changed = QtCore.Signal()
     update_ready = QtCore.Signal(object, str)
+    install_asked = QtCore.Signal()
 
     def __init__(self, app: QtWidgets.QApplication):
         super().__init__()
@@ -86,6 +87,7 @@ class ServerApp(QtCore.QObject):
                                     if r == QtWidgets.QSystemTrayIcon.DoubleClick else None)
         self.status_changed.connect(self._build_menu)
         self.update_ready.connect(self._got_update)
+        self.install_asked.connect(self.install_now)
         self.updater = releases.AutoUpdater("server", __version__, on_ready=lambda i, p: self.update_ready.emit(i, p),
                                             on_status=self._set_update_status)
         self._build_menu()
@@ -137,6 +139,8 @@ class ServerApp(QtCore.QObject):
         if getattr(sys, "frozen", False):          # devices ask "check now" instead of sending zips
             self.srv.app.release_check = self.updater.check_now
             self.srv.app.release_status = lambda: self.update_status or "Checks GitHub for updates by itself."
+            self.srv.app.release_info = self.release_info
+            self.srv.app.release_install = self.install_asked.emit     # (from the web thread: runs on this one)
         threading.Thread(target=self.srv.serve_forever, daemon=True, name="tpm-web").start()
         threading.Thread(target=self.srv.app.surveys, kwargs={"fresh": True}, daemon=True).start()
         self.srv.app.collector().start()
@@ -170,11 +174,26 @@ class ServerApp(QtCore.QObject):
     def _busy(self) -> str:
         return self.srv.app._busy_why() if self.srv is not None else ""
 
-    def _install_when_quiet(self):
+    def release_info(self) -> dict:
+        """For the portal's Update pop-up: a check under way, a version waiting, an install started."""
+        u = self.updater
+        w = getattr(self, "_install_wait", None)
+        got, total = u.got
+        return {"checking": u.busy(), "state": u.state,
+                "progress": round(100 * got / total) if u.checking and total else None,
+                "ready": self.pending[0]["version"] if self.pending else "",
+                "installing": bool(w is not None and w.isActive()),
+                "busy": self._busy() if self.pending else ""}
+
+    def install_now(self):
+        """Install the downloaded version now, without waiting for the server to be free (Install Now)."""
+        self._install_when_quiet(now=True)
+
+    def _install_when_quiet(self, now=False):
         w = getattr(self, "_install_wait", None)
         if not self.pending or (w is not None and w.isActive()):
             return
-        why = self._busy()
+        why = "" if now else self._busy()
         if why:
             self.update_status = f"Version {self.pending[0]['version']} waits until {why} finishes."
             self.status_changed.emit()

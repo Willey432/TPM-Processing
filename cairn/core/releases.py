@@ -239,6 +239,9 @@ class AutoUpdater:
         self.ready: tuple | None = None
         self.last = ""
         self.state = ""            # after a check: current, waiting, ready, no_token or error
+        self.asked = False         # someone asked for a check that hasn't started yet
+        self.checking = False
+        self.got = (0, 0)          # (bytes, total) of a download under way
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.Lock()          # (the check now and then, and one asked for, never at once)
@@ -247,20 +250,32 @@ class AutoUpdater:
         threading.Thread(target=self._loop, args=(first_delay,), daemon=True, name="tpm-autoupdate").start()
 
     def check_now(self):
+        self.asked = True
         self._wake.set()
+
+    def busy(self) -> bool:
+        """A check (with its download) asked for or under way."""
+        return self.asked or self.checking
+
+    def _got(self, got, total):
+        self.got = (got, total)
 
     def _loop(self, first_delay):
         self._wake.wait(first_delay)
         while not self._stop.is_set():
             self._wake.clear()
-            self.check()
+            self.check(progress=self._got)
             self._wake.wait(self.every_s)
 
     def check(self, progress=None) -> str:
         """One check (``progress(got, total)`` while a new version downloads). Returns a sentence for the
         person; ``state`` says what came of it."""
         with self._lock:
-            return self._check(progress)
+            self.checking, self.asked, self.got = True, False, (0, 0)
+            try:
+                return self._check(progress)
+            finally:
+                self.checking = False
 
     def _check(self, progress) -> str:
         where = "Mac" if IS_MAC and self.kind != "server" else "computer"
