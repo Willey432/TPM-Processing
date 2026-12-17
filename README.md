@@ -250,12 +250,12 @@ What counts most comes first:
    face. The ground at the open front sets the floor (see *Bunkers and walls* below). A wall must be seen
    standing: along its line the surface drops at least about half a metre within a metre. So the straight
    steep side of a dozed pile, or a row of stones along it, is not taken for a bunker's wall.
-4. **A tree's branch over the toe.** Where leaves standing up off the ground (green in the photo map) hang
-   over the outline, the outline there followed the leaves, not the toe. It is replaced by a straight
+4. **A tree's branch over the toe.** Where a tree's leaves (green in the photo map, 2 m or more above the
+   ground) hang over the outline, the outline there followed the leaves, not the toe. It is replaced by a straight
    line between the two points either side of the branch, just outside the leaves, where the toe is on the
    ground. That line is the pile's assumed toe (dashed white). The volume is measured to it, with the pile
-   under the leaves worked out from what can be seen (see *A toe hidden under a tree*). Grass at the foot is
-   no tree: it lies on the ground.
+   under the leaves worked out from what can be seen (see *A toe hidden under a tree*). Grass or a low bush
+   at the foot is no tree.
 
 ### Bunkers and walls
 

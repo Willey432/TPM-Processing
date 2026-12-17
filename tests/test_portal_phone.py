@@ -89,9 +89,10 @@ def test_on_a_phone(portal, tmp_path):
     assert float(seen["pinch"].split()[2]) > 1.5                        # two fingers zoomed in...
     assert seen["after"].startswith("box: found 1")                     # a box found nothing more (and didn't pan)
     assert seen["between"] == "[ 1, 4, 2, 3 ]"                          # the points between, the shorter way
-    assert seen["points"] == "18 -> 14" and seen["saved"] == "points 14"
+    n0, n1 = (int(v) for v in seen["points"].split(" -> "))
+    assert n1 == n0 - 4 and seen["saved"] == f"points {n1}"            # the 4 selected points went, and stayed gone
     assert "3d selected 2" in out
-    assert "edited points 12" in out and "camera unchanged true" in out
+    assert f"edited points {n1 - 2}" in out and "camera unchanged true" in out
     assert seen["errors"] == "[]", out
 
 
