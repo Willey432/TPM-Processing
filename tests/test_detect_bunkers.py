@@ -125,3 +125,27 @@ def test_portal_offers_it_for_a_pile_outlined_roughly(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_a_wider_look_does_not_join_it_across_the_wall(site):
+    """Clicked on a pile, a second look in a wider window (on coarser cells, where a thin wall is lost) may join
+    it to a taller pile in the next bunker: where the finer look saw a wall between them, it keeps them apart.
+    (Huntsville pile 17: clicked, it was joined to the taller pile across its bunker's wall.)"""
+    import dataclasses
+    from cairn.core import detect as D
+    s, _ortho, truth = site
+    c = truth.centroid
+    b = (c.x - 25, c.y - 30, c.x + 35, c.y + 30)
+    seg = D._segment(s, b, 0.2, D.CLICK_TOE_M, D.CLICK_MIN_HEIGHT_M)
+    root = D._groups(seg)
+    gid = int(root[seg.lab[D._seed(seg, c.x, c.y, D.CLICK_MIN_HEIGHT_M)]])
+    other = int(root[seg.lab[seg.rc(c.x + 14, c.y)]])
+    assert other != gid
+    joined = np.where(root == other, gid, root)              # (what the wider look found: both as one)
+    pairs = {k: v for k, v in seg.walled.items() if {int(root[k[0]]), int(root[k[1]])} == {gid, other}}
+    assert pairs
+    seen = dataclasses.replace(seg, walled={k: (float(t), t) for k, (_o, t) in pairs.items()})
+    unseen = dataclasses.replace(seg, walled={k: (0.0, t) for k, (_o, t) in pairs.items()})
+    assert D._across_wall(seen, root, gid, seg, joined, gid)          # a wall between them: kept apart
+    assert not D._across_wall(unseen, root, gid, seg, joined, gid)    # no wall seen: the wider look stands
+    assert not D._across_wall(seen, root, gid, seg, root, gid)        # (the pile alone: nothing across)

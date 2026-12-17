@@ -1451,8 +1451,34 @@ def _wider(surface, x, y, r, max_radius_m, toe_m, min_h_m, seg, root, gid, seed,
     h1, h2 = _group_height(seg, root, gid), _group_height(seg2, root2, gid2)
     a1, a2 = _group_area_m2(seg, root, gid), _group_area_m2(seg2, root2, gid2)
     if h2 > 1.15 * h1 + 0.3 or (a2 > 1.6 * a1 and h2 > 0.9 * h1):
+        if _across_wall(seg, root, gid, seg2, root2, gid2):
+            return None             # (the wider window's coarser cells lose a thin wall: the finer look saw it)
         return r2, seg2, root2, gid2, seed2
     return None
+
+
+def _across_wall(seg: _Seg, root: np.ndarray, gid: int, seg2: _Seg, root2: np.ndarray, gid2: int) -> bool:
+    """Does the pile found in the wider window take in another pile that the finer window kept apart from
+    this one by a wall between them (a bunker's wall, too thin to show on the wider window's cells)?"""
+    if not seg.walled:
+        return False
+    rr, cc = np.nonzero(root2[seg2.lab] == gid2)
+    if not rr.size:
+        return False
+    t = seg2.g.transform
+    xs = t.c + t.a * (cc + 0.5) + t.b * (rr + 0.5)
+    ys = t.f + t.d * (cc + 0.5) + t.e * (rr + 0.5)
+    inv = ~seg.g.transform
+    fc, fr = inv * (xs, ys)
+    fr, fc = np.floor(fr).astype(int), np.floor(fc).astype(int)
+    ok = (fr >= 0) & (fr < seg.lab.shape[0]) & (fc >= 0) & (fc < seg.lab.shape[1])
+    lab = seg.lab[fr[ok], fc[ok]]
+    roots = root[lab[lab > 0]]
+    ids, n = np.unique(roots, return_counts=True)
+    for rb, k in zip(ids, n):
+        if rb != gid and k >= 0.1 * rr.size and _wall_between(seg.walled, lambda i: int(root[i]), gid, int(rb)):
+            return True
+    return False
 
 
 def _group_area_m2(seg: _Seg, root: np.ndarray, gid: int) -> float:
