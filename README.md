@@ -474,6 +474,11 @@ month** in the sidebar: two months of the site in 3D with a split you slide betw
    * **Edit a toe:** press **E**. Drag the points on the map or in 3D; click an edge (map) or double-click the
      ground (3D) to add a point, right-click a point to remove it. Map and 3D edit the same toe, and the volume
      is recomputed after each change.
+   * **Delete many toe points at once:** with Edit toe on, click a point (it turns red), then **Shift-click**
+     another: every point between them is selected, going the shorter way round the outline. **Ctrl-click**
+     adds or takes out one point. Press **Delete** (or Backspace, or right-click a red point ▸ *Delete the
+     selected points*) to remove them all; **Esc** clears the selection. With no points selected, Delete
+     still deletes the pile (asked first). An outline always keeps at least three points.
    * **Find piles with 🎯 Detect:** press **A**, then click a pile (on the map or in 3D) and its toe is
      outlined and measured. To find several at once, drag a box around them on the map (in 3D, hold
      **Shift** and drag). See [Detecting piles](#detecting-piles) below.

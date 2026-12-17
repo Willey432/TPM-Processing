@@ -283,7 +283,8 @@ class PilesPage(QtWidgets.QWidget):
         self.act_edit.setShortcut("E")
         self.act_edit.setToolTip("On: click a pile and drag its toe points, on the map or in 3D. Click the ground just "
                                  "outside the pile to take its toe out to there (keep clicking around it to add more); "
-                                 "right-click a point to remove it. "
+                                 "right-click a point to remove it. To remove many: click a point, Shift-click another (every point "
+                                 "between them, the shorter way round, is selected), then press Delete. "
                                  "It is on whenever no other tool is. (E)")
         self.act_edit.toggled.connect(self._edit_toggled)
         self.act_edit.blockSignals(True)
@@ -354,6 +355,7 @@ class PilesPage(QtWidgets.QWidget):
         c.polygonFinished.connect(self._new_polygon)
         c.pileClicked.connect(self.select)
         c.pileEdited.connect(self._pile_edited)
+        c.editSelection.connect(self._points_selected)
         c.groundClicked.connect(self.extend_toe)
         c.mouseMovedData.connect(self._cursor)
         c.detectAt.connect(self.detect_at)
@@ -366,6 +368,7 @@ class PilesPage(QtWidgets.QWidget):
         self.view3d.pileClicked.connect(lambda pid: self.select(pid, zoom3d=False))
         self.view3d.pileEdited.connect(self._pile_edited_3d)
         self.view3d.groundClicked.connect(self.extend_toe)
+        self.view3d.editSelection.connect(self._points_selected)
         self.view3d.polygonFinished.connect(self._new_polygon)
         self.view3d.deleteRequested.connect(self.delete_selected)
         self.view3d.loadCloudRequested.connect(self.load_point_cloud)
@@ -554,7 +557,7 @@ class PilesPage(QtWidgets.QWidget):
         self.f_notes.editingFinished.connect(self._form_changed)
 
         self.del_sc = QtGui.QShortcut(QtGui.QKeySequence.Delete, self.map.canvas)
-        self.del_sc.activated.connect(self.delete_selected)
+        self.del_sc.activated.connect(self._delete_key)
 
         self._changes_timer = QtCore.QTimer(self, singleShot=True, interval=400)
         self._changes_timer.timeout.connect(self.refresh_changes)
@@ -1336,6 +1339,24 @@ class PilesPage(QtWidgets.QWidget):
         self._pile_edited(pid, pts)
         if self.act_edit.isChecked() and self.selected == pid:
             self.map.canvas.begin_edit(pid)
+
+    def _delete_key(self):
+        """Delete on the map: the toe points selected, when there are any; otherwise the pile (asked first)."""
+        c = self.map.canvas
+        if c.edit_sel:
+            c.delete_selected_points()
+            return
+        self.delete_selected()
+
+    def _points_selected(self, n: int):
+        if n < 0:
+            self._tell("An outline needs at least three points: select fewer to delete.")
+        elif n == 1:
+            self._tell("1 point selected. Shift-click another to select all the points between them; "
+                       "Delete removes them, Esc clears.", tip=False)
+        elif n > 1:
+            self._tell(f"{n} points selected. Delete removes them (right-click one: Delete the selected points), "
+                       "Esc clears.", tip=False)
 
     def delete_selected(self):
         if self.selected is None:

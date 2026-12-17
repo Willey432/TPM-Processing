@@ -237,6 +237,7 @@ class SiteView3D(QtWidgets.QWidget):
     pileClicked = QtCore.Signal(int)
     groundClicked = QtCore.Signal(float, float)     # Edit toe: a click on the ground, not on a pile
     pileEdited = QtCore.Signal(int, list)          # pile id, [(x, y), ...] in CRS units
+    editSelection = QtCore.Signal(int)             # toe points selected while editing (0: none; -1: too many)
     polygonFinished = QtCore.Signal(list)          # a pile drawn in 3D
     deleteRequested = QtCore.Signal()
     loadCloudRequested = QtCore.Signal()
@@ -275,6 +276,9 @@ class SiteView3D(QtWidgets.QWidget):
         self.edit_pts = np.zeros((0, 2))
         self._drag = None
         self._hover = None
+        self._sel: list[int] = []            # toe points selected (to delete), and the one Shift-click goes from
+        self._anchor = None
+        self._sel_key = None
         self._moved = False
         self._press_pos = None
         self._skip_release = False
@@ -367,14 +371,44 @@ class SiteView3D(QtWidgets.QWidget):
         self.holder.addWidget(self.view, 1)
         sc = QtGui.QShortcut(QtGui.QKeySequence.Delete, self.view)
         sc.setContext(QtCore.Qt.WidgetShortcut)
-        sc.activated.connect(self.deleteRequested.emit)
+        sc.activated.connect(self._delete_key)
         return True
+
+    def _delete_key(self):
+        """Delete: the selected toe points, when there are any; otherwise the pile (asked first)."""
+        if not self.delete_selected_points():
+            if not self._sel:
+                self.deleteRequested.emit()
+
+    def delete_selected_points(self) -> bool:
+        """Delete the selected toe points (the outline keeps at least three). True if any were deleted."""
+        if not self.editing or not self._sel or self.selected is None:
+            return False
+        keep = [k for k in range(len(self.edit_pts)) if k not in set(self._sel)]
+        if len(keep) < 3:
+            self.editSelection.emit(-1)
+            return False
+        self.edit_pts = self.edit_pts[keep]
+        self._sel, self._anchor, self._hover = [], None, None
+        self.editSelection.emit(0)
+        self._emit_edit()
+        return True
+
+    def _select_points(self, sel, anchor=None):
+        self._sel = list(dict.fromkeys(sel))
+        self._anchor = anchor if self._sel else None
+        self._sel_key = (self.selected, len(self.edit_pts))
+        self.editSelection.emit(len(self._sel))
+        self._draw_selected()
 
     def reset_input(self):
         """Forget any half-done mouse action (a handle being dragged, a box, a draft outline), so
         nothing from before carries on into the next click."""
         self._drag = None
         self._hover = None
+        self._sel: list[int] = []            # toe points selected (to delete), and the one Shift-click goes from
+        self._anchor = None
+        self._sel_key = None
         self._moved = False
         self._press_pos = None
         self._skip_release = False
@@ -829,6 +863,9 @@ class SiteView3D(QtWidgets.QWidget):
         if self._drag is None:
             from ..core.volumes import edit_points
             self.edit_pts = np.array(edit_points(pile.polygon) if self.editing else pile.polygon, float)
+        if self._sel and self._sel_key != (self.selected, len(self.edit_pts)):
+            self._sel, self._anchor = [], None             # (another pile, or its toe changed)
+            self.editSelection.emit(0)
         xyz = self.drape(self.edit_pts)
         r, g, b, _ = self._rgb(self.project.pile_color(pile))
         sel.setData(pos=xyz, color=(r, g, b, 1.0))
@@ -838,11 +875,15 @@ class SiteView3D(QtWidgets.QWidget):
         if self.editing:
             self.vertex_local = self._points_local(self.edit_pts)
             c = np.tile(np.array([[1.0, 1.0, 1.0, 1.0]], np.float32), (len(self.vertex_local), 1))
+            size = np.full(len(c), 11.0, np.float32)
+            for k in self._sel:
+                if k < len(c):
+                    c[k], size[k] = (1.0, 0.23, 0.19, 1.0), 15.0
             if self._hover is not None and self._hover < len(c):
-                c[self._hover] = (1.0, 0.23, 0.19, 1.0)
+                c[self._hover] = (0.36, 0.75, 0.92, 1.0)
             if self._drag is not None and self._drag < len(c):
                 c[self._drag] = (0.2, 0.85, 1.0, 1.0)
-            handles.setData(pos=self.vertex_local, color=c, size=11)
+            handles.setData(pos=self.vertex_local, color=c, size=size)
             handles.setVisible(True)
         else:
             self.vertex_local = np.zeros((0, 3), np.float32)
@@ -1201,13 +1242,16 @@ class SiteView3D(QtWidgets.QWidget):
         if i is None:
             return False
         if ev.button() == QtCore.Qt.RightButton:
+            if i in self._sel:
+                self.delete_selected_points()
+                return True
             if len(self.edit_pts) > 3:
                 self.edit_pts = np.delete(self.edit_pts, i, axis=0)
                 self._hover = None
                 self._emit_edit()
             return True
         if ev.button() == QtCore.Qt.LeftButton:
-            self._drag, self._moved = i, False
+            self._drag, self._moved, self._mods = i, False, ev.modifiers()
             self._draw_selected()
             return True
         return False
@@ -1252,11 +1296,21 @@ class SiteView3D(QtWidgets.QWidget):
                 self.detectAt.emit(*g)
             return
         if self._drag is not None:
-            self._drag = None
+            i, self._drag = self._drag, None
             if self._moved:
                 self._emit_edit()
             else:
-                self._draw_selected()
+                # a click on a point: select it; Shift-click: every point from the last one clicked, the
+                # shorter way round; Ctrl-click: add it or take it out
+                mods = getattr(self, "_mods", QtCore.Qt.NoModifier)
+                if mods & QtCore.Qt.ShiftModifier and self._anchor is not None and self._anchor < len(self.edit_pts):
+                    from ..core.volumes import ring_between
+                    self._select_points(ring_between(self.edit_pts.tolist(), self._anchor, i), self._anchor)
+                elif mods & QtCore.Qt.ControlModifier:
+                    sel = [k for k in self._sel if k != i] if i in self._sel else self._sel + [i]
+                    self._select_points(sel, i)
+                else:
+                    self._select_points([i], i)
             return
         if self._skip_release:
             self._skip_release = False
@@ -1330,6 +1384,13 @@ class SiteView3D(QtWidgets.QWidget):
 
     def _key(self, ev) -> bool:
         k = ev.key()
+        if self.editing and self._sel and not self.drawing:
+            if k == QtCore.Qt.Key_Backspace:
+                self.delete_selected_points()
+                return True
+            if k == QtCore.Qt.Key_Escape:
+                self._select_points([])
+                return True
         if self.detecting and k == QtCore.Qt.Key_Escape:
             if self._box is not None:
                 self._end_box()

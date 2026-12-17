@@ -602,6 +602,29 @@ def compute_volume(surface: Surface, polygon, method: str = "tin",
     return res
 
 
+def ring_between(pts, i: int, j: int) -> list[int]:
+    """The points of a closed outline from point i to point j (both included), going round the shorter way
+    (by length along the outline; on a tie, the way with fewer points)."""
+    n = len(pts)
+    if n == 0:
+        return []
+    i, j = i % n, j % n
+    if i == j:
+        return [i]
+
+    def walk(step):
+        out, length, k = [i], 0.0, i
+        while k != j:
+            nk = (k + step) % n
+            length += math.hypot(pts[nk][0] - pts[k][0], pts[nk][1] - pts[k][1])
+            out.append(nk)
+            k = nk
+        return length, len(out), out
+
+    fwd, back = walk(1), walk(-1)
+    return min(fwd, back, key=lambda w: (round(w[0], 9), w[1]))[2]
+
+
 def edit_points(coords, max_points: int = 60, max_area_change: float = 0.01) -> list[tuple[float, float]]:
     """A toe outline with few enough points to drag by hand. Detected outlines follow the ground cell by
     cell (hundreds of points, too close together to grab); this keeps the shape (the area changes by at

@@ -163,6 +163,22 @@ class NorthArrow(QtWidgets.QWidget):
         p.end()
 
 
+class _ToeROI(pg.PolyLineROI):
+    """The toe being edited: its points can be selected (click, Shift-click for all between) and deleted."""
+
+    def __init__(self, coords, canvas, **kw):
+        self._canvas = canvas
+        super().__init__(coords, **kw)
+
+    def addHandle(self, info, index=None):
+        h = super().addHandle(info, index=index)
+        h.sigClicked.connect(self._canvas._handle_clicked)
+        menu = h.getMenu()
+        act = menu.addAction("Delete the selected points")
+        act.triggered.connect(lambda _=False, h=h: self._canvas._delete_from_menu(h))
+        return h
+
+
 class MapCanvas(pg.PlotWidget):
     """A pyqtgraph plot in CRS coordinates with an equal aspect ratio."""
     mouseMovedData = QtCore.Signal(float, float)
@@ -172,6 +188,7 @@ class MapCanvas(pg.PlotWidget):
     polylineChanged = QtCore.Signal(list)
     pileClicked = QtCore.Signal(int)
     pileEdited = QtCore.Signal(int, list)
+    editSelection = QtCore.Signal(int)               # toe points selected while editing (0: none)
     detectAt = QtCore.Signal(float, float)           # Detect tool: a click
     areaSelected = QtCore.Signal(list)               # Detect tool: a box dragged [(x, y), ...]
     toolEnded = QtCore.Signal()                      # Esc left the current tool
@@ -211,6 +228,8 @@ class MapCanvas(pg.PlotWidget):
         self.vb.drag_hook = self._tool_drag
         self.edit_roi: pg.PolyLineROI | None = None
         self.edit_id: int | None = None
+        self.edit_sel: list = []                         # selected handles of the toe being edited
+        self._edit_anchor = None                         # (the point a Shift-click selects from)
         self.scene().sigMouseMoved.connect(self._moved)
         self.scene().sigMouseClicked.connect(self._clicked)
         self.unit_m = 1.0
@@ -439,8 +458,8 @@ class MapCanvas(pg.PlotWidget):
             return
         from ..core.volumes import edit_points
         coords = edit_points(self.pile_items[pid][2])      # few enough points to grab (shape kept)
-        roi = pg.PolyLineROI(coords, closed=True, pen=_pen("#ffcc00", 2.5), movable=False,
-                             handlePen=_pen("#191919", 1.5), handleHoverPen=_pen("#ff3b30", 2))
+        roi = _ToeROI(coords, self, closed=True, pen=_pen("#ffcc00", 2.5), movable=False,
+                      handlePen=_pen("#191919", 1.5), handleHoverPen=_pen("#5bc0eb", 2.5))
         roi.setZValue(60)
         self.vb.addItem(roi)
         roi.sigRegionChangeFinished.connect(self._roi_changed)
@@ -450,6 +469,76 @@ class MapCanvas(pg.PlotWidget):
         if self.edit_roi is not None:
             self.vb.removeItem(self.edit_roi)
         self.edit_roi, self.edit_id = None, None
+        self._select_points([])
+
+    # selecting toe points to delete: a click selects one, a Shift-click every point from the last one
+    # clicked to this one, the shorter way round; Delete removes them
+    def _handle_clicked(self, h, ev):
+        if self.edit_roi is None or ev.button() != QtCore.Qt.LeftButton:
+            return
+        self.setFocus()
+        hs = self.edit_roi.getHandles()
+        if h not in hs:
+            return
+        if ev.modifiers() & QtCore.Qt.ShiftModifier and self._edit_anchor in hs:
+            from ..core.volumes import ring_between
+            pts = [(p.x(), p.y()) for p in (self.edit_roi.mapToParent(x.pos()) for x in hs)]
+            idx = ring_between(pts, hs.index(self._edit_anchor), hs.index(h))
+            self._select_points([hs[k] for k in idx])
+        elif ev.modifiers() & QtCore.Qt.ControlModifier:
+            sel = [x for x in self.edit_sel if x is not h] if h in self.edit_sel else self.edit_sel + [h]
+            self._select_points(sel)
+            self._edit_anchor = h
+        else:
+            self._select_points([h])
+            self._edit_anchor = h
+
+    def _on_edit_point(self, scene_pos) -> bool:
+        hs = self.edit_roi.getHandles()
+        return any(it in hs for it in self.scene().items(scene_pos))
+
+    def _select_points(self, sel):
+        for h in self.edit_sel:
+            try:
+                h.pen = _pen("#191919", 1.5)
+                h.currentPen = h.pen
+                h.update()
+            except RuntimeError:                        # (removed with its ROI)
+                pass
+        self.edit_sel = list(sel)
+        for h in self.edit_sel:
+            h.pen = _pen("#ff3b30", 4.0)
+            h.currentPen = h.pen
+            h.update()
+        if not sel:
+            self._edit_anchor = None
+        self.editSelection.emit(len(self.edit_sel))
+
+    def _delete_from_menu(self, h):
+        if h not in self.edit_sel:
+            self._select_points([h])
+        self.delete_selected_points()
+
+    def delete_selected_points(self) -> bool:
+        """Delete the selected toe points (the outline must keep three). True if any were deleted."""
+        roi = self.edit_roi
+        if roi is None or not self.edit_sel:
+            return False
+        hs = roi.getHandles()
+        keep = [h for h in hs if h not in self.edit_sel]
+        if len(keep) < 3:
+            self.editSelection.emit(-1)                  # (too many: an outline needs three points)
+            return False
+        pts = [(float(h.pos().x()), float(h.pos().y())) for h in keep]
+        self.edit_sel, self._edit_anchor = [], None
+        roi.blockSignals(True)
+        try:
+            roi.setPoints(pts)
+        finally:
+            roi.blockSignals(False)
+        self.editSelection.emit(0)
+        self._roi_changed(roi)
+        return True
 
     def _roi_changed(self, roi):
         pts = []
@@ -469,6 +558,12 @@ class MapCanvas(pg.PlotWidget):
         self.setCursor(QtCore.Qt.CrossCursor if mode else QtCore.Qt.ArrowCursor)
 
     def keyPressEvent(self, ev):
+        if ev.key() in (QtCore.Qt.Key_Delete, QtCore.Qt.Key_Backspace) and self.edit_sel and not self.draw_pts:
+            self.delete_selected_points()
+            return
+        if ev.key() == QtCore.Qt.Key_Escape and self.edit_sel:
+            self._select_points([])
+            return
         if ev.key() == QtCore.Qt.Key_Escape:
             if self.draw_pts:
                 self.draw_pts = []
@@ -567,6 +662,8 @@ class MapCanvas(pg.PlotWidget):
                     self._update_draw()
                 ev.accept()
             return
+        if self.edit_roi is not None and self._on_edit_point(ev.scenePos()):
+            return                       # (a click on a toe point being edited selects it: see _handle_clicked)
         if btn == QtCore.Qt.LeftButton and not ev.double():
             pid = self.pile_at(x, y)
             if pid is not None:
