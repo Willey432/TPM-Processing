@@ -2336,9 +2336,15 @@ class PilesPage(QtWidgets.QWidget):
         proj = self.p
         modal = len(piles) > 3 if modal is None else modal
 
+        def sig(q):
+            return (repr(q.polygon), repr(q.bunker), repr(q.hidden_toe), q.base_method, q.base_elevation)
+        asked = {q.id: sig(q) for q in piles}
+
         def done(results):
             if self.p is not proj:
                 return
+            # a pile changed while this ran (squared, redrawn…): its newer job brings its result
+            results = [r for r in results if proj.pile(r[0]) is None or sig(proj.pile(r[0])) == asked.get(r[0])]
             proj.apply_results(results)
             errs = [f"Pile {pid}: {e}" for pid, _r, e in results if e]
             for pid, _r, _e in results:
