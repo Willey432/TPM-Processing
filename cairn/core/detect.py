@@ -330,10 +330,27 @@ VERT_AROUND = 0.5           # ... unless they are only on one side (a loader's f
                             #     of the directions around it
 LUMP_M = 1.25               # roughness: departure from the middle of an opening and a closing this size
 ROUGH_MAX_M = 0.045         # ... at most this (robust spread) inside the outline (piles ~0.01, brush 0.05+)
-ROUGH_COLOUR_M = 0.03       # ... or this when the orthomosaic shows it in colour (brush), not grey (rip-rap)
+ROUGH_COLOUR_M = 0.02       # ... or this when the orthomosaic shows it in colour (brush), not grey (rip-rap)
 COLOUR_SAT = 0.12           # colour: median saturation of the pixels above this (aggregate is ~0.05)
+COLOUR_GREEN = 0.05         # ... or this share of it green for this survey (BRUSH_EXG above its own ground)
 GREEN_SHARE = 0.5           # green pixels (G above R and B) at least this share ...
 GREEN_EXCESS = 0.15         # ... and excess green (2G-R-B over brightness) at least this
+# Whatever the camera makes of the colours: trees and brush that stand up off the ground (weeds on an old
+# pile lie flat on it, and it is still a pile)
+BRUSH_EXG = 0.08            # green: excess green (2G-R-B over R+G+B) this much above the survey's own (bare) ground
+BRUSH_SHARE = 0.12          # ... on at least this share of the outline ...
+BRUSH_UP_M = 0.75           # ... and green standing this far above the ground within BRUSH_REACH_M of it
+BRUSH_REACH_M = 5.0
+BRUSH_SLOPE = 1.0           # (standing: steeper than this, 45 degrees -- more than a pile's face -- off what is under it)
+BRUSH_UP_SHARE = 0.03       # ... on at least this share of it
+# A pile stands on the ground: one with higher ground on most sides of it is a bank or a slope
+BANK_RING_M = (1.0, 6.0)    # (looked at this far outside the outline)
+BANK_ABOVE_M = 1.0          # ... this far above the pile's foot ...
+BANK_SHARE = 0.5            # ... on at least this share of that ring
+# A long, narrow, low bank (a berm along a road or the edge of a yard) is not a stockpile
+BERM_WIDTH_M = 14.0         # at most this wide (at its widest) ...
+BERM_LONG = 3.0             # ... and at least this many times as long as it is wide ...
+BERM_HEIGHT_M = 4.0         # ... and no taller than this
 
 
 def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tuple[str, str, dict]:
@@ -414,7 +431,10 @@ def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tupl
                 met["green_excess"] = float(np.mean(2 * g_ - r_ - b_) / lum)
                 mx, mn = px.max(axis=1), px.min(axis=1)
                 met["saturation"] = float(np.median((mx - mn) / np.maximum(mx, 1.0)))
-                colour = met["saturation"] > COLOUR_SAT or met["green_share"] > 0.3
+                exg = (2 * g_ - r_ - b_) / np.maximum(r_ + g_ + b_, 1.0) - _scene_green(ortho_path)
+                met["green_here"] = float(np.mean(exg > BRUSH_EXG))
+                colour = (met["saturation"] > COLOUR_SAT or met["green_share"] > 0.3
+                          or met["green_here"] >= COLOUR_GREEN)
                 if met["green_share"] >= GREEN_SHARE and met["green_excess"] >= GREEN_EXCESS:
                     return "vegetation", "green in the orthomosaic", met
     if vert > VERT_MAX and around >= VERT_AROUND:
@@ -426,6 +446,96 @@ def pile_check(surface: Surface, polygon, ortho_path: str | None = None) -> tupl
         return "ground", f"its open side is too gentle for a pile ({side:.0f}°)", met
     if side < SIDE_MIN_DEG:
         return "ground", f"its sides are too gentle for a pile ({side:.0f}° where a pile's are 20° or more)", met
+    kind, why, more = _context_check(surface, poly, ortho_path, bool(met.get("walled")))
+    met.update(more)
+    return kind, why, met
+
+
+_SCENE_GREEN: dict = {}
+
+
+def _scene_green(ortho_path: str) -> float:
+    """The survey's typical excess green (mostly bare ground on a yard), read once from a small copy of
+    the whole orthomosaic: what green is measured from, whatever the camera's colours."""
+    try:
+        key = (ortho_path, os.path.getmtime(ortho_path))
+    except OSError:
+        return 0.0
+    if key not in _SCENE_GREEN:
+        import rasterio
+        from rasterio.enums import Resampling
+        v = 0.0
+        try:
+            with rasterio.open(ortho_path) as src:
+                if src.count >= 3:
+                    f = max(1.0, max(src.width, src.height) / 800)
+                    shp = (3, max(1, int(src.height / f)), max(1, int(src.width / f)))
+                    a = src.read([1, 2, 3], out_shape=shp, resampling=Resampling.average).astype(np.float32)
+                    tot = a.sum(axis=0)
+                    ok = tot > 15
+                    if ok.sum() > 100:
+                        v = float(np.median(((2 * a[1] - a[0] - a[2]) / np.maximum(tot, 1.0))[ok]))
+        except Exception:  # noqa: BLE001
+            v = 0.0
+        _SCENE_GREEN[key] = v
+    return _SCENE_GREEN[key]
+
+
+def _context_check(surface: Surface, poly: Polygon, ortho_path: str | None, walled: bool) -> tuple[str, str, dict]:
+    """What is around and on an outline: higher ground on most sides (a bank), a long narrow low bank (a
+    berm), green brush or trees standing up off the ground. ('pile', '', metrics) when none of them."""
+    u = surface.unit_m
+    met: dict = {}
+    pad = (BANK_RING_M[1] + 1.0) / u
+    x0, y0, x1, y1 = poly.bounds
+    sx0, sy0, sx1, sy1 = surface.bounds
+    b = (max(x0 - pad, sx0), max(y0 - pad, sy0), min(x1 + pad, sx1), min(y1 + pad, sy1))
+    if b[2] <= b[0] or b[3] <= b[1]:
+        return "pile", "", met
+    try:
+        g = surface.read(b, max(surface.res, CHECK_CELL_M / u))
+    except Exception:  # noqa: BLE001
+        return "pile", "", met
+    z = g.data * u
+    valid = ~np.isnan(z)
+    m = features.rasterize([poly], out_shape=z.shape, transform=g.transform).astype(bool)
+    inside = m & valid
+    if inside.sum() < 16:
+        return "pile", "", met
+    cm = g.cell * u
+    foot = float(np.percentile(z[inside], 5))
+    height = float(np.percentile(z[inside], 99)) - foot
+    out_d = ndimage.distance_transform_edt(~m) * cm
+    ring = valid & ~m & (out_d >= BANK_RING_M[0]) & (out_d <= BANK_RING_M[1])
+    if walled:
+        # a bunker's walls (and whatever is heaped in the next bay) are not a bank: judged away from them
+        faces = _wall_faces(_median3(np.where(valid, z, foot)), valid, cm)
+        ring &= ndimage.distance_transform_edt(~faces) * cm > 2.0
+    if ring.sum() >= 16:
+        met["higher_around"] = float(np.mean(z[ring] > foot + BANK_ABOVE_M))
+    width = 2.0 * float((ndimage.distance_transform_edt(m) * cm).max())        # (at its widest)
+    met["width_m"] = width
+    met["long"] = poly.area * u * u / max(width * width, 1e-6)
+    if ortho_path and os.path.exists(ortho_path):
+        rgb = _ortho_on_grid(ortho_path, g, surface.crs)
+        if rgb is not None:
+            exg = (2 * rgb[..., 1] - rgb[..., 0] - rgb[..., 2]) / np.maximum(rgb.sum(axis=-1), 1.0)
+            green = np.nan_to_num(exg - _scene_green(ortho_path), nan=-1.0) > BRUSH_EXG
+            # standing up: above what a surface no steeper than a pile's face (BRUSH_SLOPE) fits under it
+            r = max(1, int(round(BRUSH_REACH_M / cm)))
+            yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
+            d = np.hypot(xx, yy) * cm
+            zf = np.where(valid, z, np.nanmin(z))
+            up = zf - ndimage.grey_opening(zf, footprint=d <= BRUSH_REACH_M, structure=-BRUSH_SLOPE * d)
+            met["brush_green"] = float(np.mean(green[inside]))
+            met["brush_standing"] = float(np.mean((green & (up > BRUSH_UP_M))[inside]))
+            if met["brush_green"] >= BRUSH_SHARE and met["brush_standing"] >= BRUSH_UP_SHARE:
+                return "vegetation", "trees or brush: green in the orthomosaic and standing up off the ground", met
+    if met.get("higher_around", 0.0) >= BANK_SHARE:
+        return "ground", (f"higher ground on most sides ({met['higher_around']:.0%} of its surroundings): a bank or "
+                          "slope, not a pile on the ground"), met
+    if width <= BERM_WIDTH_M and met["long"] >= BERM_LONG and height <= BERM_HEIGHT_M:
+        return "ground", f"a long, narrow, low bank ({width:.0f} m wide, {height:.1f} m tall): a berm, not a stockpile", met
     return "pile", "", met
 
 

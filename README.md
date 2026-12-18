@@ -256,6 +256,17 @@ What counts most comes first:
    ground. That line is the pile's assumed toe (dashed white). The volume is measured to it, with the pile
    under the leaves worked out from what can be seen (see *A toe hidden under a tree*). Grass or a low bush
    at the foot is no tree.
+5. **Is it a pile at all?** A pile stands on the ground on its own. When a search over an area or the whole site
+   finds a mound, it is left out (shown as not a pile, with the reason) if:
+   * **higher ground is on most sides of it.** Half or more of the ground 1 to 6 m outside it stands a metre or
+     more above its foot. Then it is a bank or the foot of a slope. A bunker's walls, and what is heaped in the
+     next bay, don't count as higher ground.
+   * **it is a long, narrow, low bank: a berm** along a road or the edge of a yard. It is at most 14 m wide,
+     at least three times as long as it is wide, and at most 4 m tall.
+   * **it is trees or brush.** At least an eighth of it is clearly greener than the survey's own bare ground,
+     and some of that green stands up off the ground more steeply than any pile's face. Weeds lying flat on an
+     old pile leave it a pile.
+   * **its surface is lumpy like brush, with a tint of colour or green.**
 
 ### Bunkers and walls
 
