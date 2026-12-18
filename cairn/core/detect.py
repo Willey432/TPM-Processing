@@ -707,6 +707,14 @@ BREAK_SMOOTH_M = 0.6        # (slopes judged over about this length)
 CLOSER_GROW = 1.4          # looking closer: a wider window's answer is taken if at most this much bigger
 SEARCH_CLOSER_MIN_H_M = 2.5  # Find piles over an area: a pile found by looking closer is at least this tall
 GRID_CELLS = 500            # analysis grid: about this many cells across the window
+FITS_GROUND = 0.9           # an outline fits the ground when ground_fit gives at least this
+WHOLE_FIT = 0.95            # the pile found first is whole (no wider look is taken instead) when it fits this well
+FLAT_INSIDE_W = 10.0        # an outline's fit to the ground loses this much for each share of its inside on the ground
+FLAT_INSIDE_TOL = 0.01      # ... past this share
+FIT_BETTER = 0.15           # another reading of a pile is taken where its outline fits the ground this much better
+SPLIT_RATIO = 0.8           # a pile whose outline does not fit the ground: the reading with humps joined only this high
+SPLIT_WALLED = 0.1          # ... (not against walls: there its toe is up on them, as it should be)
+OPEN_PILE = 1.5             # wider windows: the floor is an opening at least this many times the pile's width (+5 m)
 
 
 class NoPileHere(ValueError):
@@ -814,6 +822,7 @@ def _ascent(hs: np.ndarray, land: np.ndarray) -> np.ndarray:
 
 
 OPEN_MAX_M = 150.0          # the floor's opening is never wider than this
+COARSE_PILE_M = 60.0        # box searches: piles are found on a floor this wide too (a little wider than the widest pile)
 
 
 WALL_FACE_DEG = 62.0        # steeper than any pile's side: a wall's face (concrete bunker, retaining wall)
@@ -1765,6 +1774,37 @@ def _group_area_m2(seg: _Seg, root: np.ndarray, gid: int) -> float:
     return float(members[seg.lab].sum()) * seg.cell_m ** 2
 
 
+FIT_POINTS = 120            # ground_fit judges at most about this many of an outline's points
+_FITS: dict = {}            # ground_fit's answers, by surface and outline (one outline is often judged twice)
+
+
+def ground_fit(surface: Surface, polygon) -> float:
+    """How well an outline sits on the ground: 1 when its toe is on the ground all the way round and all of its
+    inside is pile. The share of its toe points on the ground (the toe check of core/groundcheck: within its
+    tolerance of the ground just outside), of those it could judge, less FLAT_INSIDE_W for each share of its
+    inside that is flat ground beside the pile (groundcheck.ground_inside) past FLAT_INSIDE_TOL. Slope and
+    ground level decide by this between two outlines of one pile. 0 when it can't be judged."""
+    from .groundcheck import HIGH, LOW, OK, WALL, check_pile, ground_inside
+    pts = [(float(x), float(y)) for x, y in polygon]
+    key = (id(surface), tuple(pts))
+    got = _FITS.get(key)
+    if got is not None:
+        return got
+    fit = 0.0
+    try:
+        step = -(-len(pts) // FIT_POINTS)
+        ck = check_pile(surface, pts[::step])
+        judged = ck[OK] + ck[HIGH] + ck[LOW] + ck[WALL]
+        if judged:
+            fit = ck[OK] / judged - FLAT_INSIDE_W * max(0.0, ground_inside(surface, pts, ck) - FLAT_INSIDE_TOL)
+    except Exception:  # noqa: BLE001
+        fit = 0.0
+    if len(_FITS) > 2000:
+        _FITS.clear()
+    _FITS[key] = fit
+    return fit
+
+
 def _holds(c: Candidate, x: float, y: float) -> bool:
     try:
         return Polygon(c.polygon).buffer(2.0).contains(Point(x, y))
@@ -1780,6 +1820,7 @@ def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = Non
     points of their own set it, so a closer look does not turn up every low thing they happen to click on)."""
     alts = kw.get("alts")
     n0 = len(alts) if alts is not None else 0
+    replaced = None
     c = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **kw), ortho_path)
     if c is not None and not _holds(c, x, y):
         # A wider look can join the pile to higher ground beside it (a ramp behind a bunker wall) and draw
@@ -1808,8 +1849,25 @@ def detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = Non
                 c = near
             elif c.area_m2 < near.area_m2 <= CLOSER_GROW * c.area_m2:
                 c = near            # a little more of the same pile (a much bigger one has run on onto something)
+    if (c is not None and c.is_pile and kw.get("look_wider", True) and kw.get("merge_ratio", MERGE_RATIO) == MERGE_RATIO
+            and len(a) < 6 and (c.metrics.get("walled_share") or 0.0) < SPLIT_WALLED):
+        # Slope and ground level first: a pile's toe is on the ground all round, and all of its inside is pile.
+        # Where this outline does not fit the ground so (it runs up onto higher ground beside the pile: a ramp, a
+        # bank, a road), the pile may be only the part that was clicked: that reading is taken where it fits clearly better.
+        on = ground_fit(surface, c.polygon)
+        if on < FITS_GROUND:
+            try:
+                alt = _checked(surface, _detect_at(surface, x, y, ortho_path, *a, **dict(
+                    kw, merge_ratio=SPLIT_RATIO, alts=None, progress=None)), ortho_path)
+            except NoPileHere:
+                alt = None
+            if alt is not None and alt.is_pile and _holds(alt, x, y) and \
+                    ground_fit(surface, alt.polygon) >= on + FIT_BETTER:
+                replaced, c = c, alt
     if alts is not None:
         alts[n0:] = [(k, _checked(surface, a_, ortho_path)) for k, a_ in alts[n0:]]
+        if replaced is not None:
+            alts.append(("together", replaced))      # still offered beside it
     return in_bunker(surface, c)
 
 
@@ -1859,6 +1917,8 @@ def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = No
     fallback = None
     open_m = None                       # the first window's floor: an opening most of its width
     checked = not look_wider            # (looked once in a window twice as wide)
+    whole = whole_c = None              # the whole pile, found before a wider look ran on past it (and its outline)
+    whole_fit = -np.inf                 # (how well that outline fits the ground)
     while True:
         half = r / u
         bounds = (x - half, y - half, x + half, y + half)
@@ -1882,10 +1942,46 @@ def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = No
                                                 seg, root, gid, seed, merge_ratio)
             checked = True
             if wider is None:
-                return _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+                if whole is None and fallback is None:
+                    return _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+                # It ran on past a narrower window and ends in this one: more of this pile, or the pile with what
+                # it ran on into (a plant, a ramp, a raised yard's bank). Slope and ground level decide.
+                try:
+                    c = _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+                except NoPileHere:
+                    c = None
+                fit = ground_fit(surface, c.polygon) if c is not None and _holds(c, x, y) else -np.inf
+                pile = c is not None and c.kind == "pile" and fit > -np.inf
+                if whole is not None:
+                    return c if pile and fit > whole_fit else whole_c
+                if pile and fit >= FITS_GROUND:
+                    return c
+                try:
+                    cut, cut_fit = _cut_off(surface, fallback, ortho_path)
+                except NoPileHere:
+                    cut, cut_fit = None, -np.inf
+                if cut is not None and _holds(cut, x, y) and cut_fit >= fit + FIT_BETTER:
+                    return cut
+                if c is None:
+                    raise NoPileHere("No pile there: click on the pile itself.")
+                return c
+            whole = (seg, root, gid, seed)
             r, seg, root, gid, seed = wider
             if not any(root[e] == gid for e in seg.edge):
                 return _candidate(seg, root, gid, seed, ortho_path, surface.crs)
+            # The wider look runs on past its own window: a pile bigger still, or ground that goes on (a yard's
+            # bank, a wooded slope, standing up only because a wider look's floor is lower). Slope and ground
+            # level decide: where the pile found first fits the ground all round, it is the whole pile.
+            try:
+                whole_c = _candidate(*whole, ortho_path, surface.crs)
+            except NoPileHere:
+                whole = None
+            if whole_c is None:
+                whole = None
+            else:
+                whole_fit = ground_fit(surface, whole_c.polygon)
+                if whole_fit >= WHOLE_FIT:
+                    return whole_c
         if fallback is None:
             # it may only run into terrain that goes on past the window (a bench, a wall): cut there
             root2 = _groups(seg, frozen=frozenset(seg.edge), ratio=merge_ratio)
@@ -1894,12 +1990,17 @@ def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = No
                 fallback = (seg, root2, gid2, seed)
         if progress:
             progress(min(90, int(100 * r / max_radius_m)))
-        # The next window is twice as wide. Its floor needs a wider opening only if the pile is
-        # wide; a long, narrow one (a windrow, a berm) keeps this one, so the floor stays close.
-        open_m = seg.open_m if 1.5 * _width_m(seg, root, gid) + 5.0 < seg.open_m else None
+        # The next window is twice as wide. Its floor is only as wide an opening as the pile needs: a little
+        # wider than the pile (a long, narrow one, a windrow or a berm, keeps this one), so the floor stays
+        # close: one most of the window wide would be lower than a raised yard near its edges.
+        open_m = max(seg.open_m, OPEN_PILE * _width_m(seg, root, gid) + 5.0)
         if r * 2 > max_radius_m + 1e-9:
+            if whole is not None:
+                # The wider look ran on into ground that goes on past every window (a yard's bank, a wooded
+                # slope: higher than the pile only because the floor of a wider look is lower): it was not
+                # more of this pile. The pile is the whole one found before it.
+                return whole_c
             if fallback is not None:
-                s_, root_, gid_, seed_ = fallback
                 if alts is not None:
                     try:
                         alts.append(("further", _candidate(
@@ -1907,11 +2008,22 @@ def _detect_at(surface: Surface, x: float, y: float, ortho_path: str | None = No
                             "it may carry on past the area that was searched")))
                     except NoPileHere:
                         pass
-                return _candidate(s_, root_, gid_, seed_, ortho_path, surface.crs,
-                                  "cut off where it meets higher ground")
+                return _cut_off(surface, fallback, ortho_path)[0]
             return _candidate(seg, root, gid, seed, ortho_path, surface.crs,
                               "it may carry on past the area that was searched")
         r *= 2
+
+
+def _cut_off(surface: Surface, fallback, ortho_path=None) -> tuple[Candidate, float]:
+    """The pile cut off where it meets higher ground, in the first window where it could be (``fallback``), and
+    how well it fits the ground (ground_fit; -inf when it is not a pile). Raises NoPileHere."""
+    c = _candidate(*fallback, ortho_path, surface.crs, "cut off where it meets higher ground")
+    if c is None:
+        raise NoPileHere("No pile there: click on the pile itself.")
+    fit = ground_fit(surface, c.polygon) if c.kind == "pile" else -np.inf
+    if fit >= FITS_GROUND:
+        c.metrics["note"] = ""          # it sits on the ground all round: nothing of it was cut off
+    return c, fit
 
 
 def _workers() -> int:
@@ -1996,37 +2108,52 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
     if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
         return []
     cell = max(surface.res, max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / GRID_CELLS)
-    try:
-        seg = _segment(surface, bounds, cell, toe_height_m, CLICK_MIN_HEIGHT_M)
-    except ValueError:
-        seg = None
-    if seg is None or seg.n == 0:
+    # The piles are found on two floors: one a little wider than the widest pile, then the widest. On a raised yard
+    # the widest floor is lower than the yard near its edges, and joins every pile there to whatever else stands on
+    # the yard (a plant, a ramp): the narrower floor is the yard. The widest finds a pile bigger still. (With a
+    # second look, which looks from every hump the first missed, the widest floor alone.)
+    segs: list = []
+    for open_m in ((None,) if second_pass else (COARSE_PILE_M, None)):
+        try:
+            sg = _segment(surface, bounds, cell, toe_height_m, CLICK_MIN_HEIGHT_M, open_m)
+        except ValueError:
+            sg = None
+        if sg is None or (segs and sg.open_m < 1.25 * segs[-1].open_m):     # (a small box: one floor)
+            continue
+        segs.append(sg)
+    segs = [sg for sg in segs if sg.n > 0]
+    if not segs:
         return []
     if progress:
         progress(10)
-    root = _groups(seg)
-    glab = root[seg.lab]
-    gids = [int(v) for v in np.unique(glab) if v > 0]
-    if not gids:
-        return []
-    tops = ndimage.maximum(seg.hs, glab, index=gids)
-    where = ndimage.maximum_position(seg.hs, glab, index=gids)
-    chosen = sorted(((float(t), gid, rc) for gid, t, rc in zip(gids, tops, where)
-                     if t >= min_height_m and pp.contains(Point(*seg.xy(*rc)))), reverse=True)
-    # the middle of each pile (the point furthest inside it), where a click would be
-    middle = {}
-    objs = ndimage.find_objects(glab)
-    for _t, gid, rc in chosen:
-        sl = objs[gid - 1]
-        if sl is None:
+    jobs = []                                       # (floor, group, its top, the points a click there would be)
+    for k, seg in enumerate(segs):
+        root = _groups(seg)
+        glab = root[seg.lab]
+        gids = [int(v) for v in np.unique(glab) if v > 0]
+        if not gids:
             continue
-        d = ndimage.distance_transform_edt(np.pad(glab[sl] == gid, 1))[1:-1, 1:-1]
-        i = int(np.argmax(d))
-        middle[gid] = (sl[0].start + i // d.shape[1], sl[1].start + i % d.shape[1])
+        tops = ndimage.maximum(seg.hs, glab, index=gids)
+        where = ndimage.maximum_position(seg.hs, glab, index=gids)
+        chosen = sorted(((float(t), gid, rc) for gid, t, rc in zip(gids, tops, where)
+                         if t >= min_height_m and pp.contains(Point(*seg.xy(*rc)))), reverse=True)
+        # the middle of each pile (the point furthest inside it), where a click would be
+        objs = ndimage.find_objects(glab)
+        for _t, gid, rc in chosen:
+            mid = rc
+            sl = objs[gid - 1]
+            if sl is not None:
+                d = ndimage.distance_transform_edt(np.pad(glab[sl] == gid, 1))[1:-1, 1:-1]
+                i = int(np.argmax(d))
+                mid = (sl[0].start + i // d.shape[1], sl[1].start + i % d.shape[1])
+            jobs.append((k, root, gid, rc, [seg.xy(r_, c_) for r_, c_ in dict.fromkeys([mid, rc])]))
+    if not jobs:
+        return []
+    seg = segs[-1]                                  # the widest floor: the second look's humps
     out: list[Candidate] = []
     found: list = []
 
-    seen: list = []                        # every outline measured, kept or not (second pass)
+    seen: list = []                        # every outline measured, kept or not (the widest floor, the second look)
 
     def add(c):
         if c is not None:
@@ -2054,17 +2181,33 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
         found.append((cp, c))
         out.append(c)
 
-    pool = _Measurer(surface, ortho_path, toe_height_m, _workers() if len(chosen) > 4 else 1)
+    pool = _Measurer(surface, ortho_path, toe_height_m, _workers() if len(jobs) > 4 else 1)
     try:
         # first pass: each group as a click on its middle would find it, then from its top too, in case
-        # the middle was only a rise in the floor that the coarse grid took for part of it
-        jobs = [(gid, rc, [seg.xy(r_, c_) for r_, c_ in dict.fromkeys([middle.get(gid, rc), rc])])
-                for _t, gid, rc in chosen]
-        todo = [(gid, pt) for gid, _rc, pts in jobs[:max_piles] for pt in pts]
+        # the middle was only a rise in the floor that the coarse grid took for part of it. Up to max_piles
+        # groups on each floor.
+        first, over = [], []
+        for k in range(len(segs)):
+            on_k = [j for j in jobs if j[0] == k]
+            first += on_k[:max_piles]
+            over = on_k[max_piles:]                  # (the widest floor's)
+        todo = [((k, gid), pt) for k, _root, gid, _rc, pts in first for pt in pts]
         span = 80 if second_pass else 88
 
-        def held(pt):                                  # part of a pile already measured
-            return any(fc.is_pile and f.contains(Point(*pt)) for f, fc in found)
+        from shapely.strtree import STRtree
+        tree_ = [None, 0]                              # (seen as a tree, and how many outlines it holds)
+
+        def held(j):
+            """todo[j] is part of a pile already measured or, a point found on the widest floor, of anything measured
+            (that floor only adds what the first missed: a pile too big and flat for it)."""
+            (k, _gid), pt = todo[j]
+            if any(fc.is_pile and f.contains(Point(*pt)) for f, fc in found):
+                return True
+            if k == 0 or not seen:
+                return False
+            if tree_[1] != len(seen):
+                tree_[:] = [STRtree(seen), len(seen)]
+            return len(tree_[0].query(Point(*pt), predicate="within")) > 0
 
         # Taken in order (the first of two overlapping outlines stays), but measured ahead on every thread:
         # the next points not already inside a pile found. A group's second point (its top) waits for its
@@ -2076,14 +2219,14 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
             for j in range(i, len(todo)):
                 if len(batch) >= ahead:
                     break
-                gid, pt = todo[j]
-                if j in got or (j > i and todo[j - 1][0] == gid) or held(pt):
+                gid = todo[j][0]
+                if j in got or (j > i and todo[j - 1][0] == gid) or held(j):
                     continue
                 batch.append(j)
             for j, c in zip(batch, pool.map([todo[j][1] for j in batch])):
                 got[j] = c
             while i < len(todo):
-                if held(todo[i][1]):
+                if held(i):
                     got.pop(i, None)
                 elif i in got:
                     add(got.pop(i))
@@ -2092,9 +2235,9 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
                 i += 1
             if progress:
                 progress(10 + int(span * i / len(todo)))
-        for gid, rc, _pts in jobs[max_piles:]:         # past the limit: the coarse outline
+        for k, root, gid, rc, _pts in over:            # past the limit: the coarse outline
             try:
-                add(_checked(surface, _candidate(seg, root, gid, rc, ortho_path, surface.crs), ortho_path))
+                add(_checked(surface, _candidate(segs[k], root, gid, rc, ortho_path, surface.crs), ortho_path))
             except NoPileHere:
                 pass
         if second_pass:
@@ -2183,7 +2326,7 @@ VARIANTS = [
 ]
 TITLES = {k: t for k, _a, t in VARIANTS}
 TITLES.update({"suggested": "Suggested outline", "further": "Carries on past the higher ground",
-               "traced": "Traced from the pile's top"})
+               "traced": "Traced from the pile's top", "together": "Joined with what is beside it"})
 
 
 @dataclass

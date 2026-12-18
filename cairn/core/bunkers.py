@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 from scipy import ndimage
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Polygon
 
 RIDGE_WIDTH_M = 1.2        # a wall is a ridge narrower than this ...
 RIDGE_MIN_M = 0.25         # ... standing at least this far above the ground either side of it

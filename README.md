@@ -237,6 +237,14 @@ What counts most comes first:
    toes and the ground keeps falling just past it. On rough or rutted ground, a toe no higher than the
    others stays where it is. The toe is at the bottom of the bend, where the pile's steep face meets flat
    ground at ground level.
+   * **An outline fits the ground** when its toe is on the ground all the way round and nothing inside it is
+     flat ground. A pile can sometimes be read two ways: the whole pile or only the part clicked, or what a
+     close look finds and what a wider look finds. The reading that fits the ground better is kept.
+   * **On a raised yard** (a pad with a bank down to lower ground, or a ramp or road beside it), the ground
+     level is the yard. A pile there is measured from the yard around it. Its outline goes down to its toe on
+     the yard, not part way up the pile where the yard's bank or a ramp begins, and not out over the yard.
+   * A search over an area or the whole site also looks for piles on a ground level about as wide as a pile.
+     So piles beside a plant, a building or a ramp on the yard are each found on their own.
 2. **Colour, texture and shadows make sure.** The photo map never adds to a pile; it only confirms what the
    slopes found, or takes away what is clearly something else:
    * Flat ground at ground level round the foot of a steep face, which the outline took in but which looks

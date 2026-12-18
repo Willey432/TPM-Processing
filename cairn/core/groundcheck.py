@@ -397,6 +397,41 @@ def check_pile(surface, polygon, tol_m: float = TOL_M, others=(), hidden=(), bun
     return out
 
 
+INSIDE_IN_M = 2.0     # an outline's inside: this far in from it (a pile's toe slopes up from the ground there)
+INSIDE_TOL_M = 0.25   # a point of the inside this close to the ground under it is on the ground, not on a pile
+
+
+def ground_inside(surface, polygon, check: dict | None = None) -> float:
+    """The share of an outline's inside (more than ``INSIDE_IN_M`` in from it) that is on the ground: within
+    ``INSIDE_TOL_M`` of the ground under it, spread in from the ground found at its toe points (``check``, from
+    check_pile; worked out when not given). A pile stands up from its toe all the way round, so an outline round
+    one has almost none: more means it took in flat ground beside the pile. 0 when it can't be judged."""
+    from scipy.interpolate import LinearNDInterpolator
+    if check is None:
+        check = check_pile(surface, polygon)
+    pts = np.array([(p["x"], p["y"], p["ground"]) for p in check["points"] if p["ground"] is not None], float)
+    if len(pts) < 3:
+        return 0.0
+    poly = [(float(x), float(y)) for x, y in polygon]
+    m = 1.0 / (getattr(surface, "unit_m", 1.0) or 1.0)
+    xs_, ys_ = zip(*poly)
+    span = max(max(xs_) - min(xs_), max(ys_) - min(ys_))
+    g = surface.read((min(xs_), min(ys_), max(xs_), max(ys_)), max(surface.res, 0.25 * m, span / 400))
+    xs, ys = g.centers()
+    inside = _inside_mask(poly, xs, ys) & ~np.isnan(g.data)
+    inner = inside & (ndimage.distance_transform_edt(inside) * g.cell >= INSIDE_IN_M * m)
+    if inner.sum() < 10:
+        return 0.0
+    X, Y = np.meshgrid(xs, ys)
+    try:
+        base = LinearNDInterpolator(pts[:, :2], pts[:, 2])(X[inner], Y[inner])
+    except Exception:  # noqa: BLE001  (toe points all on one line)
+        return 0.0
+    dz = g.data[inner] - base
+    ok = np.isfinite(dz)
+    return float(np.mean(dz[ok] < INSIDE_TOL_M * m)) if ok.sum() >= 10 else 0.0
+
+
 def check_project(project, tol_m: float = TOL_M) -> dict:
     """{pile id: check_pile(...)} for every pile of a survey that has a surface."""
     dsm = project.dsm()
