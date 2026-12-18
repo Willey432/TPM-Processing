@@ -2184,6 +2184,10 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
             return
         if c.kind == "pile" and c.height_m < pile_min_height_m:
             c.kind, c.reason = "ground", f"only {c.height_m:.1f} m tall"
+        elif c.kind == "pile":
+            doubt = _search_doubt(surface, c)
+            if doubt:
+                c.kind, c.reason = doubt
         elif c.kind == "pile" and c.height_m < SLOPE_FOOT_M and "meets higher ground" in c.metrics.get("note", ""):
             c.kind, c.reason = "ground", "the foot of a slope, cut off where the higher ground starts"
         cp = Polygon(c.polygon)
@@ -2205,11 +2209,31 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
         # first pass: each group as a click on its middle would find it, then from its top too, in case
         # the middle was only a rise in the floor that the coarse grid took for part of it. Up to max_piles
         # groups on each floor.
-        first, over = [], []
+        # More groups than that (a whole site): the coarse outlines are checked first, and what they show to be
+        # trees, brush, buildings or equipment waits behind the rest, however tall, so they do not use up the
+        # measuring before the piles are reached.
+        first, over, coarse = [], [], {}
         for k in range(len(segs)):
             on_k = [j for j in jobs if j[0] == k]
-            first += on_k[:max_piles]
-            over = on_k[max_piles:]                  # (the widest floor's)
+            if len(on_k) > max_piles:
+                late = set()
+                for j in on_k:
+                    try:
+                        c = _checked(surface, _candidate(segs[k], j[1], j[2], j[3], ortho_path, surface.crs),
+                                     ortho_path)
+                    except NoPileHere:
+                        c = None
+                    coarse[(k, j[2])] = c
+                    if c is not None and c.kind in NOT_PILE_KINDS:
+                        late.add(j[2])
+                good = [j for j in on_k if j[2] not in late]
+                bad = [j for j in on_k if j[2] in late]
+                n = max(max_piles, min(len(good), SEARCH_LIKELY_MAX))
+                on_k = good + bad
+            else:
+                n = max_piles
+            first += on_k[:n]
+            over = on_k[n:]                          # (the widest floor's)
         todo = [((k, gid), pt) for k, _root, gid, _rc, pts in first for pt in pts]
         span = 80 if second_pass else 88
 
@@ -2255,6 +2279,9 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
             if progress:
                 progress(10 + int(span * i / len(todo)))
         for k, root, gid, rc, _pts in over:            # past the limit: the coarse outline
+            if (k, gid) in coarse:
+                add(coarse[(k, gid)])
+                continue
             try:
                 add(_checked(surface, _candidate(segs[k], root, gid, rc, ortho_path, surface.crs), ortho_path))
             except NoPileHere:
@@ -2316,6 +2343,42 @@ def detect_in_area(surface: Surface, area, ortho_path: str | None = None,
     return out
 
 
+SEARCH_LIKELY_MAX = 120      # ... but up to this many groups whose coarse outlines might be piles are all measured
+TINY_PILE_M2 = 100.0         # searches: a find smaller than this that sits on the ground for less than TINY_FIT of
+TINY_FIT = 0.4               # its toe is not a pile (a hump on a slope, a stump, a pallet)
+BRUSH_GREEN = 0.1            # ... and one this green (share of brush-green pixels) whose toe, a ring
+BRUSH_TILT_DEG = 4.0         # RING_M outside it, lies on ground tilted more than this is brush on a hillside
+RING_M = 3.0
+
+
+def _search_doubt(surface: Surface, c: Candidate):
+    """(kind, reason) for a find of a search that a click would keep but a search should not offer: in a whole
+    yard or site the measuring also reaches the hillsides and the corners between buildings."""
+    met = c.metrics
+    green = met.get("green_here")
+    u = surface.unit_m
+    area = c.area_m2
+    if area < TINY_PILE_M2 and ground_fit(surface, c.polygon) < TINY_FIT:
+        return "ground", f"small ({area:.0f} m²) and not standing on level ground"
+    if green is not None and green >= BRUSH_GREEN:
+        try:
+            ring = Polygon(c.polygon).buffer(0).buffer(RING_M / u).exterior
+            pts = [ring.interpolate(t, normalized=True) for t in np.linspace(0, 1, 120, endpoint=False)]
+            xy = np.array([(p.x, p.y) for p in pts])
+            z = surface.sample(xy[:, 0], xy[:, 1])
+            ok = np.isfinite(z)
+            if ok.sum() > 10:
+                a = np.column_stack([xy[ok, 0], xy[ok, 1], np.ones(ok.sum())])
+                coef = np.linalg.lstsq(a, z[ok], rcond=None)[0]
+                tilt = float(np.degrees(np.arctan(np.hypot(coef[0], coef[1]))))   # (rise and run in one unit)
+                if tilt > BRUSH_TILT_DEG:
+                    return "vegetation", f"green, on ground that slopes {tilt:.0f}°: brush on a hillside"
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+NOT_PILE_KINDS = ("vegetation", "rough", "structure", "thin")   # searches: coarse outlines measured last
 LOOK_PAIR = 2                # whole-site search, second look: this many humps looked from before the next are chosen
 SLOPE_FOOT_M = 1.5           # searches: a "pile" this low that is only cut off from higher ground is a slope
 SITE_MIN_HEIGHT_M = 0.75     # whole-site search: piles at least this tall ...

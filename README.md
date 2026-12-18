@@ -176,6 +176,10 @@ What you can do there, in the same look as the desktop program (light or dark, f
 * **Delete points** while editing an outline: tap the points to select them (they turn red), or tap two
   and *Between* to select every point between them the shorter way round, then *Delete points*. The same
   works in 3D. *Save outline* keeps the change.
+* **Elevation** (on the map, and with the menu hidden) colours the ground by height instead of the photo, from
+  dark blue (lowest) to yellow (highest), with a scale in feet or metres. It makes a pile's foot and the
+  ground round it easy to see in 2D while you find piles or edit a toe. Tap it again for the photo. The
+  laptop and server apps have the same view on the Stockpiles page: *Background* → *Elevation*.
 * **Hide menu** (on the map, and in 3D): just the map and three buttons, **Find stockpiles**, **Edit toe**
   and **Delete stockpile** (tap a pile first for the last two). ☰ brings the menu back; the phone remembers
   which you used. In 3D, Find works the same way (tap, one-finger box, two fingers to move and zoom), and a
@@ -275,6 +279,14 @@ What counts most comes first:
      and some of that green stands up off the ground more steeply than any pile's face. Weeds lying flat on an
      old pile leave it a pile.
    * **its surface is lumpy like brush, with a tint of colour or green.**
+   * **it is small and off the level:** under 100 m² with its toe mostly off level ground (a hump on a slope,
+     a stump).
+   * **it is green brush on a hillside:** a tenth or more of it is brush-green and the ground round it slopes
+     more than 4°.
+
+   A big box (a whole yard or site) can hold hundreds of humps. Each one's rough outline is checked first.
+   Trees, brush, buildings and equipment are measured last, so they don't use up the search before the piles
+   are reached. Every hump that might be a pile is measured properly (up to 120 of them), not just the tallest.
 
 ### Bunkers and walls
 

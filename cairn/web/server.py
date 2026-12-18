@@ -66,6 +66,7 @@ class App:
         self._survey_locks: dict[str, threading.RLock] = {}
         self._projects: dict[str, tuple[float, object]] = {}
         self._rasters: dict[str, dict] = {}
+        self._elevs: dict[tuple, dict] = {}         # (surface, its time) -> the elevation map's colours
         self._checks: dict[str, tuple] = {}         # survey -> (file times, its toe check)
         self._checks_lock = threading.Lock()
         from ..core.library import Library
@@ -425,9 +426,36 @@ class App:
         self._rasters[key] = r
         return r
 
-    def tile(self, p, z: int, x: int, y: int, webp: bool = False) -> bytes:
+    def elevation(self, p) -> dict:
+        """The elevation map of a survey's surface: its colours, worked out once from the whole surface (the
+        desktop's default: equalized, so a flat yard's small rises show, Viridis, with relief shading)."""
+        from ..core.elevation import ElevationRamp, ElevationStyle
+        from ..core.surface import Surface
+        if not (p.dsm_path and os.path.exists(p.dsm_path)):
+            raise HttpError(404, "This survey has no surface yet: it needs processing first.")
+        key = (os.path.normcase(os.path.abspath(p.dsm_path)), os.path.getmtime(p.dsm_path))
+        with self.lock:
+            e = self._elevs.get(key)
+            if e:
+                return e
+        src = Surface(p.dsm_path)
+        style = ElevationStyle()
+        e = {"src": src, "style": style, "ramp": ElevationRamp(src.overview(1024).data, style),
+             "lock": threading.Lock()}
+        with self.lock:
+            if len(self._elevs) >= 8:
+                for old in list(self._elevs.values()):
+                    try:
+                        old["src"].close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._elevs.clear()
+            self._elevs[key] = e
+        return e
+
+    def tile(self, p, z: int, x: int, y: int, webp: bool = False, layer: str = "") -> bytes:
         """One map tile, as PNG, or as WebP (photo tiles about 7 times smaller: a map that fills in quickly
-        over a phone's connection)."""
+        over a phone's connection). ``layer`` "elev": the coloured elevation map instead of the photo."""
         import numpy as np
         from PIL import Image
         r = self.raster(p)
@@ -436,6 +464,21 @@ class App:
         b = (x0 + x * ts, y1 - (y + 1) * ts, x0 + (x + 1) * ts, y1 - y * ts)
         if b[0] >= x1 or b[2] <= x0 or b[1] >= y1 or b[3] <= y0:
             return b""
+        if layer == "elev":
+            from ..core.elevation import elevation_rgba
+            e = self.elevation(p)
+            with e["lock"]:
+                g = e["src"].read(b, ts / TILE)
+            if not np.isfinite(g.data).any():
+                return b""
+            rgba, _ = elevation_rgba(g.data, g.cell, e["style"], ramp=e["ramp"])
+            img = Image.fromarray(rgba, "RGBA").resize((TILE, TILE))
+            out = io.BytesIO()
+            if webp:
+                img.save(out, "WEBP", quality=85, method=4)
+            else:
+                img.save(out, "PNG", optimize=False)
+            return out.getvalue()
         with r["lock"]:
             if r["kind"] == "ortho":
                 rgb = r["src"].read_rgb(b, (TILE, TILE))
@@ -559,7 +602,8 @@ def _survey_json(app: App, p, who: str) -> dict:
     out["total"] = u.fmt_volume(tot)
     try:
         r = app.raster(p)
-        out["map"] = {"bounds": r["bounds"], "side": r["side"], "zmax": r["zmax"], "kind": r["kind"]}
+        out["map"] = {"bounds": r["bounds"], "side": r["side"], "zmax": r["zmax"], "kind": r["kind"],
+                      "elev": bool(p.dsm_path and os.path.exists(p.dsm_path))}
     except HttpError:
         pass
     pr = p.processing or {}
@@ -817,10 +861,27 @@ def _tile(h: Handler):
     with h.app.survey_lock(path):
         p = h.app.project(path)
     webp = "image/webp" in h.headers.get("Accept", "") and _has_webp()
-    data = h.app.tile(p, z, x, y, webp)
+    data = h.app.tile(p, z, x, y, webp, "elev" if q.get("layer") == "elev" else "")
     if not data:
         return h._send(204, b"", "image/png", {"Cache-Control": "max-age=600"})
     h._send(200, data, "image/webp" if webp else "image/png", {"Cache-Control": "private, max-age=600", "Vary": "Accept"})
+
+
+@route("GET", "/api/elevation")
+def _elevation(h: Handler):
+    """The elevation map's legend: its colours bottom to top, and the elevation at a few places along it."""
+    from ..core.elevation import colormap
+    h._who()
+    path = h.app.path_of(h._query().get("id", ""))
+    with h.app.survey_lock(path):
+        p = h.app.project(path)
+        u = p.unit_system
+    e = h.app.elevation(p)
+    um = float(e["src"].unit_m or 1.0)
+    cmap = colormap(e["style"].scale)
+    colors = ["#%02x%02x%02x" % tuple(int(round(v * 255)) for v in cmap(t)[:3]) for t in [i / 10 for i in range(11)]]
+    ticks = [[float(pos), f"{u.length_from_m(v * um):,.0f}"] for pos, v in e["ramp"].ticks(5)]
+    h._json({"colors": colors, "ticks": ticks, "title": f"Elevation ({u.length})"})
 
 
 @functools.lru_cache(maxsize=1)

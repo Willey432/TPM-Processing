@@ -113,11 +113,14 @@ class ElevationRamp:
         return list(zip(pos, np.interp(pos, self.fp, self.xp)))
 
 
-def elevation_rgba(z: np.ndarray, cell: float, style: ElevationStyle, hs: np.ndarray | None = None):
-    """RGBA uint8 image and the ramp used (for the legend)."""
+def elevation_rgba(z: np.ndarray, cell: float, style: ElevationStyle, hs: np.ndarray | None = None,
+                   ramp: ElevationRamp | None = None):
+    """RGBA uint8 image and the ramp used (for the legend). ``ramp``: one worked out before, from the whole
+    site (a map tile is coloured as the rest of the map is)."""
     from .surface import hillshade
     zz = z - plane(z, cell) if style.detrend else z
-    ramp = ElevationRamp(zz, style)
+    if ramp is None:
+        ramp = ElevationRamp(zz, style)
     t = ramp(np.where(np.isnan(zz), 0, zz))
     rgba = (colormap(style.scale)(t) * 255.0)
     if style.relief > 0:

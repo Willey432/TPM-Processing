@@ -615,6 +615,7 @@ function viewReports() {
 const MAP = {
   on: false, sv: null, canvas: null, ctx: null, cx: 0, cy: 0, s: 1, W: 0, H: 0, dpr: 1,
   tiles: new Map(), mode: "select", sel: null, edit: null, editIdx: -1, editSel: [], box: null, found: null, draft: null, force: false,
+  layer: localStorage.getItem("tpm.layer") === "elev" ? "elev" : "photo",     // the map under the piles: photo or elevation
 
   w2s(x, y) { return [(x - this.cx) * this.s + this.W / 2, (this.cy - y) * this.s + this.H / 2]; },
   s2w(px, py) { return [this.cx + (px - this.W / 2) / this.s, this.cy - (py - this.H / 2) / this.s]; },
@@ -631,13 +632,15 @@ const MAP = {
     this.canvas.width = Math.round(r.width * this.dpr); this.canvas.height = Math.round(r.height * this.dpr);
     this.draw();
   },
+  elev() { return this.layer === "elev" && !!(this.sv && this.sv.map && this.sv.map.elev); },
+  tkey(z, x, y) { return `${this.elev() ? "e" : "p"}${z}/${x}/${y}`; },
   tile(z, x, y) {
-    const k = `${z}/${x}/${y}`;
+    const k = this.tkey(z, x, y);
     let t = this.tiles.get(k);
     if (!t) {
       t = { img: new Image(), ok: false };
       t.img.onload = () => { t.ok = true; this.draw(); };
-      t.img.src = `/api/tile?id=${encodeURIComponent(this.sv.id)}&z=${z}&x=${x}&y=${y}`;
+      t.img.src = `/api/tile?id=${encodeURIComponent(this.sv.id)}&z=${z}&x=${x}&y=${y}` + (this.elev() ? "&layer=elev" : "");
       this.tiles.set(k, t);
     }
     return t;
@@ -661,7 +664,7 @@ const MAP = {
         const iy0 = Math.max(0, Math.floor((y1 - wy1) / ts)), iy1 = Math.min(n - 1, Math.floor((y1 - wy0) / ts));
         if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 120) continue;
         for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) {
-          const t = z === want ? this.tile(z, ix, iy) : this.tiles.get(`${z}/${ix}/${iy}`);
+          const t = z === want ? this.tile(z, ix, iy) : this.tiles.get(this.tkey(z, ix, iy));
           if (!t || !t.ok) continue;
           const [px, py] = this.w2s(x0 + ix * ts, y1 - iy * ts);
           const sz = ts * this.s;
@@ -793,8 +796,10 @@ async function openSurvey(id) {
         <div class="tools"><div class="seg" id="modes">
           <button data-m="select" class="on">Select</button><button data-m="find">Find piles</button><button data-m="draw">Draw</button></div>
           <div class="seg"><button id="fitb" title="Whole site">⤢</button><button id="b3d" title="3D view">3D</button></div>
+          ${sv.map && sv.map.elev ? `<div class="seg"><button id="elevb" data-f="elev" title="Show the ground's elevation in colour (tap again for the photo)">Elevation</button></div>` : ""}
           <div class="seg"><button id="focusb" title="Hide the menu: just the map and Find, Edit toe, Delete">Hide menu</button></div></div>
-        ${focusBar("f2")}
+        ${focusBar("f2", sv.map && sv.map.elev)}
+        <div class="elegend hidden" id="elegend"></div>
         <div class="hint hidden" id="hint"></div></div>
       <div class="panel" id="panel"></div></div></div>`;
   $("#back").onclick = () => go(S.lastList || "projects");
@@ -807,6 +812,8 @@ async function openSurvey(id) {
   $("#fitb").onclick = () => { if (sv.map) MAP.fit(MAP.sv.map.bounds); MAP.draw(); };
   $("#b3d").onclick = () => open3D(MAP.sel);
   $("#focusb").onclick = () => setFocus(true);
+  if ($("#elevb")) $("#elevb").onclick = () => setLayer(MAP.elev() ? "photo" : "elev");
+  syncLayer();
   bindFocusBar(main, "f2");
   setFocus(localStorage.getItem("tpm.focus") === "1");
   loadGround();
@@ -845,9 +852,30 @@ async function change(path, body, msg) {
 }
 
 // ---- "Hide menu": the map (or 3D) on its own, with just Find stockpiles, Edit toe and Delete stockpile
-function focusBar(k) {
+function focusBar(k, elev) {
   return `<div class="fbar" id="${k}bar"><button class="btn" data-f="find">Find stockpiles</button><button class="btn" data-f="edit">Edit toe</button>
-    <button class="btn danger" data-f="del">Delete stockpile</button><button class="btn fmenu" data-f="menu" title="Show the menu again">☰</button></div>`;
+    <button class="btn danger" data-f="del">Delete stockpile</button>${elev ? '<button class="btn felev" data-f="elev" title="Show the ground\'s elevation in colour">Elevation</button>' : ""}<button class="btn fmenu" data-f="menu" title="Show the menu again">☰</button></div>`;
+}
+// the map under the piles: the photo, or the ground's elevation in colour (kept for next time)
+function setLayer(layer) {
+  MAP.layer = layer === "elev" ? "elev" : "photo";
+  localStorage.setItem("tpm.layer", MAP.layer);
+  syncLayer();
+  MAP.draw();
+}
+async function syncLayer() {
+  const on = MAP.elev();
+  document.querySelectorAll('[data-f="elev"]').forEach((b) => b.classList.toggle("on", on));
+  const lg = $("#elegend");
+  if (!lg) return;
+  lg.classList.toggle("hidden", !on);
+  if (!on || lg.dataset.id === MAP.sv.id) return;
+  try {
+    const e = await api("/api/elevation?id=" + encodeURIComponent(MAP.sv.id));
+    lg.dataset.id = MAP.sv.id;
+    lg.innerHTML = `<div class="et">${esc(e.title)}</div><div class="eb"><div class="ebar" style="background:linear-gradient(to top, ${e.colors.join(",")})"></div>
+      <div class="eticks">${e.ticks.map(([p, v]) => `<span style="bottom:${(p * 100).toFixed(1)}%">${esc(v)}</span>`).join("")}</div></div>`;
+  } catch (err) { lg.classList.add("hidden"); }
 }
 function setFocus(on) {
   document.body.classList.toggle("focus", !!on);
@@ -861,6 +889,7 @@ function bindFocusBar(root, k) {
   bar.querySelectorAll("button").forEach((b) => b.onclick = () => {
     const f = b.dataset.f, q = MAP.sv && MAP.sv.piles.find((p) => p.id === MAP.sel);
     if (f === "menu") return setFocus(false);
+    if (f === "elev") return setLayer(MAP.elev() ? "photo" : "elev");
     if (V3.el && k === "f3") return focus3D(f, q);
     if (f === "find") return setMode(MAP.mode === "find" ? "select" : "find");
     if (f === "edit") { if (!q) return toast("Tap a pile first, then Edit toe."); return MAP.edit ? null : startEdit(q); }

@@ -258,3 +258,30 @@ def test_pages_come_compressed_and_are_checked_not_sent_again(site):
     pts = [xy for p in c("/api/survey?id=" + q)[1]["piles"] for xy in p["polygon"]]
     nd = 4 if any(abs(v) > 360 for xy in pts for v in xy) else 9        # map units: to a tenth of a mm
     assert pts and all(len(repr(v).split(".")[-1]) <= nd for xy in pts for v in xy)
+
+
+def test_elevation_map(site):
+    """Find stockpiles and Edit toe can show the ground's elevation in colour instead of the photo."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+    c = client(site["url"])
+    c("/api/login", {"name": "Sam", "password": "pw1234"})
+    q = urllib.parse.quote(c("/api/surveys")[1]["surveys"][0]["id"])
+    st, sv = c("/api/survey?id=" + q)
+    assert st == 200 and sv["map"]["elev"] is True
+    st, photo = c(f"/api/tile?id={q}&z=0&x=0&y=0")
+    st2, elev = c(f"/api/tile?id={q}&z=0&x=0&y=0&layer=elev")
+    assert st == st2 == 200 and elev[:4] == b"\x89PNG" and elev != photo
+    a = np.asarray(Image.open(io.BytesIO(elev)).convert("RGBA"))
+    seen = a[..., 3] > 0
+    assert seen.mean() > 0.2
+    # coloured (Viridis: low ground blue-purple, high ground yellow-green), not grey
+    rgb = a[seen][:, :3].astype(int)
+    assert np.mean(rgb.max(axis=1) - rgb.min(axis=1)) > 40
+    st, lg = c("/api/elevation?id=" + q)
+    assert st == 200 and len(lg["colors"]) == 11 and lg["colors"][0].startswith("#")
+    assert lg["title"].startswith("Elevation (") and len(lg["ticks"]) == 5
+    vals = [float(v.replace(",", "")) for _p, v in lg["ticks"]]
+    assert vals == sorted(vals) and vals[-1] > vals[0]
