@@ -1100,9 +1100,15 @@ def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_M
     parent = list(range(seg.n + 1))
     top = list(seg.pk)
     stuck = [i in frozen for i in range(seg.n + 1)]
-    walls = [False] * (seg.n + 1)                   # groups beside a wall
-    for a, b in seg.walled:
-        walls[a] = walls[b] = True
+    # groups beside a wall: group -> {group it touches: [how much of the line between them runs along a wall's
+    # face, how long it is]}, kept up to date as groups are joined (the line between two groups is all of it)
+    between: dict = {}
+    for (a, b), (o, n) in seg.walled.items():
+        if a != b:
+            for x, y in ((a, b), (b, a)):
+                e = between.setdefault(x, {}).setdefault(y, [0.0, 0])
+                e[0] += o
+                e[1] += n
 
     def find(i):
         while parent[i] != i:
@@ -1118,10 +1124,23 @@ def _groups(seg: _Seg, frozen=frozenset(), ratio=MERGE_RATIO, min_saddle=MERGE_M
             continue                                # a bump in the ground at the foot of a pile
         if frozen and stuck[ra] != stuck[rb]:
             continue
-        if walls[ra] and walls[rb] and _wall_between(seg.walled, find, ra, rb):
+        line = between.get(ra, {}).get(rb)
+        if line is not None and line[1] > 0 and line[0] >= MERGE_WALL_SHARE * line[1]:
             continue                                # a wall between them: two bunkers, two piles
         parent[rb] = ra
-        walls[ra] = walls[ra] or walls[rb]
+        nb = between.pop(rb, None)
+        if nb:
+            na = between.setdefault(ra, {})
+            na.pop(rb, None)
+            for c, (o, n) in nb.items():
+                if c == ra:
+                    continue
+                e = na.setdefault(c, [0.0, 0])
+                e[0] += o
+                e[1] += n
+                nc = between[c]
+                nc.pop(rb, None)
+                nc[ra] = e
         top[ra] = max(top[ra], top[rb])
         stuck[ra] = stuck[ra] or stuck[rb]
     return np.array([find(i) for i in range(seg.n + 1)], np.int64)
